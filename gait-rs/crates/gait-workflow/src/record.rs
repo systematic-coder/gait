@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use walkdir::WalkDir;
 
+use crate::clock::{within, Clock, SystemClock};
 use crate::step::build_shell_env;
 use gait_core::proto::gait::workflow::v1::{RecordCommand, RecordConfig};
 
@@ -40,6 +41,17 @@ pub async fn begin(
     config: Option<&RecordConfig>,
     worktree: &Path,
 ) -> anyhow::Result<WorkflowRecord> {
+    begin_on(&SystemClock::new(), run_id, workflow_hash, config, worktree).await
+}
+
+/// [`begin`] with each command's timeout driven by `clock`.
+pub async fn begin_on(
+    clock: &dyn Clock,
+    run_id: &str,
+    workflow_hash: &str,
+    config: Option<&RecordConfig>,
+    worktree: &Path,
+) -> anyhow::Result<WorkflowRecord> {
     let initial_tree_hash = tree_fingerprint(worktree)?;
     let mut commands = Vec::new();
     if let Some(config) = config {
@@ -57,7 +69,7 @@ pub async fn begin(
             if !ids.insert(command.id.clone()) {
                 anyhow::bail!("duplicate record command id '{}'", command.id);
             }
-            commands.push(run_command(command, worktree).await);
+            commands.push(run_command(clock, command, worktree).await);
         }
     }
     Ok(WorkflowRecord {
@@ -92,7 +104,11 @@ pub fn read(path: &Path) -> anyhow::Result<WorkflowRecord> {
     Ok(serde_json::from_slice(&std::fs::read(path)?)?)
 }
 
-async fn run_command(command: &RecordCommand, worktree: &Path) -> RecordCommandResult {
+async fn run_command(
+    clock: &dyn Clock,
+    command: &RecordCommand,
+    worktree: &Path,
+) -> RecordCommandResult {
     let timeout_ms = command.timeout_ms;
     let start = Instant::now();
     let mut child = tokio::process::Command::new("sh");
@@ -105,17 +121,16 @@ async fn run_command(command: &RecordCommand, worktree: &Path) -> RecordCommandR
         .envs(env)
         .current_dir(worktree)
         .kill_on_drop(true);
-    let result =
-        tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), child.output()).await;
+    let result = within(clock, timeout_ms, child.output()).await;
     let (exit_code, stdout, stderr, timed_out) = match result {
-        Ok(Ok(output)) => (
+        Some(Ok(output)) => (
             output.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&output.stdout).into_owned(),
             String::from_utf8_lossy(&output.stderr).into_owned(),
             false,
         ),
-        Ok(Err(error)) => (-1, String::new(), error.to_string(), false),
-        Err(_) => (
+        Some(Err(error)) => (-1, String::new(), error.to_string(), false),
+        None => (
             -1,
             String::new(),
             format!("record command timed out after {timeout_ms}ms"),

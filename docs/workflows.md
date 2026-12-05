@@ -109,6 +109,7 @@ One gait turn: its own session, log and permission checks.
 | `codebase` | Directory to work in; a relative path is resolved against the run's codebase |
 | `continueSession` | Session id to continue instead of starting a new one |
 | `outputSchema` | JSON Schema for a structured result, returned as `json` |
+| `timeout` | Milliseconds (per attempt); no limit when absent. A turn that runs longer is cancelled and the step fails with code `gait.turn.timed_out` |
 | `retry`, `onFail`, `hooks` | See [Failures](#failures-retries-and-hooks) |
 
 A turn with no prompt, or a blank one, fails. To wait for a person, use `gate`.
@@ -160,6 +161,7 @@ await gait.wf.shell({
 | `json` | The structured result when `outputSchema` was given |
 | `sessionId` | The turn's session, or `null` |
 | `error` | Set when the step failed and the script was allowed to go on |
+| `errorCode` | The stable code of a coded failure (such as `gait.turn.timed_out` or `gait.shell.timed_out`), or `null` |
 
 ### `gate`
 

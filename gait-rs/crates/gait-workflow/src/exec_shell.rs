@@ -1,6 +1,17 @@
+use crate::clock::{within, Clock, SystemClock};
 use crate::step::{build_shell_env, ShellOpts, StepResult};
 use std::collections::BTreeMap;
 use std::path::Path;
+
+/// Why a shell step failed with a stable code (the code reaches the script as
+/// `errorCode`).
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.shell")]
+pub enum ShellError {
+    #[error("shell timed out after {0}ms")]
+    #[coded(code = "timed_out", class = Transient)]
+    TimedOut(u64),
+}
 
 pub struct NodeContext<'a> {
     pub workflow_id: &'a str,
@@ -29,6 +40,18 @@ pub async fn exec_shell_opts(
 /// `GAIT_ARG_<n>`); a user env key starting with `GAIT_` is still rejected
 /// with the existing reserved-key error.
 pub async fn exec_shell_opts_with_host_env(
+    opts: &ShellOpts,
+    ctx: &NodeContext<'_>,
+    passthrough: &[String],
+    host_env: &std::collections::BTreeMap<String, String>,
+) -> anyhow::Result<StepResult> {
+    exec_shell_opts_on(&SystemClock::new(), opts, ctx, passthrough, host_env).await
+}
+
+/// [`exec_shell_opts_with_host_env`] on an explicit clock: the step's timeout
+/// is driven by `clock`, and an expired step is dropped (its child killed).
+pub async fn exec_shell_opts_on(
+    clock: &dyn Clock,
     opts: &ShellOpts,
     ctx: &NodeContext<'_>,
     passthrough: &[String],
@@ -72,9 +95,10 @@ pub async fn exec_shell_opts_with_host_env(
         .current_dir(ctx.run_worktree)
         .kill_on_drop(true);
 
-    let result = tokio::time::timeout(std::time::Duration::from_millis(timeout_ms), cmd.output())
+    // Dropping the expired `output()` future drops the child (kill_on_drop).
+    let result = within(clock, timeout_ms, cmd.output())
         .await
-        .map_err(|_| anyhow::anyhow!("shell timed out after {}ms", timeout_ms))?
+        .ok_or_else(|| coded_error::into_anyhow(ShellError::TimedOut(timeout_ms)))?
         .map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?;
 
     let stdout = String::from_utf8_lossy(&result.stdout).to_string();
@@ -95,6 +119,7 @@ pub async fn exec_shell_opts_with_host_env(
         json,
         session_id: None,
         error: None,
+        error_code: None,
     })
 }
 

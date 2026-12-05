@@ -33,6 +33,24 @@ pub struct TurnRequest {
     pub codebase: Option<PathBuf>,
     pub continue_session: Option<String>,
     pub output_schema: Option<Value>,
+    /// The per-attempt limit in milliseconds (`timeout`), or `None` for no limit.
+    pub timeout_ms: Option<u64>,
+}
+
+/// Why a turn step failed with a stable code (the code reaches the script as
+/// `errorCode`).
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.turn")]
+pub enum TurnError {
+    #[error("turn timed out after {0}ms")]
+    #[coded(code = "timed_out", class = Transient)]
+    TimedOut(u64),
+}
+
+/// The stable code of a coded error, or `None` for an uncoded one.
+pub(crate) fn error_code(error: &anyhow::Error) -> Option<String> {
+    let code = coded_error::facts_anyhow(error).code;
+    (!code.is_empty()).then(|| code.to_owned())
 }
 
 /// The outcome of one completed turn.

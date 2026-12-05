@@ -119,6 +119,10 @@ pub struct TurnOpts {
     pub output_schema: Option<Value>,
     #[serde(default)]
     pub retry: Option<RetryOpts>,
+    /// Per-attempt limit in milliseconds (`timeout`). `None` means no limit;
+    /// `0` is refused as bad args.
+    #[serde(default)]
+    pub timeout: Option<u64>,
     #[serde(default)]
     pub on_fail: Option<OnFail>,
     #[serde(default)]
@@ -186,6 +190,8 @@ pub struct StepResult {
     pub json: Option<Value>,
     pub session_id: Option<String>,
     pub error: Option<String>,
+    /// The stable code of a coded failure (e.g. `gait.turn.timed_out`), or null.
+    pub error_code: Option<String>,
 }
 
 // ── Environment construction ───────────────────────────────────────────────

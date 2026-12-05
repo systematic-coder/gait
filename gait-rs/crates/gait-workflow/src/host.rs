@@ -16,14 +16,15 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use gait_codemode::{CapabilityHost, HostError};
 
-use crate::exec_shell::{exec_shell_opts_with_host_env, NodeContext};
-use crate::hooks::run_hook;
+use crate::clock::{within, Clock, SystemClock};
+use crate::exec_shell::{exec_shell_opts_on, NodeContext};
+use crate::hooks::run_hook_on;
 use crate::observer::WorkflowObserver;
 use crate::record::{self, WorkflowRecord};
 use crate::run_log::WorkflowRunLog;
 use crate::state::{JournalEntry, JournalState, ScriptJournal};
 use crate::step::{build_shell_env, Backoff, ConfigOpts, GateOpts, RetryOpts, ShellOpts, TurnOpts};
-use crate::turn_exec::{TurnExecutor, TurnRequest};
+use crate::turn_exec::{error_code, TurnError, TurnExecutor, TurnRequest};
 use gait_core::proto::gait::workflow::v1::{NodeErrorKind, RecordCommand, RecordConfig};
 
 /// A step-level failure, rendered with the exact message text the JS layer
@@ -164,6 +165,9 @@ pub struct StepEngine<'a> {
     /// CLI args joined by spaces (the `$ARGS` value shell steps see), owned
     /// here so a `NodeContext` can borrow it.
     args_joined: String,
+    /// The clock every timer of a step runs on: turn and shell timeouts, hooks,
+    /// record commands and retry back-offs. `SystemClock` unless a test injects one.
+    clock: Arc<dyn Clock>,
 }
 
 impl Drop for StepEngine<'_> {
@@ -256,7 +260,33 @@ impl<'a> StepEngine<'a> {
             record: RefCell::new(None),
             worktree_ready: Cell::new(false),
             args_joined,
+            clock: Arc::new(SystemClock::new()),
         }
+    }
+
+    /// Drive this engine's timers from `clock` instead of the system clock.
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
+    }
+
+    /// Run a hook on the engine's clock.
+    async fn run_hook(
+        &self,
+        cmd: &str,
+        env: &std::collections::HashMap<String, String>,
+        timeout_ms: u64,
+        cwd: Option<&std::path::Path>,
+    ) -> (i32, String) {
+        run_hook_on(self.clock.as_ref(), cmd, env, timeout_ms, cwd).await
+    }
+
+    /// Wait out a retry back-off of `delay_ms` on the engine's clock.
+    async fn back_off(&self, delay_ms: u64) {
+        let now = self.clock.now();
+        self.clock
+            .sleep_until(now + std::time::Duration::from_millis(delay_ms))
+            .await;
     }
 
     /// Whether the `config` step has been handled (WorkflowStart written).
@@ -434,7 +464,8 @@ impl<'a> StepEngine<'a> {
                         })
                         .collect(),
                 };
-                let captured = record::begin(
+                let captured = record::begin_on(
+                    self.clock.as_ref(),
                     &self.run_id,
                     &self.script_sha256,
                     Some(&config_value),
@@ -561,6 +592,14 @@ impl<'a> StepEngine<'a> {
         let Some(prompt) = opts.prompt.clone().filter(|p| !p.trim().is_empty()) else {
             return Err(StepError::TurnNeedsPrompt { id });
         };
+        if opts.timeout == Some(0) {
+            return Err(StepError::turn_args(
+                id,
+                <serde_json::Error as serde::de::Error>::custom(
+                    "timeout must be a positive number of milliseconds",
+                ),
+            ));
+        }
 
         // Replay check comes BEFORE accept_step's cap check: a replayed step
         // neither executes nor counts toward the cap.
@@ -594,6 +633,7 @@ impl<'a> StepEngine<'a> {
                     "json": json,
                     "sessionId": session,
                     "error": null,
+                    "errorCode": null,
                 }));
             }
             ReplayDisposition::Errored(entry) => {
@@ -607,12 +647,14 @@ impl<'a> StepEngine<'a> {
                 } else {
                     Some(session)
                 };
+                // The journal stores only the message, so a replayed error carries no code.
                 return Ok(serde_json::json!({
                     "output": "",
                     "exit": null,
                     "json": null,
                     "sessionId": session,
                     "error": error,
+                    "errorCode": null,
                 }));
             }
             ReplayDisposition::Live => {}
@@ -657,12 +699,12 @@ impl<'a> StepEngine<'a> {
         };
         if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.before.as_deref()) {
             let env = hook_env("")?;
-            let (exit, _) = run_hook(cmd, &env, 120_000, None).await;
+            let (exit, _) = self.run_hook(cmd, &env, 120_000, None).await;
             if exit != 0 {
                 let message = format!("before hook failed with exit code {exit}");
                 if let Some(error_cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = run_hook(error_cmd, &env, 120_000, None).await;
+                    let _ = self.run_hook(error_cmd, &env, 120_000, None).await;
                 }
                 let log_result = if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     self.run_log
@@ -681,6 +723,7 @@ impl<'a> StepEngine<'a> {
                         "json": null,
                         "sessionId": if session_id.is_empty() { None } else { Some(session_id.clone()) },
                         "error": message,
+                        "errorCode": null,
                     }));
                 }
                 return Err(StepError::TurnFailure(message));
@@ -713,9 +756,11 @@ impl<'a> StepEngine<'a> {
             codebase: opts.codebase.clone().map(PathBuf::from),
             continue_session: opts.continue_session.clone(),
             output_schema: opts.output_schema.clone(),
+            timeout_ms: opts.timeout,
         };
         let max_attempts = opts.retry.as_ref().map_or(1, |r| r.times as usize + 1);
-        let mut last_failure: Option<String> = None;
+        // The failed attempt's message and stable code (None when uncoded).
+        let mut last_failure: Option<(String, Option<String>)> = None;
         let result = {
             let mut attempt = 1;
             loop {
@@ -725,12 +770,23 @@ impl<'a> StepEngine<'a> {
                         .as_ref()
                         .expect("retry set when max_attempts > 1");
                     let delay = Self::retry_delay_ms(attempt as u32, retry);
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    self.back_off(delay).await;
                 }
-                match self.turns.run_turn(req.clone()).await {
+                // Each attempt gets its own deadline, counted from its start.
+                let outcome = match opts.timeout {
+                    None => self.turns.run_turn(req.clone()).await,
+                    Some(ms) => within(
+                        self.clock.as_ref(),
+                        ms,
+                        self.turns.run_turn(req.clone()),
+                    )
+                    .await
+                    .unwrap_or_else(|| Err(coded_error::into_anyhow(TurnError::TimedOut(ms)))),
+                };
+                match outcome {
                     Ok(outcome) => break Ok(outcome),
                     Err(e) => {
-                        last_failure = Some(e.to_string());
+                        last_failure = Some((e.to_string(), error_code(&e)));
                     }
                 }
                 attempt += 1;
@@ -756,7 +812,7 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.after.as_deref()) {
                     let env = hook_env("")?;
-                    let _ = run_hook(cmd, &env, 120_000, None).await;
+                    let _ = self.run_hook(cmd, &env, 120_000, None).await;
                 }
                 Ok(serde_json::json!({
                     "output": outcome.output,
@@ -764,18 +820,19 @@ impl<'a> StepEngine<'a> {
                     "json": outcome.json,
                     "sessionId": outcome.session_id,
                     "error": null,
+                    "errorCode": null,
                 }))
             }
             Err(()) => {
-                let message =
-                    last_failure.unwrap_or_else(|| "turn failed for an unknown reason".into());
+                let (message, code) = last_failure
+                    .unwrap_or_else(|| ("turn failed for an unknown reason".into(), None));
                 // onFail: "continue" resolves the failure to the script as an
                 // error-result object; the NodeError is still logged, but with
                 // kind CONTINUED so the replay treats the step as finished.
                 if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                         let env = hook_env(&id)?;
-                        let _ = run_hook(cmd, &env, 120_000, None).await;
+                        let _ = self.run_hook(cmd, &env, 120_000, None).await;
                     }
                     let log_result = self
                         .run_log
@@ -790,6 +847,7 @@ impl<'a> StepEngine<'a> {
                         "json": null,
                         "sessionId": if req.session_id.is_empty() { None } else { Some(req.session_id.clone()) },
                         "error": message,
+                        "errorCode": code,
                     }));
                 }
                 let log_result = self
@@ -801,7 +859,7 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = run_hook(cmd, &env, 120_000, None).await;
+                    let _ = self.run_hook(cmd, &env, 120_000, None).await;
                 }
                 Err(StepError::TurnFailure(message))
             }
@@ -943,6 +1001,7 @@ impl<'a> StepEngine<'a> {
                     "json": json,
                     "sessionId": if session.is_empty() { None } else { Some(session) },
                     "error": null,
+                    "errorCode": null,
                 }));
             }
             ReplayDisposition::Errored(entry) => {
@@ -951,12 +1010,14 @@ impl<'a> StepEngine<'a> {
                     JournalState::Errored { error } => error,
                     _ => unreachable!("disposition says Errored"),
                 };
+                // The journal stores only the message, so a replayed error carries no code.
                 return Ok(serde_json::json!({
                     "output": "",
                     "exit": null,
                     "json": null,
                     "sessionId": null,
                     "error": error,
+                    "errorCode": null,
                 }));
             }
             ReplayDisposition::Live => {}
@@ -996,12 +1057,12 @@ impl<'a> StepEngine<'a> {
         };
         if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.before.as_deref()) {
             let env = hook_env("")?;
-            let (exit, _) = run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+            let (exit, _) = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
             if exit != 0 {
                 let message = format!("before hook failed with exit code {exit}");
                 if let Some(error_cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = run_hook(error_cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self.run_hook(error_cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
                 }
                 let log_result = if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     self.run_log
@@ -1016,7 +1077,7 @@ impl<'a> StepEngine<'a> {
                 if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     return Ok(serde_json::json!({
                         "output": "", "exit": null, "json": null,
-                        "sessionId": null, "error": message,
+                        "sessionId": null, "error": message, "errorCode": null,
                     }));
                 }
                 return Err(StepError::ShellFailure(message));
@@ -1025,7 +1086,8 @@ impl<'a> StepEngine<'a> {
 
         let ctx = self.build_node_context(&id);
         let max_attempts = opts.retry.as_ref().map_or(1, |r| r.times as usize + 1);
-        let mut last_failure: Option<String> = None;
+        // The failed attempt's message and stable code (None when uncoded).
+        let mut last_failure: Option<(String, Option<String>)> = None;
         let result = {
             let mut attempt = 1;
             loop {
@@ -1035,17 +1097,19 @@ impl<'a> StepEngine<'a> {
                         .as_ref()
                         .expect("retry set when max_attempts > 1");
                     let delay = Self::retry_delay_ms(attempt as u32, retry);
-                    tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
+                    self.back_off(delay).await;
                 }
-                match exec_shell_opts_with_host_env(&opts, &ctx, &[], &host_env).await {
+                match exec_shell_opts_on(self.clock.as_ref(), &opts, &ctx, &[], &host_env).await {
                     // A non-zero exit is a RESULT, not an error: no retry.
                     Ok(res) if res.error.is_none() => break Ok(res),
                     Ok(res) => {
-                        last_failure =
-                            Some(res.error.clone().unwrap_or_else(|| "shell failed".into()));
+                        last_failure = Some((
+                            res.error.clone().unwrap_or_else(|| "shell failed".into()),
+                            None,
+                        ));
                     }
                     Err(e) => {
-                        last_failure = Some(e.to_string());
+                        last_failure = Some((e.to_string(), error_code(&e)));
                     }
                 }
                 attempt += 1;
@@ -1070,20 +1134,20 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.after.as_deref()) {
                     let env = hook_env("")?;
-                    let _ = run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
                 }
                 serde_json::to_value(&res).map_err(|e| StepError::LogWrite(e.into()))
             }
             Err(()) => {
-                let message =
-                    last_failure.unwrap_or_else(|| "shell failed for an unknown reason".into());
+                let (message, code) = last_failure
+                    .unwrap_or_else(|| ("shell failed for an unknown reason".into(), None));
                 // onFail: "continue" resolves the failure to the script as an
                 // error-result object; the NodeError is still logged, but with
                 // kind CONTINUED so the replay treats the step as finished.
                 if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                         let env = hook_env(&id)?;
-                        let _ = run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                        let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
                     }
                     let log_result = self
                         .run_log
@@ -1098,6 +1162,7 @@ impl<'a> StepEngine<'a> {
                         "json": null,
                         "sessionId": null,
                         "error": message,
+                        "errorCode": code,
                     }));
                 }
                 let log_result = self
@@ -1109,7 +1174,7 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
                 }
                 Err(StepError::ShellFailure(message))
             }

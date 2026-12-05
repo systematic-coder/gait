@@ -1,10 +1,23 @@
 use std::collections::HashMap;
 use std::path::Path;
 
+use crate::clock::{within, Clock, SystemClock};
+
 /// Run a hook command with a CLEARED environment: only the shared step env
 /// (`step::build_shell_env`) is visible. `cwd`, when given, is the hook's
 /// working directory.
 pub async fn run_hook(
+    cmd: &str,
+    env_vars: &HashMap<String, String>,
+    timeout_ms: u64,
+    cwd: Option<&Path>,
+) -> (i32, String) {
+    run_hook_on(&SystemClock::new(), cmd, env_vars, timeout_ms, cwd).await
+}
+
+/// [`run_hook`] with its timeout driven by `clock`.
+pub async fn run_hook_on(
+    clock: &dyn Clock,
     cmd: &str,
     env_vars: &HashMap<String, String>,
     timeout_ms: u64,
@@ -19,14 +32,10 @@ pub async fn run_hook(
     // an orphan on drop — same fix as exec_shell.rs's finding #4 kill_on_drop.
     command.kill_on_drop(true);
 
-    let result = tokio::time::timeout(
-        std::time::Duration::from_millis(timeout_ms),
-        command.output(),
-    )
-    .await;
+    let result = within(clock, timeout_ms, command.output()).await;
 
     match result {
-        Ok(Ok(o)) => {
+        Some(Ok(o)) => {
             let exit = o.status.code().unwrap_or(-1);
             let stdout = String::from_utf8_lossy(&o.stdout).to_string();
             let stderr = String::from_utf8_lossy(&o.stderr).to_string();
@@ -37,8 +46,8 @@ pub async fn run_hook(
             };
             (exit, out)
         }
-        Ok(Err(_)) => (-1, String::new()),
-        Err(_) => (-1, format!("hook timed out after {}ms", timeout_ms)),
+        Some(Err(_)) => (-1, String::new()),
+        None => (-1, format!("hook timed out after {}ms", timeout_ms)),
     }
 }
 

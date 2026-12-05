@@ -1,15 +1,14 @@
 //! Workflow clocks: the time source, and the sleep-until-deadline seam that
 //! step timeouts are driven by.
 //!
-//! COMPILE SEAM (task 1, turn timeouts). This module is here so the red tests in
-//! `tests/turn_timeout.rs` can name the surface the timeout work needs: the
-//! `Clock` trait, `SystemClock`, a public `FakeClock` and the pure `timed_out`
-//! predicate. The behaviour that the timeout implementation owns — the async
-//! wake path (`FakeClock::sleep_until`) and the deadline predicate
-//! (`timed_out`) — is `todo!()`, so the tests stay red until it lands.
+//! Every timer a step can wait on (turn and shell timeouts, hooks, record
+//! commands, retry back-offs) goes through [`Clock`], so a test can drive them
+//! with a [`FakeClock`] while production keeps [`SystemClock`].
 
-use std::sync::Mutex;
+use std::future::Future;
 use std::time::Duration;
+
+use tokio::sync::watch;
 
 /// A source of time, and of "resolve once this deadline is reached".
 ///
@@ -64,35 +63,42 @@ impl Clock for SystemClock {
 ///
 /// A test that drives a run with a `FakeClock` asserts its deadlines without
 /// spending real time: nothing under test waits unless the test advances.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FakeClock {
-    now: Mutex<Duration>,
+    now: watch::Sender<Duration>,
 }
 
 impl FakeClock {
     /// A fake clock reading zero.
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            now: watch::channel(Duration::ZERO).0,
+        }
     }
 
     /// Move the clock forward by `by`, waking every sleeper whose deadline the
-    /// clock has now reached (the wake path lands with the timeout
-    /// implementation).
+    /// clock has now reached.
     pub fn advance(&self, by: Duration) {
-        let mut now = self.now.lock().unwrap();
-        *now += by;
+        self.now.send_modify(|now| *now += by);
+    }
+}
+
+impl Default for FakeClock {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
 #[async_trait::async_trait]
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
-        *self.now.lock().unwrap()
+        *self.now.borrow()
     }
 
     async fn sleep_until(&self, deadline: Duration) {
-        let _ = deadline;
-        todo!("FakeClock::sleep_until lands with the turn-timeout implementation")
+        let mut rx = self.now.subscribe();
+        // The sender is owned by `self`, so the wait cannot observe a closed channel.
+        let _ = rx.wait_for(|now| *now >= deadline).await;
     }
 }
 
@@ -102,6 +108,24 @@ impl Clock for FakeClock {
 /// The limit expires exactly at `start + limit_ms`: a step is timed out when the
 /// elapsed time has reached the limit, not only when it exceeds it.
 pub fn timed_out(start: Duration, now: Duration, limit_ms: u64) -> bool {
-    let _ = (start, now, limit_ms);
-    todo!("timed_out lands with the turn-timeout implementation")
+    now.saturating_sub(start) >= Duration::from_millis(limit_ms)
+}
+
+/// Drive `fut` for at most `limit_ms` milliseconds on `clock`, counted from
+/// now. `Some` is its output; `None` means the limit expired first and `fut`
+/// has been dropped (cancelled).
+pub async fn within<T>(clock: &dyn Clock, limit_ms: u64, fut: impl Future<Output = T>) -> Option<T> {
+    let start = clock.now();
+    let deadline = start + Duration::from_millis(limit_ms);
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            out = &mut fut => return Some(out),
+            _ = clock.sleep_until(deadline) => {
+                if timed_out(start, clock.now(), limit_ms) {
+                    return None;
+                }
+            }
+        }
+    }
 }
