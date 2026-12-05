@@ -25,4 +25,5 @@ mod script_resume_edges;
 mod script_retry;
 mod session_log_purity;
 mod shell_env;
+mod turn_timeout;
 mod wayfinder_poc;

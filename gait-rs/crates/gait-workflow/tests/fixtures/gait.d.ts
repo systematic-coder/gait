@@ -83,6 +83,7 @@ interface TurnOpts {
     outputSchema?: unknown;
     prompt: string;
     retry?: RetryOpts;
+    timeout?: number;
 }
 
 /**
@@ -113,6 +114,7 @@ interface GateOpts {
  */
 interface StepResult {
     error?: string;
+    errorCode: string | null;
     exit: number | null;
     json: unknown;
     output: string;

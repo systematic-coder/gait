@@ -9,6 +9,7 @@ pub mod launch;
 pub mod state;
 
 pub mod capturing_sink;
+pub mod clock;
 pub mod observer;
 pub mod outcome;
 pub mod output;
