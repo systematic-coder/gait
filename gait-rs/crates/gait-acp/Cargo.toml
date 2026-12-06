@@ -50,6 +50,8 @@ identity-keyfile = { workspace = true, features = ["testkit"] }
 gait-auth = { path = "../gait-auth", features = ["testing"] }
 serial_test = "3"
 libc = "0.2"
+gait-workflow = { path = "../gait-workflow" }
+tokio = { version = "1", features = ["full"] }
 
 # All gait-acp integration tests that share no process-global state are
 # modules of this one program (tests/main.rs): one binary instead of many
@@ -111,3 +113,9 @@ path = "tests/trace.rs"
 [[test]]
 name = "trace_carrier"
 path = "tests/trace_carrier.rs"
+
+# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
+# via set_var.
+[[test]]
+name = "workflow_timeout_reap"
+path = "tests/workflow_timeout_reap.rs"

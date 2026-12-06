@@ -2102,6 +2102,59 @@ mod tests {
         );
     }
 
+    /// A turn `timeout` and its retry back-off run on the engine's clock: a
+    /// FakeClock drives both, and the test spends no real time waiting.
+    #[tokio::test]
+    async fn a_fake_clock_drives_the_turn_timeout_and_the_retry_backoff() {
+        use crate::clock::FakeClock;
+        let (_dir, engine) = make_hanging_engine();
+        let clock = Arc::new(FakeClock::new());
+        let engine = engine.with_clock(clock.clone());
+        engine
+            .handle("config", json!({ "name": "test-wf" }))
+            .await
+            .unwrap();
+
+        let started = std::time::Instant::now();
+        let call = engine.handle(
+            "turn",
+            json!({ "id": "t", "prompt": "hi", "timeout": 60_000,
+                    "retry": { "times": 1, "delay": 30_000 } }),
+        );
+        let drive = async {
+            let tick = || async {
+                for _ in 0..20 {
+                    tokio::task::yield_now().await;
+                }
+            };
+            // One millisecond short of the first attempt's deadline: still running.
+            tick().await;
+            clock.advance(std::time::Duration::from_millis(59_999));
+            tick().await;
+            assert!(
+                !all_events(&_dir)
+                    .iter()
+                    .any(|k| matches!(k, workflow_event::Kind::NodeError(_))),
+                "the step must not fail before its deadline"
+            );
+            // The deadline, then the back-off, then the second attempt's own deadline.
+            clock.advance(std::time::Duration::from_millis(1));
+            tick().await;
+            clock.advance(std::time::Duration::from_millis(30_000));
+            tick().await;
+            clock.advance(std::time::Duration::from_millis(60_000));
+        };
+        let (result, ()) = tokio::join!(call, drive);
+
+        let message = result.expect_err("both attempts time out").to_string();
+        assert!(message.contains("timed out"), "{message}");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the test must not wait in real time ({:?})",
+            started.elapsed()
+        );
+    }
+
     /// A live gate writes a NodeStart with node_type gate, sets a Gate pause,
     /// and never resolves (the call is driven under a short timeout).
     #[tokio::test]

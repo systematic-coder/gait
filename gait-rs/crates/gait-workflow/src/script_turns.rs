@@ -7,13 +7,45 @@
 //! maps its outcome.
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::turn_exec::{
     drive_turn, turn_run_opts, TurnExecutor, TurnOutcome, TurnRequest, TurnSpec,
 };
+
+/// Stops the turn in flight, with its brain and every process the brain started.
+#[derive(Clone)]
+pub struct RunStop(Arc<Mutex<Option<gait_core::embed::CascadeKillHandle>>>);
+
+impl RunStop {
+    /// SIGTERM, then SIGKILL about 300 ms later, to the running turn's group.
+    /// Blocks through that escalation; nothing happens when no turn is running.
+    pub fn kill(&self) {
+        let handle = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        if let Some(handle) = handle {
+            handle.kill();
+        }
+    }
+}
+
+/// Dropped with a turn still running (its future was cancelled, e.g. by a step
+/// timeout): stop that turn's process group, in the background.
+struct StopOnDrop(Option<gait_core::embed::CascadeKillHandle>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            // The stop thread outlives this drop; the run goes on meanwhile.
+            let _ = handle.kill_in_background();
+        }
+    }
+}
 
 /// The real executor for script runs: drives one sealed turn through
 /// `gait-turn-runner` off a [`TurnRequest`], via the shared spec/opts/driver
@@ -22,10 +54,13 @@ pub struct ScriptTurnExecutor {
     gait_dir: PathBuf,
     codebase: PathBuf,
     run_id: String,
-    /// The run's process-lifetime kill handle (see `TurnSpec::cascade`): the
-    /// brain enrols in its cascade group, so the launch path's signal handler
-    /// can stop the brain and its children when the run is interrupted.
-    cascade: Option<gait_core::embed::CascadeKillHandle>,
+    /// The kill handle of the turn running now, if any. Every turn gets a fresh
+    /// handle (a stop is sticky, so a handle is never reused): its brain enrols in
+    /// the handle's cascade group, `RunStop` (the signal handler) stops the group
+    /// of the turn in flight, and a turn whose future is dropped (a timeout) has its
+    /// own group stopped by `StopOnDrop`, so neither leaves the brain or its
+    /// children running.
+    current: Arc<Mutex<Option<gait_core::embed::CascadeKillHandle>>>,
     /// The output channel the run driver attached (see
     /// `TurnExecutor::attach_output`). Held in a `Mutex` so the executor
     /// stays `Send + Sync` under `#[async_trait(?Send)]` — the attach call
@@ -39,18 +74,15 @@ impl ScriptTurnExecutor {
             gait_dir,
             codebase,
             run_id,
-            cascade: None,
+            current: Arc::new(Mutex::new(None)),
             output: Mutex::new(None),
         }
     }
 
-    /// Carry the run's process-lifetime kill handle into every turn, so the
-    /// brain (and its children) enrol in the cascade group an interrupting
-    /// signal stops.
-    #[must_use]
-    pub fn with_cascade(mut self, cascade: gait_core::embed::CascadeKillHandle) -> Self {
-        self.cascade = Some(cascade);
-        self
+    /// A handle that stops the turn in flight (and its brain's whole process
+    /// tree) when called, for the run's signal handler.
+    pub fn run_stop(&self) -> RunStop {
+        RunStop(Arc::clone(&self.current))
     }
 
     /// Build `TurnRunOpts` for a request WITHOUT running a turn — the single
@@ -97,7 +129,7 @@ impl ScriptTurnExecutor {
             continue_session,
             run_id: self.run_id.clone(),
             gait_dir: self.gait_dir.clone(),
-            cascade: self.cascade.clone(),
+            cascade: None,
         })
     }
 }
@@ -118,8 +150,22 @@ impl TurnExecutor for ScriptTurnExecutor {
             Some(tx) => tx.clone(),
             None => anyhow::bail!("script turn executor has no output channel attached"),
         };
-        let opts = self.opts_for(&req);
-        drive_turn(opts, prompt, frames).await
+        let mut opts = self.opts_for(&req);
+        let handle = gait_core::embed::CascadeKillHandle::new();
+        opts.cascade = Some(handle.clone());
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(handle.clone());
+        let mut guard = StopOnDrop(Some(handle));
+        let outcome = drive_turn(opts, prompt, frames).await;
+        // The turn ended by itself (its brain is reaped): nothing left to stop.
+        guard.0 = None;
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        outcome
     }
 
     fn attach_output(&self, frames: UnboundedSender<gait_core::embed::SinkFrame>) {

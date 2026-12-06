@@ -128,20 +128,14 @@ async fn run_script_engine(
         observer,
         ..
     } = env;
-    // One stop handle per run (a stop is sticky, so a handle is never reused):
-    // the signal handler below hands `kill()` to it and every turn enrols its
-    // brain in the same cascade group, so an interrupted run takes the brain
-    // and the brain's children with it instead of orphaning them.
-    let cascade = gait_core::embed::CascadeKillHandle::new();
-    let stop_handler = install_stop_handler(cascade.clone());
-    let turns = std::sync::Arc::new(
-        crate::script_turns::ScriptTurnExecutor::new(
-            gait_dir.clone(),
-            codebase.clone(),
-            run_id.clone(),
-        )
-        .with_cascade(cascade),
-    );
+    let turns = std::sync::Arc::new(crate::script_turns::ScriptTurnExecutor::new(
+        gait_dir.clone(),
+        codebase.clone(),
+        run_id.clone(),
+    ));
+    // An interrupted run takes the brain and the brain's children with it
+    // instead of orphaning them.
+    let stop_handler = install_stop_handler(turns.run_stop());
     let outcome = run_script(
         ScriptRunOpts {
             script_path,
@@ -163,15 +157,15 @@ async fn run_script_engine(
     outcome
 }
 
-/// Install this run's stop handler: the first SIGINT/SIGTERM kills the run's
-/// cascade group — SIGTERM to the brain and every enrolled child, then SIGKILL
-/// about 300 ms later — so an interrupted `gait workflow run` cannot leave a
-/// `__brain`, or the brain's children, behind. The signal itself is not
-/// swallowed for the caller: `run_script_engine` aborts the returned task when
-/// the run is over, handing the signal back to whoever handled it before.
-fn install_stop_handler(
-    cascade: gait_core::embed::CascadeKillHandle,
-) -> tokio::task::JoinHandle<()> {
+/// Install this run's stop handler: the first SIGINT/SIGTERM stops the turn in
+/// flight (SIGTERM to the brain and every process it started, then SIGKILL about
+/// 300 ms later) and ends the process with the signal's conventional status (130,
+/// 143), as the one-shot `gait` run does. Stopping without exiting would leave a
+/// run that no signal can end (a registered tokio signal replaces the default
+/// disposition) whose cancelled turn reads as a success. A step already
+/// journaled stays so: `gait workflow continue` resumes from it.
+/// `run_script_engine` aborts the returned task when the run ends by itself.
+fn install_stop_handler(stop: crate::script_turns::RunStop) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};
         let (Ok(mut sigint), Ok(mut sigterm)) = (
@@ -180,15 +174,17 @@ fn install_stop_handler(
         ) else {
             // No signal subscription available: nothing this run can add. The
             // default disposition (or the caller's handler) still ends the
-            // process, and each turn's own reap (kill_on_drop on its children)
-            // is all that can run.
+            // process.
             return;
         };
-        tokio::select! {
-            _ = sigint.recv() => {}
-            _ = sigterm.recv() => {}
-        }
-        cascade.kill();
+        let status = tokio::select! {
+            _ = sigint.recv() => 130,
+            _ = sigterm.recv() => 143,
+        };
+        // `kill` blocks through its SIGTERM-to-SIGKILL escalation: keep it off
+        // the runtime's worker threads.
+        let _ = tokio::task::spawn_blocking(move || stop.kill()).await;
+        std::process::exit(status);
     })
 }
 

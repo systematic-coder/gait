@@ -161,7 +161,7 @@ await gait.wf.shell({
 | `json` | The structured result when `outputSchema` was given |
 | `sessionId` | The turn's session, or `null` |
 | `error` | Set when the step failed and the script was allowed to go on |
-| `errorCode` | The stable code of a coded failure (such as `gait.turn.timed_out` or `gait.shell.timed_out`), or `null` |
+| `errorCode` | The stable code of a coded failure (such as `gait.turn.timed_out` or `gait.shell.timed_out`), or `null`. A step replayed from the journal (a resumed run) has `null`: the journal keeps only the message |
 
 ### `gate`
 
