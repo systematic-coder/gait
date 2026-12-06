@@ -45,7 +45,7 @@ everything it does outside the script goes through `gait.wf`.
 ## Commands
 
 ```bash
-gait workflow run <name> [args...]        # run <gait-dir>/workflows/<name>.js
+gait workflow run [--run-id-file PATH] <name> [args...]   # run <gait-dir>/workflows/<name>.js; PATH gets the run id as soon as the run exists
 gait workflow continue <run-id>           # resume a paused or interrupted run
 gait workflow list                        # runs and their status
 gait workflow log <run-id>                # one JSON object per logged event

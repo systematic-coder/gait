@@ -152,23 +152,89 @@ pub fn cmd_workflow_types(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
     Ok(())
 }
 
+/// Pull leading `--run-id-file PATH` / `--run-id-file=PATH` flags off the
+/// `run` argv. Only tokens before the workflow name count: everything after
+/// the name belongs to the workflow script.
+fn extract_run_id_file(argv: &[String]) -> anyhow::Result<(Option<PathBuf>, Vec<String>)> {
+    let needs_path = || CliError::usage("[gait] --run-id-file needs a path");
+    let mut found: Option<PathBuf> = None;
+    let mut i = 0;
+    while i < argv.len() {
+        let value = if argv[i] == "--run-id-file" {
+            i += 1;
+            Some(argv.get(i).ok_or_else(needs_path)?.as_str())
+        } else {
+            argv[i].strip_prefix("--run-id-file=")
+        };
+        match value {
+            Some(v) if v.is_empty() || v.starts_with('-') => return Err(needs_path()),
+            Some(v) => found = Some(PathBuf::from(v)),
+            None => break,
+        }
+        i += 1;
+    }
+    Ok((found, argv[i..].to_vec()))
+}
+
+/// Temp file next to `path` (unique per process) used for the atomic write.
+fn run_id_tmp_path(path: &Path) -> PathBuf {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    PathBuf::from(tmp)
+}
+
+/// Fail early if `path` cannot be written, without creating `path` itself.
+fn probe_run_id_file(path: &Path) -> anyhow::Result<()> {
+    if path.is_dir() {
+        return Err(CliError::usage(format!(
+            "[gait] --run-id-file {} is a directory",
+            path.display()
+        )));
+    }
+    let tmp = run_id_tmp_path(path);
+    std::fs::write(&tmp, "")
+        .and_then(|()| std::fs::remove_file(&tmp))
+        .map_err(|e| CliError::failed(format!("[gait] cannot write {}: {e}", path.display())))
+}
+
+/// Write `id` to `path` atomically (temp file + rename), so a reader never
+/// sees a partial id; the temp file is removed if the rename fails.
+fn write_run_id_file(path: &Path, id: &str) -> anyhow::Result<()> {
+    let tmp = run_id_tmp_path(path);
+    let result = std::fs::write(&tmp, id).and_then(|()| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(|e| CliError::failed(format!("[gait] cannot write {}: {e}", path.display())))
+}
+
 pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Result<u8> {
+    let (run_id_file, argv) = extract_run_id_file(argv)?;
     let name = match argv.first() {
         Some(n) => n.clone(),
         None => {
             return Err(CliError::usage(
-                "[gait] usage: gait workflow run <name> [args...]",
+                "[gait] usage: gait workflow run [--run-id-file PATH] <name> [args...]",
             ))
         }
     };
     let args: Vec<String> = argv[1..].to_vec();
+    // Fail before the run exists if the path is unwritable.
+    if let Some(path) = &run_id_file {
+        probe_run_id_file(path)?;
+    }
 
     let mut sink = gait_core::embed::CliSink::stdio(false);
     let env = gait_workflow::launch::LaunchEnv {
         gait_dir: gait_dir.clone(),
         codebase: gait_dir.join("codebase"),
         started: &mut |run_id, wf_name| {
-            eprintln!("[gait workflow] starting {wf_name} as session {run_id}")
+            eprintln!("[gait workflow] starting {wf_name} as session {run_id}");
+            if let Some(path) = &run_id_file {
+                if let Err(e) = write_run_id_file(path, run_id) {
+                    eprintln!("{e}");
+                }
+            }
         },
         sink: &mut sink,
         observer: &mut CliObserver,

@@ -256,3 +256,122 @@ async fn run_list_continue_abort_log_roundtrip() {
         "aborted run shows failed: {runs:?}"
     );
 }
+
+/// `--run-id-file PATH` holds exactly the run's id once the run is created,
+/// in both spellings and with the flag before or after the name; a bad path
+/// or a missing value fails before any run is created.
+#[tokio::test]
+async fn run_id_file_gets_the_run_id() {
+    let td = tempfile::TempDir::new().unwrap();
+    let gait_dir = td.path().to_path_buf();
+    init_git_repo(&gait_dir);
+    init_codebase(&gait_dir);
+    let marker = td.path().join("marker");
+    write_script(&gait_dir, "r", &marker, "ok");
+
+    let first = td.path().join("first.id");
+    cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            first.display().to_string(),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect("run with --run-id-file");
+    let ids = run_ids(&gait_dir);
+    assert_eq!(ids.len(), 1);
+    assert_eq!(std::fs::read_to_string(&first).unwrap(), ids[0]);
+
+    let second = td.path().join("second.id");
+    cmd_workflow_run(
+        &[
+            format!("--run-id-file={}", second.display()),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect("run with --run-id-file=PATH");
+    let ids = run_ids(&gait_dir);
+    assert_eq!(ids.len(), 2);
+    let written = std::fs::read_to_string(&second).unwrap();
+    assert!(ids.contains(&written), "{written} not in {ids:?}");
+
+    let bad = td.path().join("no-such-dir").join("x.id");
+    cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            bad.display().to_string(),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect_err("unwritable path fails");
+    cmd_workflow_run(&["--run-id-file".to_string()], gait_dir.clone())
+        .await
+        .expect_err("missing value fails");
+    cmd_workflow_run(
+        &["--run-id-file=".to_string(), "r".to_string()],
+        gait_dir.clone(),
+    )
+    .await
+    .expect_err("empty value fails");
+    cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            "--pretty".to_string(),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect_err("a flag-looking value fails");
+    cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            td.path().display().to_string(),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect_err("a directory fails");
+    assert_eq!(run_ids(&gait_dir).len(), 2, "failed calls start no run");
+
+    // A run that never starts leaves no file, and no temp file either.
+    let none = td.path().join("none.id");
+    cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            none.display().to_string(),
+            "no-such-workflow".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect_err("unknown workflow fails");
+    assert!(!none.exists(), "no id file for a run that never started");
+    let leftovers: Vec<_> = std::fs::read_dir(td.path())
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "temp files left: {leftovers:?}");
+
+    // Flags after the name belong to the workflow, not to gait.
+    let late = td.path().join("late.id");
+    cmd_workflow_run(
+        &[
+            "r".to_string(),
+            "--run-id-file".to_string(),
+            late.display().to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect("trailing --run-id-file is a workflow argument");
+    assert!(!late.exists());
+}
