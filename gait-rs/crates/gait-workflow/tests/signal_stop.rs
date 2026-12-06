@@ -1,0 +1,121 @@
+//! A signal stops every step in flight, shell groups included.
+//!
+//! Its own test program: `live_stop::kill_all` is process-wide, so it must not
+//! run beside other tests' shell steps.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use gait_workflow::outcome::WorkflowOutcome;
+use gait_workflow::script::{run_script, ScriptRunOpts};
+use gait_workflow::turn_exec::testing::ScriptedTurnExecutor;
+use tempfile::TempDir;
+
+fn init_git_repo(dir: &Path) {
+    std::process::Command::new("git")
+        .args(["init", "--initial-branch=main"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    std::process::Command::new("git")
+        .args(["commit", "--allow-empty", "-m", "init"])
+        .current_dir(dir)
+        .env("GIT_AUTHOR_NAME", "test")
+        .env("GIT_AUTHOR_EMAIL", "t@t.com")
+        .env("GIT_COMMITTER_NAME", "test")
+        .env("GIT_COMMITTER_EMAIL", "t@t.com")
+        .output()
+        .unwrap();
+}
+
+fn pid_alive(pid: i32) -> bool {
+    std::process::Command::new("kill")
+        .arg("-0")
+        .arg(pid.to_string())
+        .output()
+        .map(|out| out.status.success())
+        .unwrap_or(false)
+}
+
+async fn wait_for(limit: Duration, mut check: impl FnMut() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        if check() {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    check()
+}
+
+/// `live_stop::kill_all` (what the run's stop handler calls) takes a running
+/// shell and its background child down, and the step ends.
+#[tokio::test]
+async fn a_signal_stop_takes_a_running_shell_group_down() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    let pid_file = tmp.path().join("SIGNAL_GRANDCHILD_PID");
+    let script = serde_json::to_string(&format!(
+        "sleep 600 & echo $! > '{}'; wait",
+        pid_file.display()
+    ))
+    .unwrap();
+    let source = format!(
+        r#"
+        await gait.wf.config({{ name: "t" }});
+        await gait.wf.shell({{ id: "long", script: {script}, onFail: "continue" }});
+    "#
+    );
+    let script_path = tmp.path().join("wf.js");
+    std::fs::write(&script_path, source).unwrap();
+    let read_pid = {
+        let pid_file = pid_file.clone();
+        move || {
+            std::fs::read_to_string(&pid_file)
+                .ok()
+                .and_then(|s| s.trim().parse::<i32>().ok())
+        }
+    };
+    let stopper = {
+        let read_pid = read_pid.clone();
+        tokio::spawn(async move {
+            assert!(
+                wait_for(Duration::from_secs(10), || read_pid().is_some()).await,
+                "the shell must have started its background process"
+            );
+            tokio::task::spawn_blocking(gait_workflow::live_stop::kill_all)
+                .await
+                .unwrap();
+        })
+    };
+    let mut sink = gait_core::embed::CliSink::stdio(true);
+    let mut observer = gait_workflow::observer::NullObserver;
+    let run = run_script(
+        ScriptRunOpts {
+            script_path,
+            run_id: "signal-stop-001".into(),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            args: vec![],
+            force_rerun_nodes: vec![],
+            force: false,
+            turns: Arc::new(ScriptedTurnExecutor::new()),
+        },
+        &mut sink,
+        &mut observer,
+    );
+    let res = tokio::time::timeout(Duration::from_secs(20), run)
+        .await
+        .expect("the stopped shell step must end, not hang");
+    stopper.await.unwrap();
+    assert!(
+        matches!(res, Ok(WorkflowOutcome::Completed)),
+        "the run continues past the stopped shell: {res:?}"
+    );
+    let pid = read_pid().expect("pid recorded");
+    assert!(
+        wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
+        "the stopped shell's background process (pid {pid}) must be gone"
+    );
+}

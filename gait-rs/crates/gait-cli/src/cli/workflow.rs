@@ -172,6 +172,7 @@ pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Res
         },
         sink: &mut sink,
         observer: &mut CliObserver,
+        exit_on_signal: true,
     };
     match gait_workflow::launch::run_named(&name, args, env).await {
         Ok((_run_id, WorkflowOutcome::Completed)) => Ok(0u8),
@@ -325,6 +326,7 @@ pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow
         started: &mut |run_id, name| eprintln!("[gait workflow] resuming {name} ({run_id})"),
         sink: &mut sink,
         observer: &mut CliObserver,
+        exit_on_signal: true,
     };
     match gait_workflow::launch::continue_run(
         &workflow_id,

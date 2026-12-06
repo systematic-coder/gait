@@ -43,3 +43,8 @@ tokio    = { version = "1", features = ["full", "test-util"] }
 [[test]]
 name = "tests"
 path = "tests/main.rs"
+
+# Separate: `live_stop::kill_all` is process-wide.
+[[test]]
+name = "signal_stop"
+path = "tests/signal_stop.rs"

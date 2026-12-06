@@ -6,6 +6,7 @@ pub mod exec_shell;
 pub mod hooks;
 pub mod host;
 pub mod launch;
+pub mod live_stop;
 pub mod state;
 
 pub mod capturing_sink;

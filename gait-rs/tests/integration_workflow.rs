@@ -50,7 +50,8 @@ async fn run_script_workflow(ws: &TempDir, name: &str, source: &str) -> String {
             started: &mut started,
             sink: &mut sink,
             observer: &mut CliObserver,
-        },
+        exit_on_signal: false,
+            },
     )
     .await
     .unwrap();
@@ -351,7 +352,8 @@ async fn run_mock_turn_workflow(
             started: &mut started,
             sink: &mut sink,
             observer: &mut NullObserver,
-        },
+        exit_on_signal: false,
+            },
     )
     .await;
     (gait, codebase, result)

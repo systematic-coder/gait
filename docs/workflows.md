@@ -131,6 +131,11 @@ the code.
 
 A non-zero exit status is a result, not a failure: check `exit` yourself.
 
+A shell step runs in its own process group. When it times out, is cancelled, or the run
+is stopped by SIGINT/SIGTERM, the whole group is killed, background children included. A
+command that opens `/dev/tty` (an ssh or git credential prompt) cannot read it from there:
+it stops until the step times out.
+
 Shell steps, hooks and record commands run as ordinary processes of your user, with no
 permission prompt and no sandbox. Read a script before you run it.
 

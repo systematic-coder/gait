@@ -79,6 +79,10 @@ pub struct LaunchEnv<'a, 's> {
     pub started: &'a mut Started<'s>,
     pub sink: &'a mut dyn TurnSink,
     pub observer: &'a mut dyn WorkflowObserver,
+    /// End the process on SIGINT/SIGTERM (130/143) once the running turns and
+    /// shell commands are stopped: right for `gait workflow`, wrong for the
+    /// REPL, which goes on (its own handler, and the stopped steps end the run).
+    pub exit_on_signal: bool,
 }
 
 /// Run a named workflow by file name: `<gait_dir>/workflows/<name>.js`.
@@ -126,6 +130,7 @@ async fn run_script_engine(
         codebase,
         sink,
         observer,
+        exit_on_signal,
         ..
     } = env;
     let turns = std::sync::Arc::new(crate::script_turns::ScriptTurnExecutor::new(
@@ -135,7 +140,7 @@ async fn run_script_engine(
     ));
     // An interrupted run takes the brain and the brain's children with it
     // instead of orphaning them.
-    let stop_handler = install_stop_handler(turns.run_stop());
+    let stop_handler = install_stop_handler(exit_on_signal);
     let outcome = run_script(
         ScriptRunOpts {
             script_path,
@@ -154,6 +159,8 @@ async fn run_script_engine(
     // The run is over: a signal now belongs to the caller (the CLI's own
     // handler, the REPL's, or the default disposition), not to a dead run.
     stop_handler.abort();
+    // A timed-out turn's SIGKILL runs on a background thread: wait for it.
+    let _ = tokio::task::spawn_blocking(crate::live_stop::join_pending).await;
     outcome
 }
 
@@ -165,7 +172,7 @@ async fn run_script_engine(
 /// disposition) whose cancelled turn reads as a success. A step already
 /// journaled stays so: `gait workflow continue` resumes from it.
 /// `run_script_engine` aborts the returned task when the run ends by itself.
-fn install_stop_handler(stop: crate::script_turns::RunStop) -> tokio::task::JoinHandle<()> {
+fn install_stop_handler(exit_on_signal: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};
         let (Ok(mut sigint), Ok(mut sigterm)) = (
@@ -183,8 +190,10 @@ fn install_stop_handler(stop: crate::script_turns::RunStop) -> tokio::task::Join
         };
         // `kill` blocks through its SIGTERM-to-SIGKILL escalation: keep it off
         // the runtime's worker threads.
-        let _ = tokio::task::spawn_blocking(move || stop.kill()).await;
-        std::process::exit(status);
+        let _ = tokio::task::spawn_blocking(crate::live_stop::kill_all).await;
+        if exit_on_signal {
+            std::process::exit(status);
+        }
     })
 }
 

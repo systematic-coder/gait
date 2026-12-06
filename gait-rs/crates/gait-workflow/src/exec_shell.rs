@@ -14,14 +14,26 @@ pub enum ShellError {
 }
 
 /// A shell step's process group, killed when this is dropped while armed (the
-/// step timed out or was cancelled before the shell ended).
-struct KillGroup(Option<i32>);
+/// step timed out or was cancelled before the shell ended). While armed it is
+/// also registered with `live_stop`, so a signal stops it too.
+struct KillGroup(Option<(i32, crate::live_stop::Registered)>);
+
+impl KillGroup {
+    fn new(pid: Option<u32>) -> Self {
+        Self(pid.map(|pid| {
+            let pgid = pid as i32;
+            (pgid, crate::live_stop::register(crate::live_stop::Live::Group(pgid)))
+        }))
+    }
+}
 
 impl Drop for KillGroup {
     fn drop(&mut self) {
-        if let Some(pgid) = self.0.take() {
+        if let Some((pgid, _registered)) = self.0.take() {
             // SAFETY: killpg only signals; the group was created by this step
-            // (`process_group(0)`) and is still armed, so it has not been reaped.
+            // (`process_group(0)`) and is still armed. The shell may already be
+            // reaped while a grandchild holds the pipes: the group id then still
+            // belongs to that grandchild's group.
             unsafe {
                 libc::killpg(pgid, libc::SIGKILL);
             }
@@ -120,7 +132,7 @@ pub async fn exec_shell_opts_on(
     let child = cmd
         .spawn()
         .map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?;
-    let mut group = KillGroup(child.id().map(|pid| pid as i32));
+    let mut group = KillGroup::new(child.id());
     // On a timeout the expired future is dropped and so is `group`, which kills
     // the whole group; a step that finishes disarms it first.
     let output = within(clock, timeout_ms, child.wait_with_output()).await;

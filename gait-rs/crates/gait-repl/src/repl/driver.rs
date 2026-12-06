@@ -1346,6 +1346,7 @@ pub(crate) async fn run_named_workflow(
         started: &mut |_run_id, _name| {},
         sink: &mut sink,
         observer: &mut gait_workflow::observer::CliObserver,
+        exit_on_signal: false,
     };
     match gait_workflow::launch::run_named(name, args, env).await {
         Ok((run_id, outcome)) => format!("workflow {run_id}: {outcome:?}"),
