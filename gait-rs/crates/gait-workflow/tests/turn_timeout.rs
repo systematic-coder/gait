@@ -575,6 +575,54 @@ async fn a_timed_out_shell_child_is_reaped() {
     );
 }
 
+/// The shell's own children die with it: a shell that starts a background
+/// process and waits on it (`sleep 600 & wait`) leaves nothing behind after the
+/// step times out.
+#[tokio::test]
+async fn a_timed_out_shell_grandchild_is_reaped() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    let pid_file = tmp.path().join("GRANDCHILD_PID");
+    let script = serde_json::to_string(&format!(
+        "sleep 600 & echo $! > '{}'; wait",
+        pid_file.display()
+    ))
+    .unwrap();
+    let source = format!(
+        r#"
+        await gait.wf.config({{ name: "t" }});
+        const r = await gait.wf.shell({{
+            id: "slow",
+            script: {script},
+            timeout: 300,
+            onFail: "continue",
+        }});
+        if (r.errorCode !== "{SHELL_TIMED_OUT}") {{
+            throw new Error("errorCode: " + JSON.stringify(r.errorCode));
+        }}
+    "#
+    );
+    let res = run_js_with_deadline(
+        &tmp,
+        "turn-timeout-008b",
+        &source,
+        Arc::new(ScriptedTurnExecutor::new()),
+    )
+    .await;
+    assert_completed(res, "the run (the timed-out shell continued)");
+
+    let read_pid = || {
+        std::fs::read_to_string(&pid_file)
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+    };
+    let pid = read_pid().expect("the shell recorded its background process");
+    assert!(
+        wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
+        "the timed-out shell's background process (pid {pid}) must be gone, not leaked"
+    );
+}
+
 // ── 9 ───────────────────────────────────────────────────────────────────────
 
 /// The limit expires exactly at the deadline: `start + limit_ms` has timed out;

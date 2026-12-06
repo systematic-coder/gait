@@ -2230,6 +2230,7 @@ dependencies = [
  "git2",
  "hex",
  "jsonschema",
+ "libc",
  "regex",
  "schemars 0.8.22",
  "serde",

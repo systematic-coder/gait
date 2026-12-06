@@ -13,6 +13,22 @@ pub enum ShellError {
     TimedOut(u64),
 }
 
+/// A shell step's process group, killed when this is dropped while armed (the
+/// step timed out or was cancelled before the shell ended).
+struct KillGroup(Option<i32>);
+
+impl Drop for KillGroup {
+    fn drop(&mut self) {
+        if let Some(pgid) = self.0.take() {
+            // SAFETY: killpg only signals; the group was created by this step
+            // (`process_group(0)`) and is still armed, so it has not been reaped.
+            unsafe {
+                libc::killpg(pgid, libc::SIGKILL);
+            }
+        }
+    }
+}
+
 pub struct NodeContext<'a> {
     pub workflow_id: &'a str,
     pub session_id: &'a str,
@@ -93,13 +109,28 @@ pub async fn exec_shell_opts_on(
         .envs(env)
         .envs(host_env)
         .current_dir(ctx.run_worktree)
-        .kill_on_drop(true);
+        .kill_on_drop(true)
+        // The shell leads its own process group, so a timeout (or a dropped step)
+        // can kill everything it started, not only the shell itself.
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
 
-    // Dropping the expired `output()` future drops the child (kill_on_drop).
-    let result = within(clock, timeout_ms, cmd.output())
-        .await
-        .ok_or_else(|| coded_error::into_anyhow(ShellError::TimedOut(timeout_ms)))?
+    let child = cmd
+        .spawn()
         .map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?;
+    let mut group = KillGroup(child.id().map(|pid| pid as i32));
+    // On a timeout the expired future is dropped and so is `group`, which kills
+    // the whole group; a step that finishes disarms it first.
+    let output = within(clock, timeout_ms, child.wait_with_output()).await;
+    let result = match output {
+        None => return Err(coded_error::into_anyhow(ShellError::TimedOut(timeout_ms))),
+        Some(finished) => {
+            group.0 = None;
+            finished.map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?
+        }
+    };
 
     let stdout = String::from_utf8_lossy(&result.stdout).to_string();
     let stderr = String::from_utf8_lossy(&result.stderr).to_string();

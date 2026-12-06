@@ -30,6 +30,7 @@ hex = "0.4"
 walkdir = "2"
 thiserror = "1"
 coded-error = { workspace = true, features = ["anyhow"] }
+libc = "0.2"
 
 
 [dev-dependencies]
