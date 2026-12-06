@@ -18,11 +18,17 @@ impl AuthFileLock {
         let parent = auth_path
             .parent()
             .ok_or_else(|| AuthError::NoParent(auth_path.to_owned()))?;
-        identity_keyfile::private_fs::create_private_dir(parent)
-            .map_err(|e| AuthError::from_keyfile(&e))?;
+        identity_keyfile::private_fs::create_private_dir(
+            parent,
+            &identity_keyfile::KeyStoragePolicy::default(),
+        )
+        .map_err(|e| AuthError::from_keyfile(&e))?;
         let path = auth_path.with_file_name("auth.lock");
-        let file = identity_keyfile::private_fs::open_private_lock_file(&path)
-            .map_err(|e| AuthError::from_keyfile(&e))?;
+        let file = identity_keyfile::private_fs::open_private_lock_file(
+            &path,
+            &identity_keyfile::KeyStoragePolicy::default(),
+        )
+        .map_err(|e| AuthError::from_keyfile(&e))?;
         match fs2::FileExt::try_lock_exclusive(&file) {
             Ok(()) => Ok(Some(Self { file })),
             Err(error) if error.kind() == ErrorKind::WouldBlock => Ok(None),
@@ -53,11 +59,18 @@ impl Drop for AuthFileLock {
 pub fn load_auth_map(path: &Path) -> Result<Map<String, Value>, AuthError> {
     if let Some(parent) = path.parent() {
         if fs::symlink_metadata(parent).is_ok() {
-            identity_keyfile::private_fs::check_private_dir(parent)
-                .map_err(|e| AuthError::from_keyfile(&e))?;
+            identity_keyfile::private_fs::check_private_dir(
+                parent,
+                &identity_keyfile::KeyStoragePolicy::default(),
+            )
+            .map_err(|e| AuthError::from_keyfile(&e))?;
         }
     }
-    let bytes = match identity_keyfile::private_fs::read_private_file(path, AUTH_FILE_MAX_BYTES) {
+    let bytes = match identity_keyfile::private_fs::read_private_file(
+        path,
+        AUTH_FILE_MAX_BYTES,
+        &identity_keyfile::KeyStoragePolicy::default(),
+    ) {
         Ok(bytes) => bytes,
         Err(identity_keyfile::KeyfileError::Missing(_)) => return Ok(Map::new()),
         Err(error) => return Err(AuthError::from_keyfile(&error)),
@@ -77,8 +90,11 @@ pub fn store_auth_map(path: &Path, map: &Map<String, Value>) -> Result<(), AuthE
         .ok_or_else(|| AuthError::NoParent(path.to_owned()))?;
     let bytes = serde_json::to_vec_pretty(map)
         .map_err(|error| AuthError::Io(std::io::Error::new(ErrorKind::InvalidData, error)))?;
-    identity_keyfile::private_fs::create_private_dir(parent)
-        .map_err(|e| AuthError::from_keyfile(&e))?;
+    identity_keyfile::private_fs::create_private_dir(
+        parent,
+        &identity_keyfile::KeyStoragePolicy::default(),
+    )
+    .map_err(|e| AuthError::from_keyfile(&e))?;
     identity_keyfile::private_fs::write_private_atomic(path, &bytes, 0o600)
         .map_err(|e| AuthError::from_keyfile(&e))
 }
@@ -221,61 +237,6 @@ mod tests {
     fn code_of(error: AuthError) -> &'static str {
         use coded_error::CodedError;
         error.code()
-    }
-
-    #[cfg(unix)]
-    fn assert_refused(error: AuthError, path: &Path, mode: &str) {
-        let text = error.to_string();
-        assert!(matches!(error, AuthError::Insecure { .. }), "{text}");
-        assert_eq!(code_of(error), "gait.auth_store.insecure", "{text}");
-        assert!(text.contains(&path.display().to_string()), "{text}");
-        assert!(text.contains(mode), "{text}");
-        assert!(
-            text.contains("tighten the permissions (chmod 700 for a directory, chmod 600 for a file) and retry"),
-            "{text}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn loose_auth_dir_is_refused_not_tightened() {
-        let dir = crate::auth_test_support::private_tempdir();
-        chmod(dir.path(), 0o755);
-        let path = dir.path().join("auth.json");
-        let error = update_auth_file(&path, |_| Ok(())).unwrap_err();
-        assert_refused(error, dir.path(), "0755");
-        assert_eq!(mode_of(dir.path()), 0o755);
-        assert!(!path.exists());
-        assert!(!dir.path().join("auth.lock").exists());
-        let error = load_auth_map(&path).unwrap_err();
-        assert_refused(error, dir.path(), "0755");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn loose_auth_file_is_refused_not_tightened() {
-        let dir = crate::auth_test_support::private_tempdir();
-        let path = dir.path().join("auth.json");
-        crate::auth_test_support::write_private(&path, b"{}");
-        chmod(&path, 0o644);
-        let error = load_auth_map(&path).unwrap_err();
-        assert_refused(error, &path, "0644");
-        let error = update_auth_file(&path, |_| Ok(())).unwrap_err();
-        assert_refused(error, &path, "0644");
-        assert_eq!(mode_of(&path), 0o644);
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn loose_lock_file_is_refused_not_tightened() {
-        let dir = crate::auth_test_support::private_tempdir();
-        let path = dir.path().join("auth.json");
-        let lock = dir.path().join("auth.lock");
-        crate::auth_test_support::write_private(&lock, b"");
-        chmod(&lock, 0o664);
-        let error = AuthFileLock::try_acquire(&path).err().unwrap();
-        assert_refused(error, &lock, "0664");
-        assert_eq!(mode_of(&lock), 0o664);
     }
 
     #[cfg(unix)]

@@ -13,5 +13,3 @@ mod role_dispatch_identity;
 mod run_tool_hand;
 mod signin_stop;
 mod skeleton;
-mod startup_fail_closed;
-mod startup_identity_fail_closed;

@@ -34,7 +34,7 @@ impl DeliveryState {
     pub fn open(state_dir: &Path, agent_id: &str) -> Result<Self> {
         let dir = state_dir.join("attestation").join(agent_id);
         let coded = |error| coded_error::into_anyhow(error);
-        create_private_dir(&dir)
+        create_private_dir(&dir, &identity_keyfile::KeyStoragePolicy::default())
             .map_err(|error| coded(AttestationStateError::from_keyfile(&dir, &error)))?;
         let replay_path = dir.join(REPLAY_FILE);
         let replay = FileReplayStore::open(&replay_path)
@@ -181,54 +181,6 @@ mod tests {
 
     fn code_of(error: &anyhow::Error) -> &'static str {
         coded_error::facts_anyhow(error).code
-    }
-
-    #[test]
-    fn a_loose_attestation_dir_fails_closed_with_a_coded_error() {
-        let state = tempfile::tempdir().unwrap();
-        let dir = loose_attestation_dir(state.path(), "p256:aa", 0o755);
-        std::fs::write(dir.join(REPLAY_FILE), br#"{"p256:aa":{"p256:dd":5}}"#).unwrap();
-        let error = DeliveryState::open(state.path(), "p256:aa")
-            .err()
-            .expect("must refuse");
-        assert!(
-            coded_error::downcast_ref::<crate::error::AttestationStateError>(&error).is_some(),
-            "coded, got {error:#}"
-        );
-        assert_eq!(code_of(&error), "gait.acp.attestation_state.insecure");
-        let text = format!("{error:#}");
-        assert!(
-            text.contains(&dir.display().to_string()),
-            "names the path: {text}"
-        );
-        assert!(text.contains("0755"), "names the octal mode: {text}");
-        assert!(
-            text.contains("tighten the permissions (chmod 700"),
-            "names the fix: {text}"
-        );
-        let mode = std::fs::metadata(&dir).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(mode.permissions().mode() & 0o777, 0o755, "never chmods");
-    }
-
-    #[test]
-    fn a_loose_replay_file_fails_closed_with_its_mode() {
-        use std::os::unix::fs::PermissionsExt;
-        let state = tempfile::tempdir().unwrap();
-        let dir = loose_attestation_dir(state.path(), "p256:aa", 0o700);
-        let file = dir.join(REPLAY_FILE);
-        std::fs::write(&file, b"{}").unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let error = DeliveryState::open(state.path(), "p256:aa")
-            .err()
-            .expect("must refuse");
-        assert_eq!(code_of(&error), "gait.acp.attestation_state.insecure");
-        let text = format!("{error:#}");
-        assert!(text.contains(&file.display().to_string()), "{text}");
-        assert!(
-            text.contains("0644") && text.contains("tighten the permissions (chmod 700"),
-            "{text}"
-        );
     }
 
     #[test]

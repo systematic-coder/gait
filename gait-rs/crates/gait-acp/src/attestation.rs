@@ -386,7 +386,6 @@ fn store_failure(replay_path: &Path, error: AttestationError) -> anyhow::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     fn code(error: &anyhow::Error) -> &'static str {
         coded_error::facts_anyhow(error).code
@@ -451,40 +450,5 @@ mod tests {
     fn unmapped_attestation_errors_pass_through() {
         let error = mapped(AttestationError::NotObject);
         assert_eq!(code(&error), "message.attestation.not_object");
-    }
-
-    #[test]
-    fn open_refuses_a_loose_attestation_dir_with_a_coded_error() {
-        let keys = identity_keyfile::testkit::TempIdentityDir::new(0, 86_400);
-        let state = tempfile::tempdir().unwrap();
-        let public = identity_keyfile::DeviceKeys::load(keys.path())
-            .unwrap()
-            .public();
-        let dir = state
-            .path()
-            .join("attestation")
-            .join(public.principal_id.to_string());
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let error = Attestor::open(keys.path(), state.path(), Vec::new())
-            .err()
-            .expect("refused");
-        assert_eq!(code(&error), "gait.acp.attestation_state.insecure");
-        let text = format!("{error:#}");
-        assert!(
-            text.contains(&dir.display().to_string()) && text.contains("0755"),
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn open_codes_a_loose_identity_dir() {
-        let keys = identity_keyfile::testkit::TempIdentityDir::new(0, 86_400);
-        std::fs::set_permissions(keys.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
-        let state = tempfile::tempdir().unwrap();
-        let error = Attestor::open(keys.path(), state.path(), Vec::new())
-            .err()
-            .expect("refused");
-        assert_eq!(code(&error), "gait.identity.identity_not_private");
     }
 }

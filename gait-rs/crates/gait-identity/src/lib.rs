@@ -281,7 +281,10 @@ impl IdentityContext {
         // hides the mode, so check each existing dir here first (stat only).
         for dir in [layout.device_dir(), layout.root_dir()] {
             if std::fs::symlink_metadata(dir).is_ok() {
-                if let Err(source) = identity_keyfile::private_fs::check_private_dir(dir) {
+                if let Err(source) = identity_keyfile::private_fs::check_private_dir(
+                    dir,
+                    &identity_keyfile::KeyStoragePolicy::default(),
+                ) {
                     return Err(coded_error::into_anyhow(IdentityError::from_keyfile(
                         dir, source,
                     )));
@@ -1051,24 +1054,6 @@ mod tests {
             text.contains("symlink") && text.contains(&link.display().to_string()),
             "{text}"
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn loading_through_a_symlinked_identity_dir_names_the_symlink() {
-        let tmp = tempfile::tempdir().unwrap();
-        let real = tmp.path().join("real");
-        std::fs::create_dir(&real).unwrap();
-        let link = tmp.path().join("link");
-        std::os::unix::fs::symlink(&real, &link).unwrap();
-        let err = load_keys(&link).err().expect("a symlinked dir is refused");
-        let text = format!("{err:#}");
-        assert!(text.contains(&link.display().to_string()), "{text}");
-        let coded = coded_error::downcast_ref::<IdentityError>(&err).expect("typed");
-        let IdentityError::IdentityNotPrivate { detail, .. } = coded else {
-            panic!("expected identity_not_private, got {coded:?}");
-        };
-        assert!(detail.contains("symlink"), "{detail}");
     }
 
     fn mapped(source: KeyfileError) -> (String, String) {

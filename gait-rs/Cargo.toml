@@ -13,13 +13,13 @@ repository = "https://github.com/systematic-coder/gait"
 # (gait-local and gait-watch need them off), so a member that wants `anyhow`
 # lists it.
 [workspace.dependencies]
-coded-error = { git = "https://github.com/qtpi-bonding/coded-error.git", rev = "de21d22e31baff78eae7d4ca817b87430bff1f81", default-features = false }
-concord-telemetry = { git = "https://github.com/qtpi-bonding/concord-telemetry.git", rev = "5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c" }
-concord-telemetry-proto = { git = "https://github.com/qtpi-bonding/concord-telemetry-proto.git", rev = "2c696ccd91396879ca8025ef9e8992126c5cfcee" }
-identity-crypto = { git = "https://github.com/qtpi-bonding/identity-crypto.git", rev = "ea31314b3af842ce97b6ba0d7d6649c632a72291" }
-identity-keyfile = { git = "https://github.com/qtpi-bonding/identity-crypto.git", rev = "ea31314b3af842ce97b6ba0d7d6649c632a72291" }
-message-attestation = { git = "https://github.com/qtpi-bonding/message-attestation.git", rev = "f44d7d012740ce3c5a3ec7273ff4c3e636fb26d2" }
-op-registry = { git = "https://github.com/qtpi-bonding/op-registry.git", rev = "71516054e828d5f2ba09d50c964f8f48d89c81d2", default-features = false, features = ["manual"] }
+coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
+concord-telemetry = { git = "https://github.com/systematic-coder/concord-telemetry.git", rev = "061772505a0c8c18104c03cc65e9e5b0333c6287" }
+concord-telemetry-proto = { git = "https://github.com/systematic-coder/concord-telemetry-proto.git", rev = "3d8f871946d8326980a262a4882709c170d8bfe1" }
+identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "99101e079b59b5b0421f624b341dccf347608b7a" }
+identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "99101e079b59b5b0421f624b341dccf347608b7a" }
+message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "66ce31347b6d727d225a6c52756c7574e7a3ecfd" }
+op-registry = { git = "https://github.com/systematic-coder/op-registry.git", rev = "a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3", default-features = false, features = ["manual"] }
 
 # Full debug info + macOS's split-debuginfo=unpacked means every one of this
 # workspace's ~57 test binaries pays a real dSYM-generation cost at link time.

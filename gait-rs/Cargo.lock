@@ -442,7 +442,7 @@ dependencies = [
  "bitflags 2.13.0",
  "cexpr",
  "clang-sys",
- "itertools 0.12.1",
+ "itertools 0.13.0",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -704,7 +704,7 @@ dependencies = [
 [[package]]
 name = "coded-error"
 version = "0.3.0"
-source = "git+https://github.com/qtpi-bonding/coded-error.git?rev=de21d22e31baff78eae7d4ca817b87430bff1f81#de21d22e31baff78eae7d4ca817b87430bff1f81"
+source = "git+https://github.com/systematic-coder/coded-error.git?rev=390ba468540b62e1e90a3dce76dfa0dbcf44fee4#390ba468540b62e1e90a3dce76dfa0dbcf44fee4"
 dependencies = [
  "anyhow",
  "coded-error-derive",
@@ -716,7 +716,7 @@ dependencies = [
 [[package]]
 name = "coded-error-derive"
 version = "0.3.0"
-source = "git+https://github.com/qtpi-bonding/coded-error.git?rev=de21d22e31baff78eae7d4ca817b87430bff1f81#de21d22e31baff78eae7d4ca817b87430bff1f81"
+source = "git+https://github.com/systematic-coder/coded-error.git?rev=390ba468540b62e1e90a3dce76dfa0dbcf44fee4#390ba468540b62e1e90a3dce76dfa0dbcf44fee4"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -732,7 +732,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 [[package]]
 name = "concord-fields"
 version = "0.3.0"
-source = "git+https://github.com/qtpi-bonding/concord-telemetry.git?rev=5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c#5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=061772505a0c8c18104c03cc65e9e5b0333c6287#061772505a0c8c18104c03cc65e9e5b0333c6287"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -742,7 +742,7 @@ dependencies = [
 [[package]]
 name = "concord-telemetry"
 version = "0.7.0"
-source = "git+https://github.com/qtpi-bonding/concord-telemetry.git?rev=5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c#5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=061772505a0c8c18104c03cc65e9e5b0333c6287#061772505a0c8c18104c03cc65e9e5b0333c6287"
 dependencies = [
  "anyhow",
  "coded-error",
@@ -769,7 +769,7 @@ dependencies = [
 [[package]]
 name = "concord-telemetry-derive"
 version = "0.2.0"
-source = "git+https://github.com/qtpi-bonding/concord-telemetry.git?rev=5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c#5fa9743260a1ad007eb5c417c4a24a3f95d5fd1c"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=061772505a0c8c18104c03cc65e9e5b0333c6287#061772505a0c8c18104c03cc65e9e5b0333c6287"
 dependencies = [
  "concord-fields",
  "proc-macro2",
@@ -780,7 +780,7 @@ dependencies = [
 [[package]]
 name = "concord-telemetry-proto"
 version = "0.3.0"
-source = "git+https://github.com/qtpi-bonding/concord-telemetry-proto.git?rev=2c696ccd91396879ca8025ef9e8992126c5cfcee#2c696ccd91396879ca8025ef9e8992126c5cfcee"
+source = "git+https://github.com/systematic-coder/concord-telemetry-proto.git?rev=3d8f871946d8326980a262a4882709c170d8bfe1#3d8f871946d8326980a262a4882709c170d8bfe1"
 dependencies = [
  "prost 0.13.5",
  "serde",
@@ -1405,7 +1405,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1488,7 +1488,7 @@ checksum = "0ce92ff622d6dadf7349484f42c93271a0d49b7cc4d466a936405bacbe10aa78"
 dependencies = [
  "cfg-if",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2733,7 +2733,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity-crypto"
 version = "0.12.0"
-source = "git+https://github.com/qtpi-bonding/identity-crypto.git?rev=ea31314b3af842ce97b6ba0d7d6649c632a72291#ea31314b3af842ce97b6ba0d7d6649c632a72291"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=99101e079b59b5b0421f624b341dccf347608b7a#99101e079b59b5b0421f624b341dccf347608b7a"
 dependencies = [
  "chrono",
  "hex",
@@ -2750,8 +2750,8 @@ dependencies = [
 
 [[package]]
 name = "identity-keyfile"
-version = "0.12.0"
-source = "git+https://github.com/qtpi-bonding/identity-crypto.git?rev=ea31314b3af842ce97b6ba0d7d6649c632a72291#ea31314b3af842ce97b6ba0d7d6649c632a72291"
+version = "0.13.0"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=99101e079b59b5b0421f624b341dccf347608b7a#99101e079b59b5b0421f624b341dccf347608b7a"
 dependencies = [
  "identity-crypto",
  "libc",
@@ -3271,7 +3271,7 @@ dependencies = [
 [[package]]
 name = "message-attestation"
 version = "0.6.0"
-source = "git+https://github.com/qtpi-bonding/message-attestation.git?rev=f44d7d012740ce3c5a3ec7273ff4c3e636fb26d2#f44d7d012740ce3c5a3ec7273ff4c3e636fb26d2"
+source = "git+https://github.com/systematic-coder/message-attestation.git?rev=66ce31347b6d727d225a6c52756c7574e7a3ecfd#66ce31347b6d727d225a6c52756c7574e7a3ecfd"
 dependencies = [
  "coded-error",
  "getrandom 0.4.2",
@@ -3409,7 +3409,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -3533,7 +3533,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 [[package]]
 name = "op-registry"
 version = "0.4.1"
-source = "git+https://github.com/qtpi-bonding/op-registry.git?rev=71516054e828d5f2ba09d50c964f8f48d89c81d2#71516054e828d5f2ba09d50c964f8f48d89c81d2"
+source = "git+https://github.com/systematic-coder/op-registry.git?rev=a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3#a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3"
 dependencies = [
  "anyhow",
  "clap",
@@ -3553,7 +3553,7 @@ dependencies = [
 [[package]]
 name = "op-registry-derive"
 version = "0.4.1"
-source = "git+https://github.com/qtpi-bonding/op-registry.git?rev=71516054e828d5f2ba09d50c964f8f48d89c81d2#71516054e828d5f2ba09d50c964f8f48d89c81d2"
+source = "git+https://github.com/systematic-coder/op-registry.git?rev=a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3#a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4026,7 +4026,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.12.1",
+ "itertools 0.13.0",
  "log",
  "multimap",
  "once_cell",
@@ -4046,7 +4046,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.12.1",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn",
@@ -4059,7 +4059,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.12.1",
+ "itertools 0.13.0",
  "proc-macro2",
  "quote",
  "syn",
@@ -4224,7 +4224,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4580,7 +4580,7 @@ dependencies = [
 [[package]]
 name = "rust_jwk_duo"
 version = "0.1.0"
-source = "git+https://github.com/qtpi-bonding-org/rust_jwk_duo.git?rev=28521fab1bbc68ec051269ff0ea09b2b3766c4e3#28521fab1bbc68ec051269ff0ea09b2b3766c4e3"
+source = "git+https://github.com/systematic-code-org/rust_jwk_duo.git?rev=28521fab1bbc68ec051269ff0ea09b2b3766c4e3#28521fab1bbc68ec051269ff0ea09b2b3766c4e3"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -4618,7 +4618,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4631,7 +4631,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5305,7 +5305,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]

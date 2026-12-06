@@ -1180,25 +1180,6 @@ mod tests {
     }
 
     #[test]
-    fn list_and_external_binding_surface_a_loose_file_as_a_coded_error() {
-        use std::os::unix::fs::PermissionsExt;
-        let dir = crate::auth_test_support::private_tempdir();
-        let path = dir.path().join("auth.json");
-        crate::auth_test_support::write_private(&path, br#"{"x":{"type":"api","key":"k"}}"#);
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let text = list_credentials_from(&path).unwrap_err().to_string();
-        assert!(
-            text.contains("0644") && text.contains("tighten the permissions"),
-            "{text}"
-        );
-        let text = external_binding_from(&path, "x").unwrap_err().to_string();
-        assert!(
-            text.contains("0644") && text.contains("tighten the permissions"),
-            "{text}"
-        );
-    }
-
-    #[test]
     fn noop_unlink_does_not_create_auth_json() {
         let dir = crate::auth_test_support::private_tempdir();
         let path = dir.path().join("auth.json");

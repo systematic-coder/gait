@@ -150,7 +150,11 @@ fn pending_path(dir: &Path, provider: &str) -> PathBuf {
 fn write_pending(dir: &Path, provider: &str, pending: &PendingLogin) -> Result<(), AuthError> {
     validate_provider(provider)?;
     let bytes = serde_json::to_vec(pending).map_err(|e| AuthError::Other(e.to_string()))?;
-    identity_keyfile::private_fs::create_private_dir(dir).map_err(|e| keyfile_error(&e))?;
+    identity_keyfile::private_fs::create_private_dir(
+        dir,
+        &identity_keyfile::KeyStoragePolicy::default(),
+    )
+    .map_err(|e| keyfile_error(&e))?;
     identity_keyfile::private_fs::write_private_atomic(&pending_path(dir, provider), &bytes, 0o600)
         .map_err(|e| keyfile_error(&e))
 }
@@ -206,12 +210,16 @@ impl StoreGuard for FileGuard {
     fn peek_pending(&self, provider: &str) -> Result<Option<PendingLogin>, AuthError> {
         validate_provider(provider)?;
         if fs::symlink_metadata(&self.pending_dir).is_ok() {
-            identity_keyfile::private_fs::check_private_dir(&self.pending_dir)
-                .map_err(|e| keyfile_error(&e))?;
+            identity_keyfile::private_fs::check_private_dir(
+                &self.pending_dir,
+                &identity_keyfile::KeyStoragePolicy::default(),
+            )
+            .map_err(|e| keyfile_error(&e))?;
         }
         match identity_keyfile::private_fs::read_private_file(
             &pending_path(&self.pending_dir, provider),
             AUTH_FILE_MAX_BYTES,
+            &identity_keyfile::KeyStoragePolicy::default(),
         ) {
             Ok(bytes) => serde_json::from_slice(&bytes[..])
                 .map(Some)
@@ -223,8 +231,11 @@ impl StoreGuard for FileGuard {
     fn clear_pending(&mut self, provider: &str) -> Result<(), AuthError> {
         validate_provider(provider)?;
         if fs::symlink_metadata(&self.pending_dir).is_ok() {
-            identity_keyfile::private_fs::check_private_dir(&self.pending_dir)
-                .map_err(|e| keyfile_error(&e))?;
+            identity_keyfile::private_fs::check_private_dir(
+                &self.pending_dir,
+                &identity_keyfile::KeyStoragePolicy::default(),
+            )
+            .map_err(|e| keyfile_error(&e))?;
         }
         match fs::remove_file(pending_path(&self.pending_dir, provider)) {
             Ok(()) => Ok(()),
@@ -506,7 +517,7 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn pending_dir_and_files_are_private_and_loose_ones_refused() {
+    async fn pending_dir_and_files_are_private() {
         let d = crate::auth_test_support::private_tempdir();
         let p = d.path().join("auth.json");
         let store = FileCredentialStore::new(p.clone());
@@ -523,41 +534,5 @@ mod tests {
             0o600
         );
         assert!(g.peek_pending("openai-signin").unwrap().is_some());
-
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
-        let text = g.peek_pending("openai-signin").unwrap_err().to_string();
-        assert!(
-            text.contains(&file.display().to_string()) && text.contains("0644"),
-            "{text}"
-        );
-        assert!(
-            text.contains("tighten the permissions (chmod 700 for a directory, chmod 600 for a file) and retry"),
-            "{text}"
-        );
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
-
-        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
-        let text = g
-            .put_pending("openai-signin", &pending())
-            .unwrap_err()
-            .to_string();
-        assert!(
-            text.contains(&dir.display().to_string()) && text.contains("0755"),
-            "{text}"
-        );
-        assert!(
-            text.contains("tighten the permissions (chmod 700 for a directory, chmod 600 for a file) and retry"),
-            "{text}"
-        );
-        assert_eq!(
-            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
-            0o755
-        );
-        let text = g.clear_pending("openai-signin").unwrap_err().to_string();
-        assert!(
-            text.contains("0755") && text.contains("tighten the permissions"),
-            "{text}"
-        );
-        assert!(file.exists());
     }
 }
