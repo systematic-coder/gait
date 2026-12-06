@@ -634,6 +634,7 @@ impl<'a> StepEngine<'a> {
                     "sessionId": session,
                     "error": null,
                     "errorCode": null,
+                    "usage": null,
                 }));
             }
             ReplayDisposition::Errored(entry) => {
@@ -655,6 +656,7 @@ impl<'a> StepEngine<'a> {
                     "sessionId": session,
                     "error": error,
                     "errorCode": null,
+                    "usage": null,
                 }));
             }
             ReplayDisposition::Live => {}
@@ -724,6 +726,7 @@ impl<'a> StepEngine<'a> {
                         "sessionId": if session_id.is_empty() { None } else { Some(session_id.clone()) },
                         "error": message,
                         "errorCode": null,
+                        "usage": null,
                     }));
                 }
                 return Err(StepError::TurnFailure(message));
@@ -821,6 +824,7 @@ impl<'a> StepEngine<'a> {
                     "sessionId": outcome.session_id,
                     "error": null,
                     "errorCode": null,
+                    "usage": outcome.usage,
                 }))
             }
             Err(()) => {
@@ -848,6 +852,7 @@ impl<'a> StepEngine<'a> {
                         "sessionId": if req.session_id.is_empty() { None } else { Some(req.session_id.clone()) },
                         "error": message,
                         "errorCode": code,
+                        "usage": null,
                     }));
                 }
                 let log_result = self
@@ -1002,6 +1007,7 @@ impl<'a> StepEngine<'a> {
                     "sessionId": if session.is_empty() { None } else { Some(session) },
                     "error": null,
                     "errorCode": null,
+                    "usage": null,
                 }));
             }
             ReplayDisposition::Errored(entry) => {
@@ -1018,6 +1024,7 @@ impl<'a> StepEngine<'a> {
                     "sessionId": null,
                     "error": error,
                     "errorCode": null,
+                    "usage": null,
                 }));
             }
             ReplayDisposition::Live => {}
@@ -1078,6 +1085,7 @@ impl<'a> StepEngine<'a> {
                     return Ok(serde_json::json!({
                         "output": "", "exit": null, "json": null,
                         "sessionId": null, "error": message, "errorCode": null,
+                        "usage": null,
                     }));
                 }
                 return Err(StepError::ShellFailure(message));
@@ -1163,6 +1171,7 @@ impl<'a> StepEngine<'a> {
                         "sessionId": null,
                         "error": message,
                         "errorCode": code,
+                        "usage": null,
                     }));
                 }
                 let log_result = self
@@ -1522,6 +1531,43 @@ mod tests {
             observer,
         );
         (dir, engine)
+    }
+
+    /// A turn executor that completes with fixed token usage.
+    struct UsageExecutor;
+    #[async_trait::async_trait(?Send)]
+    impl TurnExecutor for UsageExecutor {
+        async fn run_turn(&self, _req: TurnRequest) -> anyhow::Result<TurnOutcome> {
+            Ok(TurnOutcome {
+                output: "done".into(),
+                exit: Some(0),
+                usage: Some(crate::step::StepUsage {
+                    input: 3,
+                    output: 5,
+                    cache_read: 7,
+                    cache_write: 11,
+                }),
+                ..TurnOutcome::default()
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn live_turn_result_carries_usage_camel_case() {
+        let (_dir, engine) = make_engine_with_executor(Arc::new(UsageExecutor));
+        engine
+            .handle("config", json!({ "name": "test-wf" }))
+            .await
+            .unwrap();
+
+        let value = engine
+            .handle("turn", json!({ "id": "t1", "prompt": "hi" }))
+            .await
+            .unwrap();
+        assert_eq!(
+            value["usage"],
+            json!({ "input": 3, "output": 5, "cacheRead": 7, "cacheWrite": 11 })
+        );
     }
 
     /// Build a StepEngine whose turns never resolve (a hanging executor) —
@@ -1927,6 +1973,11 @@ mod tests {
             .unwrap();
         assert_eq!(value["output"], "recorded");
         assert_eq!(value["exit"], 0);
+        assert_eq!(
+            value.get("usage"),
+            Some(&serde_json::Value::Null),
+            "a replayed shell step carries a null usage key"
+        );
         // The live path would have created <run>/worktree before executing.
         assert!(
             !engine.run_worktree.join(".git").exists(),

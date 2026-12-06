@@ -15,6 +15,8 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
+use crate::step::StepUsage;
+
 /// A request for one model turn, in the shape script/JS workflow steps author
 /// against (mirrors `step::TurnOpts`, with substitution already applied by the
 /// caller).
@@ -59,6 +61,22 @@ pub struct TurnOutcome {
     pub exit: Option<i32>,
     pub json: Option<Value>,
     pub session_id: Option<String>,
+    /// The token usage of the turn's last `TurnResult`, when it reported one.
+    pub usage: Option<StepUsage>,
+}
+
+/// The usage of a run's LAST turn, or `None` when there is no turn or that
+/// turn carries no usage.
+pub(crate) fn usage_of_run_result(
+    run_result: &gait_core::proto::gait::log::v1::RunResult,
+) -> Option<StepUsage> {
+    let usage = run_result.turns.last()?.usage.as_ref()?;
+    Some(StepUsage {
+        input: usage.input,
+        output: usage.output,
+        cache_read: usage.cache_read,
+        cache_write: usage.cache_write,
+    })
 }
 
 /// One model turn, behind a trait so a scripted fake can stand in for the
@@ -164,6 +182,7 @@ pub(crate) async fn drive_turn(
         exit: outcome.exit_code,
         json: outcome.json,
         session_id: Some(session_id),
+        usage: outcome.run_result.as_ref().and_then(usage_of_run_result),
     })
 }
 
@@ -272,6 +291,7 @@ impl TurnExecutor for ScriptedTurnExecutor {
                 exit: Some(0),
                 json: Some(json),
                 session_id,
+                usage: None,
             }),
             Some(ScriptedOutcome::Failure(msg)) => anyhow::bail!("{msg}"),
             None => {
@@ -346,5 +366,48 @@ mod tests {
     fn uncoded_error_is_unchanged() {
         let error = anyhow::anyhow!("plain error");
         assert_eq!(wrapped(error).to_string(), "plain error");
+    }
+
+    fn turn_with_usage(input: u64) -> gait_core::proto::gait::log::v1::TurnResult {
+        use gait_core::proto::gait::log::v1::{TurnResult, TurnTokenUsage};
+        TurnResult {
+            usage: Some(TurnTokenUsage {
+                input,
+                output: input + 1,
+                cache_read: input + 2,
+                cache_write: input + 3,
+            }),
+            ..TurnResult::default()
+        }
+    }
+
+    #[test]
+    fn usage_of_run_result_is_the_last_turns_counts() {
+        use gait_core::proto::gait::log::v1::RunResult;
+        let run = RunResult {
+            turns: vec![turn_with_usage(10), turn_with_usage(20)],
+            ..RunResult::default()
+        };
+        let usage = super::usage_of_run_result(&run).expect("last turn has usage");
+        assert_eq!(usage.input, 20);
+        assert_eq!(usage.output, 21);
+        assert_eq!(usage.cache_read, 22);
+        assert_eq!(usage.cache_write, 23);
+    }
+
+    #[test]
+    fn usage_of_run_result_is_none_without_turns() {
+        use gait_core::proto::gait::log::v1::RunResult;
+        assert!(super::usage_of_run_result(&RunResult::default()).is_none());
+    }
+
+    #[test]
+    fn usage_of_run_result_is_none_when_last_turn_has_no_usage() {
+        use gait_core::proto::gait::log::v1::{RunResult, TurnResult};
+        let run = RunResult {
+            turns: vec![turn_with_usage(10), TurnResult::default()],
+            ..RunResult::default()
+        };
+        assert!(super::usage_of_run_result(&run).is_none());
     }
 }

@@ -125,6 +125,20 @@ interface StepResult {
     json: unknown;
     output: string;
     sessionId: string | null;
+    /**
+     * The token usage of the turn a live turn step ran, or null (shell steps, replays, and failures carry no usage).
+     */
+    usage: StepUsage | null;
+}
+
+/**
+ * Token counts of one model turn, as reported by the provider.
+ */
+interface StepUsage {
+    cacheRead: number;
+    cacheWrite: number;
+    input: number;
+    output: number;
 }
 
 // ── Host API ────────────────────────────────────────────────────────────────

@@ -163,6 +163,7 @@ pub async fn exec_shell_opts_on(
         session_id: None,
         error: None,
         error_code: None,
+        usage: None,
     })
 }
 

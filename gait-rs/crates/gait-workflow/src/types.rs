@@ -62,7 +62,7 @@ fn generated_types() -> Vec<(&'static str, RootSchema)> {
     }
     use crate::step::{
         Backoff, ConfigOpts, GateOpts, OnFail, RecordCommandOpts, RecordOpts, RetryOpts, ShellOpts,
-        StepHooks, StepResult, TurnOpts,
+        StepHooks, StepResult, StepUsage, TurnOpts,
     };
     types![
         ConfigOpts,
@@ -76,6 +76,7 @@ fn generated_types() -> Vec<(&'static str, RootSchema)> {
         ShellOpts,
         GateOpts,
         StepResult,
+        StepUsage,
     ]
 }
 
@@ -360,6 +361,23 @@ mod tests {
         assert!(body.contains("    json: unknown;\n"), "{body}");
         assert!(body.contains("    sessionId: string | null;\n"));
         assert!(body.contains("    error?: string;\n"), "{body}");
+        assert!(body.contains("    usage: StepUsage | null;\n"), "{body}");
+    }
+
+    #[test]
+    fn step_usage_is_an_interface_with_camel_case_counts() {
+        let dts = render_dts();
+        let body = dts
+            .split("interface StepUsage {")
+            .nth(1)
+            .expect("StepUsage present")
+            .split('}')
+            .next()
+            .unwrap();
+        assert!(body.contains("    input: number;\n"), "{body}");
+        assert!(body.contains("    output: number;\n"), "{body}");
+        assert!(body.contains("    cacheRead: number;\n"), "{body}");
+        assert!(body.contains("    cacheWrite: number;\n"), "{body}");
     }
 
     #[test]

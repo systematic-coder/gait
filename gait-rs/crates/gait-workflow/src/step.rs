@@ -181,6 +181,16 @@ pub struct GateOpts {
     pub message: String,
 }
 
+/// Token counts of one model turn, as reported by the provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct StepUsage {
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
 /// The outcome of one completed step, regardless of step kind.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -192,6 +202,9 @@ pub struct StepResult {
     pub error: Option<String>,
     /// The stable code of a coded failure (e.g. `gait.turn.timed_out`), or null.
     pub error_code: Option<String>,
+    /// The token usage of the turn a live turn step ran, or null (shell steps,
+    /// replays, and failures carry no usage).
+    pub usage: Option<StepUsage>,
 }
 
 // ── Environment construction ───────────────────────────────────────────────
