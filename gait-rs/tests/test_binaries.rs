@@ -63,6 +63,14 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "uses the process-global telemetry capture",
     ),
     (
+        "crates/gait-acp/tests/workflow_timeout_reap.rs",
+        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
+    ),
+    (
+        "crates/gait-workflow/tests/signal_stop.rs",
+        "live_stop::kill_all is process-wide",
+    ),
+    (
         "crates/gait-acp/tests/cancel.rs",
         "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
     ),
