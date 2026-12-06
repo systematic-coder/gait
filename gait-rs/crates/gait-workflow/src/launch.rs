@@ -140,6 +140,7 @@ async fn run_script_engine(
     ));
     // An interrupted run takes the brain and the brain's children with it
     // instead of orphaning them.
+    crate::live_stop::reset();
     let stop_handler = install_stop_handler(exit_on_signal);
     let outcome = run_script(
         ScriptRunOpts {
@@ -164,13 +165,15 @@ async fn run_script_engine(
     outcome
 }
 
-/// Install this run's stop handler: the first SIGINT/SIGTERM stops the turn in
-/// flight (SIGTERM to the brain and every process it started, then SIGKILL about
-/// 300 ms later) and ends the process with the signal's conventional status (130,
-/// 143), as the one-shot `gait` run does. Stopping without exiting would leave a
-/// run that no signal can end (a registered tokio signal replaces the default
-/// disposition) whose cancelled turn reads as a success. A step already
-/// journaled stays so: `gait workflow continue` resumes from it.
+/// Install this run's stop handler: the first SIGINT/SIGTERM stops every turn and
+/// shell command in flight (SIGTERM to each process group, then SIGKILL about
+/// 300 ms later), and a step that starts afterwards is stopped as it starts.
+/// With `exit_on_signal` the process then ends with the signal's conventional
+/// status (130, 143), as the one-shot `gait` run does: stopping without exiting
+/// would leave a run that no signal can end (a registered tokio signal replaces
+/// the default disposition). Without it (the REPL) the run goes on to its end with
+/// every later step stopped, and the REPL's own handler keeps the terminal.
+/// A step already journaled stays so: `gait workflow continue` resumes from it.
 /// `run_script_engine` aborts the returned task when the run ends by itself.
 fn install_stop_handler(exit_on_signal: bool) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {

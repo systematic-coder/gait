@@ -118,4 +118,31 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
         "the stopped shell's background process (pid {pid}) must be gone"
     );
+    // The stop above set the latch; run its follow-up here, in the same test, so no
+    // other test of this program registers a step while it is set.
+    a_step_registered_after_a_stop_is_stopped_at_once();
+}
+
+/// After a stop, a step that starts is stopped as it starts (the next step of the
+/// script must not begin work the signal meant to end). Called by the test above.
+fn a_step_registered_after_a_stop_is_stopped_at_once() {
+    gait_workflow::live_stop::kill_all();
+    let child = unsafe {
+        use std::os::unix::process::CommandExt;
+        std::process::Command::new("sleep")
+            .arg("600")
+            .pre_exec(|| {
+                libc::setpgid(0, 0);
+                Ok(())
+            })
+            .spawn()
+            .unwrap()
+    };
+    let pid = child.id() as i32;
+    let _registered = gait_workflow::live_stop::register_group_for_test(pid);
+    gait_workflow::live_stop::join_pending();
+    let mut child = child;
+    let status = child.wait().unwrap();
+    assert!(!status.success(), "the late group was killed, not left to sleep");
+    gait_workflow::live_stop::reset();
 }

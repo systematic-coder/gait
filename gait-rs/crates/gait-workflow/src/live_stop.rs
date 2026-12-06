@@ -6,7 +6,7 @@
 //! ends. Steps may run at the same time, so this is a set, not a slot.
 
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
@@ -14,7 +14,7 @@ use std::time::Duration;
 use gait_core::embed::CascadeKillHandle;
 
 #[derive(Clone)]
-pub(crate) enum Live {
+pub enum Live {
     Turn(CascadeKillHandle),
     Group(i32),
 }
@@ -22,13 +22,16 @@ pub(crate) enum Live {
 static LIVE: Mutex<BTreeMap<u64, Live>> = Mutex::new(BTreeMap::new());
 static PENDING: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 static NEXT: AtomicU64 = AtomicU64::new(0);
+/// Set by the first `kill_all`: a step that starts after a stop is stopped as it
+/// registers, so a script's next step cannot start work the signal meant to end.
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Removes its entry when dropped.
-pub(crate) struct Registered(u64);
+pub struct Registered(u64);
 
 impl Drop for Registered {
     fn drop(&mut self) {
@@ -36,10 +39,31 @@ impl Drop for Registered {
     }
 }
 
-pub(crate) fn register(live: Live) -> Registered {
+pub fn register(live: Live) -> Registered {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    locked(&LIVE).insert(id, live);
+    locked(&LIVE).insert(id, live.clone());
+    if STOPPING.load(Ordering::SeqCst) {
+        stop_in_background(live);
+    }
     Registered(id)
+}
+
+fn stop_in_background(live: Live) {
+    match live {
+        Live::Turn(handle) => defer_all(handle.kill_in_background()),
+        Live::Group(pgid) => defer_all(Some(std::thread::spawn(move || stop_group(pgid)))),
+    }
+}
+
+fn defer_all(join: Option<JoinHandle<()>>) {
+    if let Some(join) = join {
+        defer(join);
+    }
+}
+
+/// A new run starts: an earlier run's stop does not apply to it.
+pub fn reset() {
+    STOPPING.store(false, Ordering::SeqCst);
 }
 
 fn stop_group(pgid: i32) {
@@ -52,6 +76,7 @@ fn stop_group(pgid: i32) {
 /// SIGTERM, then SIGKILL about 300 ms later, to every turn and shell group
 /// running now, all at once. Blocks through that escalation.
 pub fn kill_all() {
+    STOPPING.store(true, Ordering::SeqCst);
     let live: Vec<Live> = locked(&LIVE).values().cloned().collect();
     let mut joins = Vec::new();
     for item in live {
@@ -77,4 +102,10 @@ pub fn join_pending() {
     for join in joins {
         let _ = join.join();
     }
+}
+
+/// Register a bare process group (for tests that run no step).
+#[doc(hidden)]
+pub fn register_group_for_test(pgid: i32) -> Registered {
+    register(Live::Group(pgid))
 }
