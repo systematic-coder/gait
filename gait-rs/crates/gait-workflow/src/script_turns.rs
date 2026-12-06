@@ -22,6 +22,10 @@ pub struct ScriptTurnExecutor {
     gait_dir: PathBuf,
     codebase: PathBuf,
     run_id: String,
+    /// The run's process-lifetime kill handle (see `TurnSpec::cascade`): the
+    /// brain enrols in its cascade group, so the launch path's signal handler
+    /// can stop the brain and its children when the run is interrupted.
+    cascade: Option<gait_core::embed::CascadeKillHandle>,
     /// The output channel the run driver attached (see
     /// `TurnExecutor::attach_output`). Held in a `Mutex` so the executor
     /// stays `Send + Sync` under `#[async_trait(?Send)]` — the attach call
@@ -35,8 +39,18 @@ impl ScriptTurnExecutor {
             gait_dir,
             codebase,
             run_id,
+            cascade: None,
             output: Mutex::new(None),
         }
+    }
+
+    /// Carry the run's process-lifetime kill handle into every turn, so the
+    /// brain (and its children) enrol in the cascade group an interrupting
+    /// signal stops.
+    #[must_use]
+    pub fn with_cascade(mut self, cascade: gait_core::embed::CascadeKillHandle) -> Self {
+        self.cascade = Some(cascade);
+        self
     }
 
     /// Build `TurnRunOpts` for a request WITHOUT running a turn — the single
@@ -83,6 +97,7 @@ impl ScriptTurnExecutor {
             continue_session,
             run_id: self.run_id.clone(),
             gait_dir: self.gait_dir.clone(),
+            cascade: self.cascade.clone(),
         })
     }
 }

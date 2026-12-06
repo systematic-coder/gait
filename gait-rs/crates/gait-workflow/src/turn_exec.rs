@@ -49,8 +49,7 @@ pub enum TurnError {
 
 /// The stable code of a coded error, or `None` for an uncoded one.
 pub(crate) fn error_code(error: &anyhow::Error) -> Option<String> {
-    let code = coded_error::facts_anyhow(error).code;
-    (!code.is_empty()).then(|| code.to_owned())
+    coded_error::from_anyhow(error).map(|coded| coded.facts().code.to_owned())
 }
 
 /// The outcome of one completed turn.
@@ -99,6 +98,9 @@ pub(crate) struct TurnSpec {
     pub continue_session: String,
     pub run_id: String,
     pub gait_dir: PathBuf,
+    /// The run's process-lifetime kill handle: the brain (and its children)
+    /// enrol in its cascade group, so a signal can stop the whole tree.
+    pub cascade: Option<gait_core::embed::CascadeKillHandle>,
 }
 
 /// The single place that builds a `gait_turn_runner::TurnRunOpts` for script
@@ -115,7 +117,7 @@ pub(crate) fn turn_run_opts(spec: TurnSpec) -> gait_turn_runner::TurnRunOpts {
         args: Vec::new(),
         sandbox_on: Some(true),
         cascade_group_arg: None,
-        cascade: None,
+        cascade: spec.cascade,
         profile: Some(gait_turn_runner::TurnProfileOverride {
             verified_goal: None,
             inference: spec.per_call_inference,
@@ -138,6 +140,11 @@ pub(crate) fn turn_run_opts(spec: TurnSpec) -> gait_turn_runner::TurnRunOpts {
 /// `TurnOutcome`: capture the sink frames onto `frames`, drive
 /// `run_single_prompt`, and translate the runner's outcome. Shared by all
 /// turn executors — one path, not two.
+///
+/// No deadline here: `TurnRequest::timeout_ms` is enforced by the caller that
+/// owns the run's `Clock` (`StepEngine::handle_turn`, per attempt), because a
+/// `TurnExecutor` need not be this path — a timeout must cover whatever the
+/// executor runs, not only `drive_turn`.
 pub(crate) async fn drive_turn(
     opts: gait_turn_runner::TurnRunOpts,
     task: String,

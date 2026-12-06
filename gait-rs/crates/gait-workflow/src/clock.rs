@@ -15,6 +15,9 @@ use tokio::sync::watch;
 /// `Send + Sync` and dyn-compatible: one clock is shared by every step of a run
 /// (turns, shells, hooks, record commands and retry back-offs), which is what
 /// lets a test drive all of their deadlines with one `FakeClock`.
+// `async_trait` puts a `#[must_use]` on the boxed future it generates for the
+// async method, on top of the one on `sleep_until`; one reason is enough.
+#[allow(clippy::double_must_use)]
 #[async_trait::async_trait]
 pub trait Clock: Send + Sync {
     /// The clock's current reading, counted from an arbitrary origin.
@@ -114,7 +117,11 @@ pub fn timed_out(start: Duration, now: Duration, limit_ms: u64) -> bool {
 /// Drive `fut` for at most `limit_ms` milliseconds on `clock`, counted from
 /// now. `Some` is its output; `None` means the limit expired first and `fut`
 /// has been dropped (cancelled).
-pub async fn within<T>(clock: &dyn Clock, limit_ms: u64, fut: impl Future<Output = T>) -> Option<T> {
+pub async fn within<T>(
+    clock: &dyn Clock,
+    limit_ms: u64,
+    fut: impl Future<Output = T>,
+) -> Option<T> {
     let start = clock.now();
     let deadline = start + Duration::from_millis(limit_ms);
     tokio::pin!(fut);

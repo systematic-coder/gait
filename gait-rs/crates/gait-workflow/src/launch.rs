@@ -128,12 +128,21 @@ async fn run_script_engine(
         observer,
         ..
     } = env;
-    let turns = std::sync::Arc::new(crate::script_turns::ScriptTurnExecutor::new(
-        gait_dir.clone(),
-        codebase.clone(),
-        run_id.clone(),
-    ));
-    run_script(
+    // One stop handle per run (a stop is sticky, so a handle is never reused):
+    // the signal handler below hands `kill()` to it and every turn enrols its
+    // brain in the same cascade group, so an interrupted run takes the brain
+    // and the brain's children with it instead of orphaning them.
+    let cascade = gait_core::embed::CascadeKillHandle::new();
+    let stop_handler = install_stop_handler(cascade.clone());
+    let turns = std::sync::Arc::new(
+        crate::script_turns::ScriptTurnExecutor::new(
+            gait_dir.clone(),
+            codebase.clone(),
+            run_id.clone(),
+        )
+        .with_cascade(cascade),
+    );
+    let outcome = run_script(
         ScriptRunOpts {
             script_path,
             run_id: run_id.clone(),
@@ -147,7 +156,40 @@ async fn run_script_engine(
         sink,
         observer,
     )
-    .await
+    .await;
+    // The run is over: a signal now belongs to the caller (the CLI's own
+    // handler, the REPL's, or the default disposition), not to a dead run.
+    stop_handler.abort();
+    outcome
+}
+
+/// Install this run's stop handler: the first SIGINT/SIGTERM kills the run's
+/// cascade group — SIGTERM to the brain and every enrolled child, then SIGKILL
+/// about 300 ms later — so an interrupted `gait workflow run` cannot leave a
+/// `__brain`, or the brain's children, behind. The signal itself is not
+/// swallowed for the caller: `run_script_engine` aborts the returned task when
+/// the run is over, handing the signal back to whoever handled it before.
+fn install_stop_handler(
+    cascade: gait_core::embed::CascadeKillHandle,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut sigint), Ok(mut sigterm)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+        ) else {
+            // No signal subscription available: nothing this run can add. The
+            // default disposition (or the caller's handler) still ends the
+            // process, and each turn's own reap (kill_on_drop on its children)
+            // is all that can run.
+            return;
+        };
+        tokio::select! {
+            _ = sigint.recv() => {}
+            _ = sigterm.recv() => {}
+        }
+        cascade.kill();
+    })
 }
 
 /// Resume a run by id, choosing the engine from the run log itself: a

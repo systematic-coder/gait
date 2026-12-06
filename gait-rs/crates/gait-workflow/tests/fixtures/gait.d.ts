@@ -83,6 +83,9 @@ interface TurnOpts {
     outputSchema?: unknown;
     prompt: string;
     retry?: RetryOpts;
+    /**
+     * Per-attempt limit in milliseconds (`timeout`). `None` means no limit; `0` is refused as bad args.
+     */
     timeout?: number;
 }
 
@@ -114,6 +117,9 @@ interface GateOpts {
  */
 interface StepResult {
     error?: string;
+    /**
+     * The stable code of a coded failure (e.g. `gait.turn.timed_out`), or null.
+     */
     errorCode: string | null;
     exit: number | null;
     json: unknown;
