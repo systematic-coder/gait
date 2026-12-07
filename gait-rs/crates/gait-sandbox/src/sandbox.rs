@@ -1739,12 +1739,12 @@ pub mod ceiling {
     }
 
     /// Split a flat list of deny-config strings into exact subpaths vs. glob
-    /// patterns, by presence of glob metacharacters (`*`, `?`, `[`). A pattern
-    /// with no metacharacter, or a plain path followed by `/**`, is treated as a
-    /// literal path to exclude wholesale (including everything beneath it);
-    /// anything else goes through SBPL regex
-    /// translation instead (Task 7). Public so hand.rs (Task 6) can call it when
-    /// loading its local SandboxConfig.
+    /// patterns. A plain path, or a plain path followed by `/**`, is a subpath:
+    /// it is excluded wholesale, including everything beneath it. Anything else
+    /// with a glob metacharacter (`*`, `?`, `[`) is a glob. Globs are applied
+    /// only by the app-level checks; neither the macOS profile nor Landlock can
+    /// express them. Public so hand.rs can call it when loading its local
+    /// SandboxConfig.
     pub fn split_deny_patterns(patterns: &[String]) -> DenyPolicy {
         let is_glob = |s: &str| s.contains(['*', '?', '[']);
         let mut subpaths = Vec::new();

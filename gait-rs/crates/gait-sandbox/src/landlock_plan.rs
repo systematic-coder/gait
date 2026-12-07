@@ -316,6 +316,8 @@ mod tests {
         let p = plan(&scope);
         assert!(p.skipped_globs.is_empty());
         assert!(!covered(&p.write, &r.join("home/.config/git/config")));
+        // The denied dir's parent gets no rule of its own, so nothing new can be made beside it.
+        assert!(!paths(&p.write).contains(&r.join("home")));
         assert!(covered(&p.write, &r.join("home/work/f")));
     }
 
