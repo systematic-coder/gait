@@ -34,6 +34,7 @@
 1	crates/gait-cli/src/cli/session.rs: ratchet.result_string: Result error type is String
 2	crates/gait-cli/src/cli/workflow.rs: ratchet.error_to_string: error converted to string
 10	crates/gait-cli/src/cli/workflow.rs: ratchet.error_to_string: error formatted as string
+1	crates/gait-cli/src/cli/workflow.rs: ratchet.dropped_result: result is discarded
 6	crates/gait-codemode/src/quickjs.rs: ratchet.dropped_result: result is discarded
 68	crates/gait-codemode/src/quickjs.rs: ratchet.error_to_string: error converted to string
 3	crates/gait-codemode/src/quickjs.rs: ratchet.error_to_string: error formatted as string
@@ -75,11 +76,12 @@
 2	crates/gait-state/src/gait_dir.rs: ratchet.error_to_string: error converted to string
 2	crates/gait-state/src/git/checkpoint/mod.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-state/src/git/codebase.rs: ratchet.error_to_string: error converted to string
-6	crates/gait-state/src/git/trace.rs: ratchet.dropped_result: result is discarded
+8	crates/gait-state/src/git/trace.rs: ratchet.dropped_result: result is discarded
 2	crates/gait-state/src/models.rs: ratchet.dropped_result: result is discarded
 5	crates/gait-state/src/proto/emitter.rs: ratchet.dropped_result: result is discarded
 2	crates/gait-state/src/proto/emitter.rs: ratchet.raw_channel: raw tokio channel
 1	crates/gait-state/src/session/completion.rs: ratchet.dropped_result: result is discarded
+1	crates/gait-state/src/session/live.rs: ratchet.error_to_string: error formatted as string
 2	crates/gait-state/src/session/processes.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-state/src/session/lock.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-state/src/session/retrace/incoming.rs: ratchet.dropped_result: result is discarded
@@ -94,6 +96,8 @@
 1	crates/gait-workflow/src/hooks.rs: ratchet.error_to_string: error formatted as string
 6	crates/gait-workflow/src/host.rs: ratchet.error_to_string: error converted to string
 1	crates/gait-workflow/src/host.rs: ratchet.raw_channel: raw tokio channel
+1	crates/gait-workflow/src/launch.rs: ratchet.untraced_spawn: tokio::spawn without tracing span
+2	crates/gait-workflow/src/live_stop.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-workflow/src/script.rs: ratchet.raw_channel: raw tokio channel
 1	crates/gait-workflow/src/observer.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-workflow/src/output.rs: ratchet.error_to_string: error formatted as string
@@ -163,7 +167,7 @@
 1	src/turn/spine/handlers/send_message.rs: ratchet.error_to_string: error formatted as string
 13	src/turn/spine/handlers/tool.rs: ratchet.dropped_result: result is discarded
 1	src/turn/spine/handlers/tool.rs: ratchet.error_to_string: error converted to string
-6	src/turn/spine/handlers/tool.rs: ratchet.error_to_string: error formatted as string
+7	src/turn/spine/handlers/tool.rs: ratchet.error_to_string: error formatted as string
 1	src/turn/spine/lifecycle.rs: ratchet.dropped_result: result is discarded
 2	src/turn/spine/relay.rs: ratchet.dropped_result: result is discarded
 1	src/turn/spine/relay.rs: ratchet.untraced_spawn: tokio::spawn without tracing span
