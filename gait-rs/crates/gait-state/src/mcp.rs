@@ -16,7 +16,7 @@ pub fn scan_mcp_servers(gait_dir: &Path) -> Vec<McpServerDef> {
     let entries = match std::fs::read_dir(&mcp_dir) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!(
+            crate::err_line!(
                 "[gait] warning: could not read mcp dir {}: {err}",
                 mcp_dir.display()
             );
@@ -34,7 +34,7 @@ pub fn scan_mcp_servers(gait_dir: &Path) -> Vec<McpServerDef> {
         };
         match parse_mcp_file(&path, &name) {
             Some(def) => out.push(def),
-            None => eprintln!(
+            None => crate::err_line!(
                 "[gait] warning: skipping invalid mcp file {}",
                 path.display()
             ),

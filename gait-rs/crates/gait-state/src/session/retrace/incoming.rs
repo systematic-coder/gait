@@ -99,5 +99,5 @@ fn record_unrendered(message_id: &str, source: impl std::error::Error + Send + S
         concord_telemetry::error_anyhow!(&error, source = "gait.retrace", message_id = %message_id);
     }
     #[cfg(not(feature = "telemetry"))]
-    eprintln!("[gait] {error}");
+    crate::err_line!("[gait] {error}");
 }

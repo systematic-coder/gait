@@ -7,7 +7,7 @@ use std::path::Path;
 ///
 /// A file is valid if it has a non-empty `name` key in its YAML frontmatter and
 /// a non-empty markdown body.  Files that fail to parse are silently skipped with
-/// an `eprintln!("[gait] warning: …")` diagnostic.
+/// an `crate::err_line!("[gait] warning: …")` diagnostic.
 ///
 /// `SkillDef.enabled` is set to `true` for all discovered skills (disk presence
 /// = available).  Caller is responsible for applying the enabled-set filter.
@@ -21,7 +21,7 @@ pub fn scan_skills(gait_dir: &Path) -> Vec<SkillDef> {
     let entries = match std::fs::read_dir(&skills_dir) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!(
+            crate::err_line!(
                 "[gait] warning: could not read skills dir {}: {err}",
                 skills_dir.display()
             );
@@ -35,7 +35,7 @@ pub fn scan_skills(gait_dir: &Path) -> Vec<SkillDef> {
         }
         match parse_skill_file(&skill_md) {
             Some(def) => out.push(def),
-            None => eprintln!(
+            None => crate::err_line!(
                 "[gait] warning: skipping invalid skill file {}",
                 skill_md.display()
             ),
@@ -62,7 +62,7 @@ fn parse_skill_file(path: &Path) -> Option<SkillDef> {
         Some(v) => match v.as_bool() {
             Some(b) => b,
             None => {
-                eprintln!(
+                crate::err_line!(
                     "[gait] warning: skill {} has non-boolean model_invocable ({v:?}); defaulting to false",
                     path.display()
                 );

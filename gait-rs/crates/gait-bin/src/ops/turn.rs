@@ -255,7 +255,10 @@ pub(super) async fn traced(
 async fn execute(repl: Repl, globals: Globals, cli: TurnArgs) -> anyhow::Result<u8> {
     let plan = cli.plan();
     if let TurnPlan::NoTask = plan {
-        print!("{}", root_help(repl));
+        {
+            use std::io::Write as _;
+            let _ = write!(std::io::stdout(), "{}", root_help(repl));
+        }
         return Ok(0);
     }
     let gait_dir = <GaitContext as op_registry::CliContext>::from_globals(&Globals {

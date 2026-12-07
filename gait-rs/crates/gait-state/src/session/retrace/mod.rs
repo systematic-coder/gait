@@ -821,7 +821,7 @@ impl ActiveRawMessages {
             .and_then(|v| v.verify_direct(ev, session_id))
             .map(|p| p.to_string());
         if verdict.is_none() && !self.warned.replace(true) {
-            eprintln!(
+            crate::err_line!(
                 "[gait] signed provenance could not be verified for session {session_id:?}; \
                  folding it as unverified"
             );

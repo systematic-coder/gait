@@ -20,7 +20,7 @@ pub fn report_code(error: &anyhow::Error) -> u8 {
     if !gait_cli::cli::error::is_recorded(error) {
         concord_telemetry::error_anyhow!(error, source = "gait.cli");
     }
-    eprintln!("{}", gait_cli::cli::error::text(error));
+    gait_core::err_line!("{}", gait_cli::cli::error::text(error));
     coded_error::cli::exit_code_anyhow(error)
 }
 

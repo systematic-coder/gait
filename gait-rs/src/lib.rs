@@ -41,6 +41,8 @@ pub(crate) fn env_passes_to_children(key: &str) -> bool {
 }
 pub mod modes;
 pub mod port;
+// Printing that cannot panic on a closed pipe; defined in gait-state, which the crates below gait-core need too.
+pub use gait_state::{err_line, out_line};
 pub mod profile;
 pub mod telemetry;
 

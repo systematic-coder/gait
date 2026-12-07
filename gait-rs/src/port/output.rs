@@ -125,26 +125,6 @@ pub async fn drive(
     }
 }
 
-/// `eprintln!` that never panics. The std one panics when stderr is a pipe whose reader went away
-/// (EPIPE: Rust ignores SIGPIPE), which ended a whole workflow run over a progress line. A line that
-/// cannot be written is dropped.
-#[macro_export]
-macro_rules! err_line {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stderr(), $($arg)*);
-    }};
-}
-
-/// `println!` that never panics: see [`err_line!`].
-#[macro_export]
-macro_rules! out_line {
-    ($($arg:tt)*) => {{
-        use ::std::io::Write as _;
-        let _ = ::std::writeln!(::std::io::stdout(), $($arg)*);
-    }};
-}
-
 /// The CLI/headless sink: routes channel items by class to stdout/stderr.
 pub struct CliSink<O: Write, E: Write> {
     out: O,

@@ -62,7 +62,7 @@ pub async fn get_models_with(platform: &dyn Platform) -> anyhow::Result<Vec<Mode
         Err(e) => {
             // Offline fallback: use stale cache
             if let Some(models) = load_from_cache(&cache) {
-                eprintln!("[warn] models.dev unreachable, using cached model list");
+                crate::err_line!("[warn] models.dev unreachable, using cached model list");
                 return Ok(models);
             }
             anyhow::bail!("Cannot fetch model list and no cache exists. Specify \"model\" directly in gait.jsonc. ({})", e)

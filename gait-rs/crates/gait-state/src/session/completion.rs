@@ -99,7 +99,7 @@ pub fn notify_parent(
     now: &dyn Fn() -> i64,
 ) -> NotifyOutcome {
     let Some(ctx) = ctx else {
-        eprintln!("[gait] notify_parent: no agent identity configured");
+        crate::err_line!("[gait] notify_parent: no agent identity configured");
         return NotifyOutcome::NoParent;
     };
     notify(gait_dir, repos, parent_session, c, Some((ctx, now)))
@@ -169,7 +169,7 @@ fn notify(
     if let Err(e) = appended {
         // Log the append failure as a diagnostic warn — silently dropping
         // would leave the caller with no signal that the completion was lost.
-        eprintln!("[gait] notify_parent: append to {tx_path:?} failed: {e}");
+        crate::err_line!("[gait] notify_parent: append to {tx_path:?} failed: {e}");
         let _ = repos;
         return NotifyOutcome::NoParent;
     }
@@ -206,7 +206,7 @@ fn notify(
             },
         ),
     ) {
-        eprintln!("[gait] notify_parent: commit_session failed: {e}");
+        crate::err_line!("[gait] notify_parent: commit_session failed: {e}");
     }
     drop(lock); // release before the wake re-acquires (the caller spawns it)
     NotifyOutcome::Woke(WakeRequest {
