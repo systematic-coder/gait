@@ -69,7 +69,7 @@ pub(crate) fn launch_child(
         #[allow(clippy::print_stderr)]
         // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
         {
-            eprintln!("[spine] warning: spawn_agent cascade-group handle unavailable; subagent will not be enrolled in cascade group");
+            crate::err_line!("[spine] warning: spawn_agent cascade-group handle unavailable; subagent will not be enrolled in cascade group");
         }
     }
     let argv = crate::launch::RunLaunch {
@@ -214,7 +214,7 @@ pub(crate) async fn handle_spawn_agent(
                     #[allow(clippy::print_stderr)]
                     // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                     {
-                        eprintln!("[spine] warning: failed to write result_schema.json: {e}");
+                        crate::err_line!("[spine] warning: failed to write result_schema.json: {e}");
                     }
                 }
             }
@@ -222,7 +222,7 @@ pub(crate) async fn handle_spawn_agent(
                 #[allow(clippy::print_stderr)]
                 // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!("[spine] warning: failed to serialize result schema: {e}");
+                    crate::err_line!("[spine] warning: failed to serialize result schema: {e}");
                 }
             }
         }

@@ -112,7 +112,7 @@ impl HarnessBackend for NativeHarnessBackend {
                         crate::session::completion::NotifyOutcome::ParentBusy => {}
                         crate::session::completion::NotifyOutcome::AlreadySurfaced => {}
                         crate::session::completion::NotifyOutcome::NoParent => {
-                            eprintln!(
+                            crate::err_line!(
                                 "[harness] notify: parent session {} not found",
                                 target_session
                             );

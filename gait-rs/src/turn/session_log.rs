@@ -123,7 +123,7 @@ impl SessionLog {
                 #[allow(clippy::print_stderr)]
                 // tracked debt: durable-confirmation failure is reported on stderr, bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!("[gait] input batch is logged; its durable confirmation failed: {e}");
+                    crate::err_line!("[gait] input batch is logged; its durable confirmation failed: {e}");
                 }
             }
         }

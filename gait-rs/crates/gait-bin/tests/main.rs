@@ -7,6 +7,7 @@
 mod admin_ops;
 mod auth_models;
 mod bad_config;
+mod closed_pipe;
 mod code_mode_failures;
 mod config;
 mod config_strict_hand;

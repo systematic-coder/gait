@@ -106,7 +106,7 @@ pub fn text(err: &anyhow::Error) -> String {
 }
 
 pub fn report(err: &anyhow::Error) -> ExitCode {
-    eprintln!("{}", text(err));
+    gait_core::err_line!("{}", text(err));
     ExitCode::from(coded_error::cli::exit_code_anyhow(err))
 }
 

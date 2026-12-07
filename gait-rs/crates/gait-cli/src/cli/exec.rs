@@ -97,15 +97,15 @@ fn resolve_one_off_inference(
 pub fn render_and_maybe_run(one_off: OneOff, is_tty: bool) -> anyhow::Result<i32> {
     match one_off {
         OneOff::Raw(value) => {
-            println!("{}", serde_json::to_string(&value)?);
+            gait_core::out_line!("{}", serde_json::to_string(&value)?);
             Ok(0)
         }
         OneOff::Output(text) => {
-            println!("{text}");
+            gait_core::out_line!("{text}");
             Ok(0)
         }
         OneOff::Cmd(cmd) => {
-            println!("{cmd}");
+            gait_core::out_line!("{cmd}");
             if !is_tty {
                 return Ok(0); // piped: print only, scriptable
             }

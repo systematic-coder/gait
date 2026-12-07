@@ -236,7 +236,7 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
             crate::diagnostic::Phase::Unknown,
             &format!("notify_parent wake spawn failed: {e}"),
         );
-        eprintln!("[gait] {}", rec.to_json_line());
+        crate::err_line!("[gait] {}", rec.to_json_line());
     }
 }
 

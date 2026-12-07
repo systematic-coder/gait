@@ -18,7 +18,7 @@ pub fn scan_plugins(gait_dir: &Path) -> Vec<WasmPluginDef> {
     let entries = match std::fs::read_dir(&plugins_dir) {
         Ok(e) => e,
         Err(err) => {
-            eprintln!(
+            crate::err_line!(
                 "[gait] warning: could not read plugins dir {}: {err}",
                 plugins_dir.display()
             );
@@ -36,7 +36,7 @@ pub fn scan_plugins(gait_dir: &Path) -> Vec<WasmPluginDef> {
         }
         match parse_plugin_file(&plugin_md, &plugin_dir) {
             Some(def) => out.push(def),
-            None => eprintln!(
+            None => crate::err_line!(
                 "[gait] warning: skipping invalid plugin file {}",
                 plugin_md.display()
             ),

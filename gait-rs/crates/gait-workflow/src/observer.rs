@@ -38,25 +38,25 @@ impl WorkflowObserver for CliObserver {
     fn on_event(&mut self, ev: &WorkflowEvent) {
         match &ev.kind {
             Some(workflow_event::Kind::WorkflowStart(s)) => {
-                eprintln!("[gait workflow] start: {}", s.workflow);
+                gait_core::err_line!("[gait workflow] start: {}", s.workflow);
             }
             Some(workflow_event::Kind::NodeStart(s)) => {
-                eprintln!("[gait workflow] node start: {}", s.node_id);
+                gait_core::err_line!("[gait workflow] node start: {}", s.node_id);
             }
             Some(workflow_event::Kind::NodeComplete(s)) => {
-                eprintln!("[gait workflow] node done: {}", s.node_id);
+                gait_core::err_line!("[gait workflow] node done: {}", s.node_id);
             }
             Some(workflow_event::Kind::NodeError(s)) => {
-                eprintln!("[gait workflow] node error: {} — {}", s.node_id, s.error);
+                gait_core::err_line!("[gait workflow] node error: {} — {}", s.node_id, s.error);
             }
             Some(workflow_event::Kind::WorkflowGate(s)) => {
-                eprintln!("[gait workflow] gate: {}", s.node_id);
+                gait_core::err_line!("[gait workflow] gate: {}", s.node_id);
             }
             Some(workflow_event::Kind::WorkflowComplete(s)) => {
-                eprintln!("[gait workflow] complete: {}", s.run_id);
+                gait_core::err_line!("[gait workflow] complete: {}", s.run_id);
             }
             Some(workflow_event::Kind::WorkflowError(s)) => {
-                eprintln!("[gait workflow] error: {} at {}", s.error, s.failed_node);
+                gait_core::err_line!("[gait workflow] error: {} at {}", s.error, s.failed_node);
             }
             Some(workflow_event::Kind::HookRun(_)) => {}
             None => {}

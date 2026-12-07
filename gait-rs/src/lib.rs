@@ -182,7 +182,7 @@ pub async fn __dispatch_role(argv: &[String]) {
             let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             let gait_dir = crate::gait_dir::resolve(extract(argv, "--gait-dir"), &cwd)
                 .unwrap_or_else(|error| {
-                    eprintln!("[gait] {error}");
+                    crate::err_line!("[gait] {error}");
                     std::process::exit(1);
                 });
             let codebase = extract(argv, "--codebase").unwrap_or_else(|| {
@@ -263,13 +263,13 @@ pub async fn __dispatch_role(argv: &[String]) {
                 Ok(Some(req)) => crate::launch::spawn_wake(&req),
                 Ok(None) => {}
                 Err(e) => {
-                    eprintln!("[gait] __process-exit: {e:#}");
+                    crate::err_line!("[gait] __process-exit: {e:#}");
                     std::process::exit(1);
                 }
             }
         }
         _ => {
-            eprintln!(
+            crate::err_line!(
                 "[gait] __dispatch_role: unrecognised argv[0]: {:?}",
                 argv.first()
             );

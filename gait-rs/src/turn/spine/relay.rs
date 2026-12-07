@@ -1153,7 +1153,7 @@ async fn relay_brain_turn_inner(
                         #[allow(clippy::print_stderr)]
                         // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                         {
-                            eprintln!(
+                            crate::err_line!(
                                 "[spine] warning: parent session {target_session} not found for notify"
                             );
                         }

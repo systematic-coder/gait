@@ -99,7 +99,7 @@ impl WorkflowRunLog {
                     if i == lines.len() - 1
                         && serde_json::from_str::<serde_json::Value>(line).is_err() =>
                 {
-                    eprintln!(
+                    gait_core::err_line!(
                         "[gait workflow] {}: dropping unparseable trailing line (torn write from a mid-write crash): {}",
                         self.path.display(),
                         e

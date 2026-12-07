@@ -483,7 +483,7 @@ pub(crate) fn finish_after_resume(
                 #[allow(clippy::print_stderr)]
                 // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!("[gait] warning: allow entry {:?} doesn't match any builtin tool — will never auto-approve", entry);
+                    crate::err_line!("[gait] warning: allow entry {:?} doesn't match any builtin tool — will never auto-approve", entry);
                 }
             }
         }

@@ -126,7 +126,7 @@ pub(super) async fn apply_curate_filter(
             #[allow(clippy::print_stderr)]
             // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
             {
-                eprintln!(
+                crate::err_line!(
                     "[gait] curate-filter: {}/{} items kept",
                     relevant_items.len(),
                     relevant_items.len() + irrelevant_count

@@ -248,7 +248,7 @@ async fn continue_script_run(
     })?;
 
     if force && disk.is_some() {
-        eprintln!(
+        gait_core::err_line!(
             "[gait workflow] --force: resuming the ORIGINAL logged script (ignoring on-disk edits)"
         );
     }

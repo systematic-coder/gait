@@ -126,7 +126,7 @@ pub(crate) async fn run_step(
                 #[allow(clippy::print_stderr)]
                 // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!(
+                    crate::err_line!(
                         "[gait] transport_error kind=stream_incomplete received_bytes={received_bytes}"
                     );
                 }
@@ -139,7 +139,7 @@ pub(crate) async fn run_step(
                 #[allow(clippy::print_stderr)]
                 // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!("[gait] transport_error kind=timeout phase={phase:?}");
+                    crate::err_line!("[gait] transport_error kind=timeout phase={phase:?}");
                 }
                 return Err(coded_error::attach(
                     anyhow::anyhow!("stream timeout in phase {phase:?}"),
@@ -150,7 +150,7 @@ pub(crate) async fn run_step(
                 #[allow(clippy::print_stderr)]
                 // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    eprintln!("[gait] transport_error kind=overloaded");
+                    crate::err_line!("[gait] transport_error kind=overloaded");
                 }
                 return Err(coded_error::attach(
                     anyhow::anyhow!("provider overloaded"),

@@ -142,7 +142,7 @@ pub fn cmd_workflow_types(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
     let path = workflows_dir.join(DTS_FILE_NAME);
     std::fs::write(&path, render_dts())
         .map_err(|e| CliError::failed(format!("[gait] cannot write {}: {}", path.display(), e)))?;
-    println!(
+    gait_core::out_line!(
         "{}",
         gait_ops::render_json(
             &serde_json::json!({"path": path.display().to_string()}),
@@ -229,10 +229,10 @@ pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Res
         gait_dir: gait_dir.clone(),
         codebase: gait_dir.join("codebase"),
         started: &mut |run_id, wf_name| {
-            eprintln!("[gait workflow] starting {wf_name} as session {run_id}");
+            gait_core::err_line!("[gait workflow] starting {wf_name} as session {run_id}");
             if let Some(path) = &run_id_file {
                 if let Err(e) = write_run_id_file(path, run_id) {
-                    eprintln!("{e}");
+                    gait_core::err_line!("{e}");
                 }
             }
         },
@@ -243,7 +243,7 @@ pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Res
     match gait_workflow::launch::run_named(&name, args, env).await {
         Ok((_run_id, WorkflowOutcome::Completed)) => Ok(0u8),
         Ok((_run_id, WorkflowOutcome::GatePaused)) => {
-            eprintln!("[gait workflow] paused at gate");
+            gait_core::err_line!("[gait workflow] paused at gate");
             Ok(2u8)
         }
         Err((_run_id, e)) => Err(launch_error(e)),
@@ -321,7 +321,7 @@ fn read_failure(workflow_id: &str, err: &anyhow::Error) -> anyhow::Error {
 
 pub fn cmd_workflow_list(_argv: &[String], gait_dir: PathBuf, pretty: bool) -> CliResult {
     let value = workflow_list_json(&gait_dir);
-    println!("{}", gait_ops::render_json(&value, pretty));
+    gait_core::out_line!("{}", gait_ops::render_json(&value, pretty));
     Ok(())
 }
 
@@ -389,7 +389,9 @@ pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow
     let env = gait_workflow::launch::LaunchEnv {
         gait_dir: gait_dir.clone(),
         codebase: gait_dir.join("codebase"),
-        started: &mut |run_id, name| eprintln!("[gait workflow] resuming {name} ({run_id})"),
+        started: &mut |run_id, name| {
+            gait_core::err_line!("[gait workflow] resuming {name} ({run_id})")
+        },
         sink: &mut sink,
         observer: &mut CliObserver,
         exit_on_signal: true,
@@ -404,7 +406,7 @@ pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow
     {
         Ok(WorkflowOutcome::Completed) => Ok(0u8),
         Ok(WorkflowOutcome::GatePaused) => {
-            eprintln!("[gait workflow] paused at gate");
+            gait_core::err_line!("[gait workflow] paused at gate");
             Ok(2u8)
         }
         Err(e) => Err(launch_error(e)),
@@ -444,7 +446,7 @@ pub fn cmd_workflow_abort(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
             workflow_id, e
         )));
     }
-    println!(
+    gait_core::out_line!(
         "{}",
         gait_ops::render_json(
             &serde_json::json!({"workflow_id": workflow_id, "action": "aborted"}),
@@ -465,7 +467,7 @@ pub fn cmd_workflow_log(argv: &[String], gait_dir: PathBuf) -> CliResult {
     };
     let lines = workflow_log_lines(&gait_dir, &workflow_id);
     for line in &lines {
-        println!("{line}");
+        gait_core::out_line!("{line}");
     }
     Ok(())
 }
