@@ -170,6 +170,27 @@ impl Fixture {
 }
 
 #[test]
+fn a_sealed_shell_cannot_write_under_a_dir_tree_deny() {
+    let f = Fixture::new();
+    let locked = f.codebase.path().join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    f.config(r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked/**"]}}}"#);
+    f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf X > locked/f", "reason": "dir-tree deny", "cwd": "."}),
+        true,
+    );
+    assert!(!locked.join("f").exists(), "the denied tree took a write");
+    // Control: the same write outside the denied tree goes through.
+    f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf X > out/ok", "reason": "control", "cwd": "."}),
+        true,
+    );
+    assert!(f.codebase.path().join("out/ok").exists());
+}
+
+#[test]
 fn a_read_of_a_denied_file_fails_once_the_config_breaks() {
     let f = Fixture::new();
     std::fs::write(f.secret(), "MARKER-DENIED-CONTENT").unwrap();

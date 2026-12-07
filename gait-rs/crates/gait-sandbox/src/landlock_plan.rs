@@ -301,6 +301,25 @@ mod tests {
     }
 
     #[test]
+    fn a_dir_tree_write_deny_from_config_keeps_global_git_config_unwritable() {
+        // The shape of the worker config: home is writable, `~/.config/**` is denied.
+        let (_d, r) = tmp();
+        mk(&r.join("home/.config/git/config"), true);
+        mk(&r.join("home/work/f"), true);
+        let pattern = format!("{}/**", r.join("home/.config").display());
+        let scope = SandboxScope {
+            readable: vec![r.join("home")],
+            writable: vec![r.join("home")],
+            write_deny: crate::sandbox::ceiling::split_deny_patterns(&[pattern]),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        assert!(p.skipped_globs.is_empty());
+        assert!(!covered(&p.write, &r.join("home/.config/git/config")));
+        assert!(covered(&p.write, &r.join("home/work/f")));
+    }
+
+    #[test]
     fn write_deny_inside_the_codebase_removes_create_rights_from_its_ancestors() {
         let (_d, r) = tmp();
         let code = r.join("code");

@@ -1323,16 +1323,20 @@ mod tests {
         let patterns = vec![
             "/etc/secrets".to_string(), // no glob metachar -> subpath
             "**/.env*".to_string(),     // has * -> glob
-            "~/.ssh/**".to_string(),    // has * -> glob (still needs path-var expansion, Task 7)
+            "~/.ssh/**".to_string(),    // plain dir + /** -> subpath
+            "~/.ssh*/**".to_string(),   // metachar before /** -> glob
         ];
         let split = super::ceiling::split_deny_patterns(&patterns);
         assert_eq!(
             split.subpaths,
-            vec![std::path::PathBuf::from("/etc/secrets")]
+            vec![
+                std::path::PathBuf::from("/etc/secrets"),
+                std::path::PathBuf::from("~/.ssh"),
+            ]
         );
         assert_eq!(
             split.globs,
-            vec!["**/.env*".to_string(), "~/.ssh/**".to_string()]
+            vec!["**/.env*".to_string(), "~/.ssh*/**".to_string()]
         );
     }
 
@@ -1349,10 +1353,11 @@ mod tests {
             std::path::Path::new("/c"),
         )
         .unwrap();
-        assert_eq!(split.globs, vec!["/h/.ssh/**".to_string()]);
+        assert!(split.globs.is_empty());
         assert_eq!(
             split.subpaths,
             vec![
+                std::path::PathBuf::from("/h/.ssh"),
                 std::path::PathBuf::from("/c/secret"),
                 std::path::PathBuf::from("/abs/x"),
             ]
@@ -1735,18 +1740,23 @@ pub mod ceiling {
 
     /// Split a flat list of deny-config strings into exact subpaths vs. glob
     /// patterns, by presence of glob metacharacters (`*`, `?`, `[`). A pattern
-    /// with no metacharacter is treated as a literal path to exclude wholesale
-    /// (including everything beneath it); anything else goes through SBPL regex
+    /// with no metacharacter, or a plain path followed by `/**`, is treated as a
+    /// literal path to exclude wholesale (including everything beneath it);
+    /// anything else goes through SBPL regex
     /// translation instead (Task 7). Public so hand.rs (Task 6) can call it when
     /// loading its local SandboxConfig.
     pub fn split_deny_patterns(patterns: &[String]) -> DenyPolicy {
+        let is_glob = |s: &str| s.contains(['*', '?', '[']);
         let mut subpaths = Vec::new();
         let mut globs = Vec::new();
         for p in patterns {
-            if p.contains(['*', '?', '[']) {
-                globs.push(p.clone());
-            } else {
-                subpaths.push(PathBuf::from(p));
+            // `dir/**` means "everything under dir", the same as the plain path
+            // `dir`. Landlock cannot apply globs, so keeping it a glob would leave
+            // the most common deny form (`~/.config/**`) unenforced on Linux.
+            match p.strip_suffix("/**") {
+                Some(dir) if !dir.is_empty() && !is_glob(dir) => subpaths.push(PathBuf::from(dir)),
+                _ if is_glob(p) => globs.push(p.clone()),
+                _ => subpaths.push(PathBuf::from(p)),
             }
         }
         DenyPolicy { subpaths, globs }
