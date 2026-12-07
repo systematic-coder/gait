@@ -129,13 +129,32 @@ fn handle(
         .collect::<Vec<_>>()
         .join("\n");
     let step = messages.iter().filter(|m| m["role"] == "tool").count();
-    seen.lock().unwrap().push(Request { role, step, tools });
+    seen.lock().unwrap().push(Request {
+        role,
+        step,
+        tools: tools.clone(),
+    });
     let reply = match plan.get(&(role, step)) {
         Some(reply) => reply.clone(),
         None => {
             eprintln!("unexpected request for role {role:?}, step {step}");
             Reply::Text("unexpected-request")
         }
+    };
+    // A planned tool call may name the session's spool dir as `{SPOOLS}`. A shell
+    // cannot list `.active`, so the path comes from an earlier result's
+    // `[full output: <dir>/outputs/tools/<id>/shell.txt ...]` line.
+    let reply = match reply {
+        Reply::Tool(name, args) if args.contains("{SPOOLS}") => {
+            let spools = tools.split_once("[full output: ").and_then(|(_, rest)| {
+                let end = rest.find("/outputs/tools/")?;
+                Some(format!("{}/outputs/tools", &rest[..end]))
+            });
+            let spools =
+                spools.expect("{SPOOLS} needs an earlier shell result with a full-output path");
+            Reply::Tool(name, args.replace("{SPOOLS}", &spools))
+        }
+        other => other,
     };
     if matches!(reply, Reply::Hold) {
         arrived.send(()).unwrap();

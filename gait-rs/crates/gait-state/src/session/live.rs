@@ -19,6 +19,15 @@ pub fn outputs_dir(gait_dir: &Path, session_id: &str) -> PathBuf {
     worktree_dir(gait_dir, session_id).join("outputs")
 }
 
+/// Scratch space for a live session's shell commands (their `TMPDIR`). It sits in
+/// the system temp dir, not under `gait_dir`: `gait_dir` is a git repo and every
+/// session a worktree of it, so a temp dir inside either makes a test that runs
+/// `git` or `gait init` there find a repo above it. Removed when the session is
+/// persisted or discarded.
+pub fn shell_tmp_dir(session_id: &str) -> PathBuf {
+    std::env::temp_dir().join(format!("gait-shell-{session_id}"))
+}
+
 /// The live session's log, nested one level inside the worktree to match the
 /// shape its branch's tree will have on `main` after persist:
 /// `gait_dir/.active/<id>/sessions/<id>/log.jsonl`.
@@ -49,6 +58,13 @@ mod tests {
             worktree_dir(gait_dir, "sabc123"),
             Path::new("/tmp/gd/.active/sabc123")
         );
+    }
+
+    #[test]
+    fn shell_tmp_dir_is_outside_the_gait_dir() {
+        let dir = shell_tmp_dir("sabc123");
+        assert_eq!(dir, std::env::temp_dir().join("gait-shell-sabc123"));
+        assert!(!dir.starts_with("/tmp/gd"));
     }
 
     #[test]

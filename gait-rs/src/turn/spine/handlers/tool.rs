@@ -392,10 +392,11 @@ pub async fn run_tool_as_spine(
 
     // Shell subprocesses may outlive the hand (detached mode), so their
     // inherited TMPDIR must share the active session's lifetime rather than
-    // the per-hand jail's lifetime.
+    // the per-hand jail's lifetime. It lives outside the session's git
+    // worktree (see `shell_tmp_dir`) and is removed with the session.
     let shell_process_dir = if impulse.tool == "shell" {
         let invocation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
-        let path = session_outputs.join("process").join(invocation_id);
+        let path = crate::session::live::shell_tmp_dir(session_id).join(invocation_id);
         if let Err(error) = std::fs::create_dir_all(&path) {
             let _ = std::fs::remove_dir_all(&jail);
             return error_feedback(

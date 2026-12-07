@@ -113,7 +113,7 @@ fn archive_failure(run: &Run) {
 fn a_symlinked_spool_file_never_reaches_the_model() {
     let s = secret();
     let command = format!(
-        "for d in \"$TMPDIR\"/../../tools/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
+        "for d in {{SPOOLS}}/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
         s.path.display()
     );
     let mut run = start_control(&s, shell(&command));
@@ -133,7 +133,7 @@ fn a_symlinked_spool_file_never_reaches_the_model() {
 fn a_symlinked_spool_file_never_reaches_a_script() {
     let s = secret();
     let command = format!(
-        "for d in \"$TMPDIR\"/../../tools/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
+        "for d in {{SPOOLS}}/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
         s.path.display()
     );
     let script = format!(
@@ -165,7 +165,7 @@ fn a_dangling_spool_symlink_creates_nothing_outside() {
     let s = secret();
     let target = s._dir.path().join("never-created.txt");
     let command = format!(
-        "for d in \"$TMPDIR\"/../../tools/*/; do rm -f \"$d/shell.txt\" 2>/dev/null; ln -s '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
+        "for d in {{SPOOLS}}/*/; do rm -f \"$d/shell.txt\" 2>/dev/null; ln -s '{}' \"$d/shell.txt\" 2>/dev/null; done; echo swapped",
         target.display()
     );
     let mut run = start_control(&s, shell(&command));
@@ -184,7 +184,7 @@ fn a_dangling_spool_symlink_creates_nothing_outside() {
 #[serial]
 fn a_fifo_spool_file_fails_the_call_without_hanging() {
     let s = secret();
-    let command = "for d in \"$TMPDIR\"/../../tools/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; echo swapped";
+    let command = "for d in {SPOOLS}/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; echo swapped";
     let mut run = start_control(&s, shell(command));
     assert_eq!(
         run.finish_within(Duration::from_secs(90)),
@@ -200,10 +200,12 @@ fn a_fifo_spool_file_fails_the_call_without_hanging() {
 #[test]
 #[serial]
 fn a_fifo_swapped_before_a_timeout_does_not_hang() {
-    let command = "for d in \"$TMPDIR\"/../../tools/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; sleep 30";
+    let command = "for d in {SPOOLS}/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; sleep 30";
     let mut plan = HashMap::new();
-    plan.insert((Role::Parent, 0), shell(command));
-    plan.insert((Role::Parent, 1), Reply::Text("done"));
+    // The first call only leaves a result that names the spool directory.
+    plan.insert((Role::Parent, 0), shell("true"));
+    plan.insert((Role::Parent, 1), shell(command));
+    plan.insert((Role::Parent, 2), Reply::Text("done"));
     let mut run = Run::start_with_config(plan, "shell_timeout_secs", "2");
     assert_eq!(
         run.finish_within(Duration::from_secs(60)),
@@ -212,7 +214,7 @@ fn a_fifo_swapped_before_a_timeout_does_not_hang() {
         context(&run)
     );
     assert!(
-        run.tool_results(Role::Parent, 1)
+        run.tool_results(Role::Parent, 2)
             .contains("failed to archive tool output"),
         "{}",
         context(&run)
@@ -241,17 +243,19 @@ fn a_shell_command_that_cannot_start_still_reports_why() {
 #[test]
 #[serial]
 fn a_fifo_swapped_before_a_script_timeout_does_not_hang() {
-    let command = "for d in \"$TMPDIR\"/../../tools/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; sleep 30";
+    let command = "for d in {SPOOLS}/*/; do rm -f \"$d/shell.txt\" 2>/dev/null && mkfifo \"$d/shell.txt\" 2>/dev/null; done; sleep 30";
     let script = format!(
         "try {{ const result = await gait.gait.shell({{cmd: {}, reason: \"test\"}}); return \"value=\" + JSON.stringify(result); }} catch (error) {{ return \"rejected=\" + String(error); }}",
         serde_json::to_string(&command).unwrap()
     );
     let mut plan = HashMap::new();
+    // The first call only leaves a result that names the spool directory.
+    plan.insert((Role::Parent, 0), shell("true"));
     plan.insert(
-        (Role::Parent, 0),
+        (Role::Parent, 1),
         Reply::Tool("code", serde_json::json!({"source": script}).to_string()),
     );
-    plan.insert((Role::Parent, 1), Reply::Text("done"));
+    plan.insert((Role::Parent, 2), Reply::Text("done"));
     let mut run = Run::start_with_config(plan, "shell_timeout_secs", "2");
     assert_eq!(
         run.finish_within(Duration::from_secs(60)),
@@ -259,9 +263,32 @@ fn a_fifo_swapped_before_a_script_timeout_does_not_hang() {
         "{}",
         context(&run)
     );
-    let result = run.tool_results(Role::Parent, 1);
+    let result = run.tool_results(Role::Parent, 2);
     assert!(
         result.contains("rejected=") && result.contains("could not be read"),
+        "{result}"
+    );
+}
+
+#[test]
+#[serial]
+fn the_shell_tmpdir_is_not_inside_a_git_repo() {
+    let mut plan = HashMap::new();
+    plan.insert(
+        (Role::Parent, 0),
+        shell("git -C \"$TMPDIR\" rev-parse --show-toplevel 2>&1; echo checked"),
+    );
+    plan.insert((Role::Parent, 1), Reply::Text("done"));
+    let mut run = Run::start_in(Path::new("/tmp"), plan);
+    assert_eq!(
+        run.finish_within(Duration::from_secs(90)),
+        0,
+        "{}",
+        context(&run)
+    );
+    let result = run.tool_results(Role::Parent, 1);
+    assert!(
+        result.contains("not a git repository") && result.contains("checked"),
         "{result}"
     );
 }
@@ -294,7 +321,7 @@ fn a_hard_link_to_an_unreadable_file_is_refused() {
 #[serial]
 fn the_spool_directory_cannot_be_replaced() {
     let s = secret();
-    let command = "for d in \"$TMPDIR\"/../../tools/*/; do mv \"$d\" \"$TMPDIR/moved-spool\" 2>/dev/null && echo MOVED; done; echo checked";
+    let command = "for d in {SPOOLS}/*/; do mv \"$d\" \"./moved-spool\" 2>/dev/null && echo MOVED; done; echo checked";
     let mut run = start_control(&s, shell(command));
     assert_eq!(
         run.finish_within(Duration::from_secs(90)),
@@ -316,7 +343,7 @@ fn the_spool_directory_cannot_be_replaced() {
 fn a_swap_after_the_command_exits_never_leaks() {
     let s = secret();
     let command = format!(
-        "( while kill -0 $$ 2>/dev/null; do :; done; for d in \"$TMPDIR\"/../../tools/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done ) >/dev/null 2>&1 & echo started",
+        "( while kill -0 $$ 2>/dev/null; do :; done; for d in {{SPOOLS}}/*/; do ln -sfn '{}' \"$d/shell.txt\" 2>/dev/null; done ) >/dev/null 2>&1 & echo started",
         s.path.display()
     );
     let mut run = start_control(&s, shell(&command));

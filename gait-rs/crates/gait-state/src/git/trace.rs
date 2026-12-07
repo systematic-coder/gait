@@ -219,6 +219,7 @@ impl TraceRepo for GitTraceRepo {
             }
             let _ = std::fs::remove_dir_all(&session_dir);
         }
+        let _ = std::fs::remove_dir_all(crate::session::live::shell_tmp_dir(session_id));
 
         // Merge session branch into HEAD
         let branch_ref = repo
@@ -284,6 +285,7 @@ impl TraceRepo for GitTraceRepo {
             }
             let _ = std::fs::remove_dir_all(&session_dir);
         }
+        let _ = std::fs::remove_dir_all(crate::session::live::shell_tmp_dir(session_id));
 
         // Delete the branch WITHOUT merging. git2's Branch::delete removes the
         // ref regardless of merge status (unlike `git branch -d`) — exactly the
@@ -754,10 +756,14 @@ mod tests {
         let repo = git2::Repository::open(ws.path()).unwrap();
         let head_before = repo.head().unwrap().peel_to_commit().unwrap().id();
 
+        let shell_tmp = crate::session::live::shell_tmp_dir("sdisc01");
+        std::fs::create_dir_all(shell_tmp.join("inv")).unwrap();
+
         git_ws.discard_session(ws.path(), "sdisc01").unwrap();
 
-        // Dir gone.
+        // Dir gone, and so is the session's shell scratch dir.
         assert!(!ws.path().join(".active/sdisc01").exists());
+        assert!(!shell_tmp.exists());
         // Branch gone (not in active list, and find_branch fails).
         assert!(repo
             .find_branch("session/sdisc01", git2::BranchType::Local)

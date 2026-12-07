@@ -3021,10 +3021,13 @@ async fn session_shell_output_is_readable_after_the_hand_exits() {
             .unwrap_or_else(|| panic!("malformed output path: {shell_output}"))
             .0,
     );
-    let expected_process_root = crate::session::live::outputs_dir(gait_dir.path(), session_id)
-        .join("process")
+    let expected_process_root = crate::session::live::shell_tmp_dir(session_id)
         .canonicalize()
         .unwrap();
+    assert!(
+        !expected_process_root.starts_with(gait_dir.path().canonicalize().unwrap()),
+        "the shell TMPDIR must not sit inside the gait dir's git repo"
+    );
     assert!(
         shell_output.contains(&format!("tmp={}/", expected_process_root.display())),
         "spine must give shell a session-lived process TMPDIR: {shell_output}"
