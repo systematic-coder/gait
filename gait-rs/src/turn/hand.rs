@@ -709,8 +709,8 @@ fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
         }
     }
     for pattern in &deny.globs {
-        if let Ok(compiled) = glob::Pattern::new(pattern) {
-            if compiled.matches_path(target) || compiled.matches_path(&resolved) {
+        if let Some(compiled) = gait_sandbox::sandbox::ceiling::compile_deny_glob(pattern) {
+            if compiled.matches(target) || compiled.matches(&resolved) {
                 return Some(pattern.clone());
             }
         }
@@ -897,6 +897,23 @@ mod tests {
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
             None
+        );
+    }
+
+    #[test]
+    fn a_single_segment_wildcard_deny_does_not_cross_a_slash() {
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec!["/h/.gait-*/auth.json".to_string()],
+        };
+        assert_eq!(
+            classify_denial_by_path(Path::new("/h/.gait-a/auth.json"), &deny),
+            Some("/h/.gait-*/auth.json".to_string())
+        );
+        assert_eq!(
+            classify_denial_by_path(Path::new("/h/.gait-a/b/auth.json"), &deny),
+            None,
+            "a `*` in a single deny segment must not match across a `/`"
         );
     }
 

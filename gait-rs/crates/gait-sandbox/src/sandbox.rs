@@ -357,7 +357,7 @@ fn repair_on_disk_case(resolved: std::path::PathBuf) -> Option<std::path::PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     // ── normalize_lexical tests ───────────────────────────────────────────────
 
@@ -1341,6 +1341,43 @@ mod tests {
     }
 
     #[test]
+    fn deny_glob_table_matches_expected_paths() {
+        use super::ceiling::compile_deny_glob;
+
+        struct Row(&'static str, &'static str, bool);
+        let rows = [
+            Row("**/.env", "/a/b/c/.env", true),
+            Row("**/.env", "/.env", true),
+            Row("**/.env", "/a/.envx", false),
+            Row("**/*.jwk", "/x/y/k.jwk", true),
+            Row("/h/.gait-*/auth.json", "/h/.gait-a/auth.json", true),
+            Row("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
+            Row("**/*.key", "/a/key", false),
+        ];
+        for Row(pattern, path, expected) in rows {
+            let g = compile_deny_glob(pattern)
+                .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
+            assert_eq!(
+                g.matches(Path::new(path)),
+                expected,
+                "pattern {pattern:?} vs path {path:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn unsupported_deny_globs_lists_a_middle_double_star() {
+        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
+        let globs = vec![
+            "/a/**/b".to_string(),
+            "**/.env".to_string(),
+            "/x/*.key".to_string(),
+        ];
+        assert_eq!(unsupported_deny_globs(&globs), vec!["/a/**/b".to_string()]);
+        assert!(compile_deny_glob("/a/**/b").is_none());
+    }
+
+    #[test]
     fn split_deny_patterns_with_home_expands_tilde_and_codebase() {
         let patterns = vec![
             "~/.ssh/**".to_string(),
@@ -1725,6 +1762,69 @@ pub mod ceiling {
     use gait_types::config::{NetworkConfig, SandboxConfig};
     use gait_types::types::ToolAccess;
     use std::path::{Path, PathBuf};
+
+    /// A compiled deny glob: the only glob matcher for deny policies.
+    /// `*` and `?` never cross a `/` (`require_literal_separator: true`), so
+    /// `~/.gait-*/auth.json` matches `/h/.gait-a/auth.json` but not
+    /// `/h/.gait-a/b/auth.json`. Matching is case-sensitive and a leading dot
+    /// needs no literal-dot prefix.
+    pub struct DenyGlob {
+        pattern: String,
+        compiled: glob::Pattern,
+    }
+
+    impl DenyGlob {
+        /// The only matcher: does this deny glob match `path`?
+        pub fn matches(&self, path: &Path) -> bool {
+            self.compiled.matches_path_with(path, DENY_GLOB_OPTIONS)
+        }
+
+        /// The original pattern string.
+        pub fn pattern(&self) -> &str {
+            &self.pattern
+        }
+    }
+
+    const DENY_GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+        case_sensitive: true,
+    };
+
+    /// A `**` component is supported only as the leading `**/`; anywhere else
+    /// the shape is unsupported (reported by [`unsupported_deny_globs`],
+    /// rejected by [`compile_deny_glob`]).
+    fn unsupported_deny_glob(pattern: &str) -> bool {
+        let components: Vec<&str> = pattern.split('/').collect();
+        components.iter().enumerate().any(|(i, c)| {
+            *c == "**" && !(i == 0 && components.len() > 1)
+        })
+    }
+
+    /// Compile one deny glob. Returns `None` for an unsupported shape (a `**`
+    /// anywhere except as the leading `**/` component) or a pattern that does
+    /// not compile.
+    pub fn compile_deny_glob(pattern: &str) -> Option<DenyGlob> {
+        if unsupported_deny_glob(pattern) {
+            return None;
+        }
+        let compiled = glob::Pattern::new(pattern).ok()?;
+        Some(DenyGlob {
+            pattern: pattern.to_string(),
+            compiled,
+        })
+    }
+
+    /// The deny globs whose shape is unsupported (a `**` anywhere except as
+    /// the leading `**/` component). The caller logs these; they would
+    /// otherwise be silently dropped.
+    pub fn unsupported_deny_globs(globs: &[String]) -> Vec<String> {
+        globs
+            .iter()
+            .filter(|g| unsupported_deny_glob(g))
+            .cloned()
+            .collect()
+    }
 
     #[derive(Debug, thiserror::Error, coded_error::CodedError)]
     #[coded(namespace = "gait.sandbox")]
