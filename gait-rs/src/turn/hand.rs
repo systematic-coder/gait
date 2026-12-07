@@ -684,8 +684,9 @@ fn classify_proactive_denial(
     }
 }
 
-/// Compare a known target path against a deny policy, using the `glob` crate
-/// for pattern matching. The path is denied if it matches as written OR if its
+/// Compare a known target path against a deny policy, using
+/// [`gait_sandbox::sandbox::ceiling::compile_deny_glob`] as the one glob
+/// matcher. The path is denied if it matches as written OR if its
 /// fully-resolved form (symlinks followed) matches a resolved deny subpath or
 /// deny glob; a target that cannot be resolved is denied ("unresolvable path").
 /// Returns the first matched pattern string, or `None` if the path isn't
@@ -709,8 +710,8 @@ fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
         }
     }
     for pattern in &deny.globs {
-        if let Ok(compiled) = glob::Pattern::new(pattern) {
-            if compiled.matches_path(target) || compiled.matches_path(&resolved) {
+        if let Some(compiled) = gait_sandbox::sandbox::ceiling::compile_deny_glob(pattern) {
+            if compiled.matches(target) || compiled.matches(&resolved) {
                 return Some(pattern.clone());
             }
         }
@@ -897,6 +898,19 @@ mod tests {
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
             None
+        );
+    }
+
+    #[test]
+    fn a_single_segment_wildcard_deny_does_not_cross_a_slash() {
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec!["/h/.gait-*/auth.json".to_string()],
+        };
+        assert!(classify_denial_by_path(Path::new("/h/.gait-a/auth.json"), &deny).is_some());
+        assert!(
+            classify_denial_by_path(Path::new("/h/.gait-a/b/auth.json"), &deny).is_none(),
+            "a `*` inside one segment must not match a path with a `/` inside it"
         );
     }
 

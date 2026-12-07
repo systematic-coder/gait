@@ -356,7 +356,77 @@ fn repair_on_disk_case(resolved: std::path::PathBuf) -> Option<std::path::PathBu
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn deny_glob_table_matches_expected_paths() {
+        struct Row {
+            pattern: &'static str,
+            path: &'static str,
+            want: bool,
+        }
+        let rows = [
+            Row {
+                pattern: "**/.env",
+                path: "/a/b/c/.env",
+                want: true,
+            },
+            Row {
+                pattern: "**/.env",
+                path: "/.env",
+                want: true,
+            },
+            Row {
+                pattern: "**/.env",
+                path: "/a/.envx",
+                want: false,
+            },
+            Row {
+                pattern: "**/*.jwk",
+                path: "/x/y/k.jwk",
+                want: true,
+            },
+            Row {
+                pattern: "/h/.gait-*/auth.json",
+                path: "/h/.gait-a/auth.json",
+                want: true,
+            },
+            Row {
+                pattern: "/h/.gait-*/auth.json",
+                path: "/h/.gait-a/b/auth.json",
+                want: false,
+            },
+            Row {
+                pattern: "**/*.key",
+                path: "/a/key",
+                want: false,
+            },
+        ];
+        for row in &rows {
+            let glob = compile_deny_glob(row.pattern)
+                .unwrap_or_else(|| panic!("pattern {} should compile", row.pattern));
+            assert_eq!(
+                glob.matches(std::path::Path::new(row.path)),
+                row.want,
+                "pattern {} vs path {}",
+                row.pattern,
+                row.path
+            );
+            assert_eq!(glob.pattern(), row.pattern);
+        }
+    }
+
+    #[test]
+    fn unsupported_deny_globs_lists_a_middle_double_star() {
+        let globs = vec![
+            "**/.env".to_string(),
+            "/a/**/b".to_string(),
+            "/plain/*".to_string(),
+        ];
+        assert_eq!(unsupported_deny_globs(&globs), vec!["/a/**/b".to_string()]);
+        assert!(compile_deny_glob("/a/**/b").is_none());
+    }
+
     use super::*;
+    use crate::sandbox::ceiling::{compile_deny_glob, unsupported_deny_globs};
     use std::path::PathBuf;
 
     // ── normalize_lexical tests ───────────────────────────────────────────────
@@ -1760,6 +1830,65 @@ pub mod ceiling {
             }
         }
         DenyPolicy { subpaths, globs }
+    }
+
+    /// A compiled deny glob. The only glob matcher used for deny enforcement:
+    /// `*` and `?` never cross a `/`, `**` is supported only as the leading
+    /// `**/` component (matching any number of leading directories, including
+    /// none), and a leading dot is matched like any other character.
+    pub struct DenyGlob {
+        pattern: String,
+        compiled: glob::Pattern,
+    }
+
+    impl DenyGlob {
+        pub fn matches(&self, path: &Path) -> bool {
+            self.compiled.matches_path_with(path, DENY_GLOB_OPTIONS)
+        }
+
+        pub fn pattern(&self) -> &str {
+            &self.pattern
+        }
+    }
+
+    const DENY_GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
+        require_literal_separator: true,
+        require_literal_leading_dot: false,
+        case_sensitive: true,
+    };
+
+    /// True when the pattern's only `**` is the leading `**/` component, which
+    /// stands for any number of leading directories (including none).
+    fn deny_glob_shape_supported(pattern: &str) -> bool {
+        let components: Vec<&str> = pattern.split('/').collect();
+        match components.iter().filter(|c| **c == "**").count() {
+            0 => true,
+            1 => components.first() == Some(&"**") && components.len() > 1,
+            _ => false,
+        }
+    }
+
+    /// Compile a deny pattern. Returns `None` for an unsupported shape (a `**`
+    /// anywhere but the leading component) or a pattern that does not compile.
+    pub fn compile_deny_glob(pattern: &str) -> Option<DenyGlob> {
+        if !deny_glob_shape_supported(pattern) {
+            return None;
+        }
+        let compiled = glob::Pattern::new(pattern).ok()?;
+        Some(DenyGlob {
+            pattern: pattern.to_string(),
+            compiled,
+        })
+    }
+
+    /// The deny globs whose shape this matcher does not support, in order.
+    /// Callers log these so an unsupported pattern is never silently dropped.
+    pub fn unsupported_deny_globs(globs: &[String]) -> Vec<String> {
+        globs
+            .iter()
+            .filter(|g| compile_deny_glob(g).is_none())
+            .cloned()
+            .collect()
     }
 
     /// [`split_deny_patterns`] after expanding each pattern through the same
