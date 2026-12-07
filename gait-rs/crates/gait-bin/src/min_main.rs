@@ -33,7 +33,21 @@ async fn run(raw: Vec<String>) -> ExitCode {
     }
     // The hidden turn token; see full `gait`'s main.rs (`launch::RunLaunch`).
     if raw.len() >= 2 && gait_core::is_run_argv(&raw[1..]) {
-        return gait_bin::finish_code(gait_cli::cli::args::cmd_run(&raw[2..]).await);
+        #[cfg(feature = "telemetry")]
+        {
+            use tracing::Instrument;
+            let span = tracing::info_span!("gait.run");
+            concord_telemetry::propagation::set_parent_from_env(&span);
+            return gait_bin::finish_code(
+                gait_cli::cli::args::cmd_run(&raw[2..])
+                    .instrument(span)
+                    .await,
+            );
+        }
+        #[cfg(not(feature = "telemetry"))]
+        {
+            return gait_bin::finish_code(gait_cli::cli::args::cmd_run(&raw[2..]).await);
+        }
     }
     gait_bin::run_registry(raw, gait_bin::ops::min_registry()).await
 }

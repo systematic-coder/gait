@@ -899,41 +899,48 @@ async fn relay_brain_turn_inner(
                     let ctx = ctx.clone();
                     let gd = gait_dir.to_path_buf();
                     let sid = session_id.to_string();
-                    state.inflight.spawn(async move {
-                        let args = handlers::agent::parse_spawn_args(&impulse);
-                        let feedback = handlers::agent::handle_spawn_agent(args, ctx, caller).await;
-                        let feedback = handlers::output::finalize_feedback(
-                            feedback,
-                            &gd,
-                            &sid,
-                            "spawn_agent",
-                            None,
-                            crate::types::OutputPresentation::ModelPreview,
-                            caller,
-                        );
-                        handlers::reply_feedback(stdin_writer, corr_id, feedback).await;
-                    });
+                    // In the turn's span, so the child it starts continues this trace.
+                    state
+                        .inflight
+                        .spawn(crate::trace::in_current_span(async move {
+                            let args = handlers::agent::parse_spawn_args(&impulse);
+                            let feedback =
+                                handlers::agent::handle_spawn_agent(args, ctx, caller).await;
+                            let feedback = handlers::output::finalize_feedback(
+                                feedback,
+                                &gd,
+                                &sid,
+                                "spawn_agent",
+                                None,
+                                crate::types::OutputPresentation::ModelPreview,
+                                caller,
+                            );
+                            handlers::reply_feedback(stdin_writer, corr_id, feedback).await;
+                        }));
                 } else if impulse.tool == message_attestation::SEND_MESSAGE_TOOL
                     && crate::send::config().is_some()
                 {
                     let ctx = ctx.clone();
                     let gd = gait_dir.to_path_buf();
                     let sid = session_id.to_string();
-                    state.inflight.spawn(async move {
-                        let input = handlers::send_message::parse_send_input(&impulse);
-                        let feedback =
-                            handlers::send_message::handle_send_message(input, ctx, caller).await;
-                        let feedback = handlers::output::finalize_feedback(
-                            feedback,
-                            &gd,
-                            &sid,
-                            "send_message",
-                            None,
-                            crate::types::OutputPresentation::ModelPreview,
-                            caller,
-                        );
-                        handlers::reply_feedback(stdin_writer, corr_id, feedback).await;
-                    });
+                    state
+                        .inflight
+                        .spawn(crate::trace::in_current_span(async move {
+                            let input = handlers::send_message::parse_send_input(&impulse);
+                            let feedback =
+                                handlers::send_message::handle_send_message(input, ctx, caller)
+                                    .await;
+                            let feedback = handlers::output::finalize_feedback(
+                                feedback,
+                                &gd,
+                                &sid,
+                                "send_message",
+                                None,
+                                crate::types::OutputPresentation::ModelPreview,
+                                caller,
+                            );
+                            handlers::reply_feedback(stdin_writer, corr_id, feedback).await;
+                        }));
                 } else {
                     let cfg = sandbox_cfg.clone();
                     let gd = gait_dir.to_path_buf();
