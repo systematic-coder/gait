@@ -2733,7 +2733,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity-crypto"
 version = "0.12.0"
-source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=99101e079b59b5b0421f624b341dccf347608b7a#99101e079b59b5b0421f624b341dccf347608b7a"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=dd28d8fd4b8961c6288d17756d2818c92d45d6cd#dd28d8fd4b8961c6288d17756d2818c92d45d6cd"
 dependencies = [
  "chrono",
  "hex",
@@ -2751,7 +2751,7 @@ dependencies = [
 [[package]]
 name = "identity-keyfile"
 version = "0.13.0"
-source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=99101e079b59b5b0421f624b341dccf347608b7a#99101e079b59b5b0421f624b341dccf347608b7a"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=dd28d8fd4b8961c6288d17756d2818c92d45d6cd#dd28d8fd4b8961c6288d17756d2818c92d45d6cd"
 dependencies = [
  "identity-crypto",
  "libc",
@@ -3271,7 +3271,7 @@ dependencies = [
 [[package]]
 name = "message-attestation"
 version = "0.6.0"
-source = "git+https://github.com/systematic-coder/message-attestation.git?rev=66ce31347b6d727d225a6c52756c7574e7a3ecfd#66ce31347b6d727d225a6c52756c7574e7a3ecfd"
+source = "git+https://github.com/systematic-coder/message-attestation.git?rev=05afb44f1d6b073576f24fb64a07f8ed1127a3e6#05afb44f1d6b073576f24fb64a07f8ed1127a3e6"
 dependencies = [
  "coded-error",
  "getrandom 0.4.2",

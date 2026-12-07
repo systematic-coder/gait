@@ -16,9 +16,9 @@ repository = "https://github.com/systematic-coder/gait"
 coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
 concord-telemetry = { git = "https://github.com/systematic-coder/concord-telemetry.git", rev = "061772505a0c8c18104c03cc65e9e5b0333c6287" }
 concord-telemetry-proto = { git = "https://github.com/systematic-coder/concord-telemetry-proto.git", rev = "3d8f871946d8326980a262a4882709c170d8bfe1" }
-identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "99101e079b59b5b0421f624b341dccf347608b7a" }
-identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "99101e079b59b5b0421f624b341dccf347608b7a" }
-message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "66ce31347b6d727d225a6c52756c7574e7a3ecfd" }
+identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "dd28d8fd4b8961c6288d17756d2818c92d45d6cd" }
+identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "dd28d8fd4b8961c6288d17756d2818c92d45d6cd" }
+message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "05afb44f1d6b073576f24fb64a07f8ed1127a3e6" }
 op-registry = { git = "https://github.com/systematic-coder/op-registry.git", rev = "a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3", default-features = false, features = ["manual"] }
 
 # Full debug info + macOS's split-debuginfo=unpacked means every one of this
