@@ -416,8 +416,10 @@ fn run_workflow<'a>(
                 .unwrap_or(false),
         };
         // The workflow runner holds non-`Send` state across awaits, as the turn does.
-        let result =
-            turn::on_turn_thread(move || gait_cli::cli::workflow::cmd_workflow(args)).await;
+        let result = turn::on_turn_thread(move || {
+            turn::traced("workflow", gait_cli::cli::workflow::cmd_workflow(args))
+        })
+        .await;
         result
     })
 }

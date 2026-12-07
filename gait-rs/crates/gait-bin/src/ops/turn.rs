@@ -227,22 +227,29 @@ async fn run(repl: Repl, globals: &Globals, args: Vec<OsString>) -> anyhow::Resu
         }
     };
     let globals = globals.clone();
-    on_turn_thread(move || traced(execute(repl, globals, parsed))).await
+    on_turn_thread(move || traced("turn", execute(repl, globals, parsed))).await
 }
 
-/// The turn runs inside the `gait.cli` span, parented on `TRACEPARENT`/`BAGGAGE`.
-async fn traced(turn: impl std::future::Future<Output = anyhow::Result<u8>>) -> anyhow::Result<u8> {
+/// The command runs inside the `gait.cli` span, parented on `TRACEPARENT`/`BAGGAGE`, so the
+/// brains and model calls below it continue the caller's trace and carry its labels.
+pub(super) async fn traced(
+    op: &'static str,
+    turn: impl std::future::Future<Output = anyhow::Result<u8>>,
+) -> anyhow::Result<u8> {
     #[cfg(feature = "telemetry")]
     #[allow(clippy::needless_return)]
     // the return is only the tail when the telemetry feature is on; needed otherwise
     {
         use tracing::Instrument;
-        let span = tracing::info_span!("gait.cli", op = "turn");
+        let span = tracing::info_span!("gait.cli", op);
         concord_telemetry::propagation::set_parent_from_env(&span);
         return turn.instrument(span).await;
     }
     #[cfg(not(feature = "telemetry"))]
-    turn.await
+    {
+        let _ = op;
+        turn.await
+    }
 }
 
 async fn execute(repl: Repl, globals: Globals, cli: TurnArgs) -> anyhow::Result<u8> {
