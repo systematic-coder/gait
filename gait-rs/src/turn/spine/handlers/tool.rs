@@ -396,14 +396,16 @@ pub async fn run_tool_as_spine(
     // worktree (see `shell_tmp_dir`) and is removed with the session.
     let shell_process_dir = if impulse.tool == "shell" {
         let invocation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
-        let path = crate::session::live::shell_tmp_dir(session_id).join(invocation_id);
-        if let Err(error) = std::fs::create_dir_all(&path) {
-            let _ = std::fs::remove_dir_all(&jail);
-            return error_feedback(
-                &format!("failed to prepare shell process output: {error}"),
-                caller,
-            );
-        }
+        let path = match crate::session::live::make_shell_tmp_dir(session_id, &invocation_id) {
+            Ok(path) => path,
+            Err(error) => {
+                let _ = std::fs::remove_dir_all(&jail);
+                return error_feedback(
+                    &format!("failed to prepare shell process output: {error}"),
+                    caller,
+                );
+            }
+        };
         scope.readable.push(path.clone());
         scope.writable.push(path.clone());
         Some(path)

@@ -28,6 +28,36 @@ pub fn shell_tmp_dir(session_id: &str) -> PathBuf {
     std::env::temp_dir().join(format!("gait-shell-{session_id}"))
 }
 
+/// Creates `shell_tmp_dir(session_id)/call_id` and returns its canonical path.
+/// The session dir is created private (0700); one that already exists must be a
+/// real directory owned by us, because the name is predictable and the temp dir
+/// is shared (another user could pre-create it or plant a symlink).
+pub fn make_shell_tmp_dir(session_id: &str, call_id: &str) -> std::io::Result<PathBuf> {
+    let root = shell_tmp_dir(session_id);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        match std::fs::DirBuilder::new().mode(0o700).create(&root) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let meta = std::fs::symlink_metadata(&root)?;
+                if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("{} is not a directory of ours", root.display()),
+                    ));
+                }
+            }
+            Err(e) => return Err(e),
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(&root)?;
+    let dir = root.join(call_id);
+    std::fs::create_dir_all(&dir)?;
+    dir.canonicalize()
+}
+
 /// The live session's log, nested one level inside the worktree to match the
 /// shape its branch's tree will have on `main` after persist:
 /// `gait_dir/.active/<id>/sessions/<id>/log.jsonl`.
@@ -61,10 +91,35 @@ mod tests {
     }
 
     #[test]
-    fn shell_tmp_dir_is_outside_the_gait_dir() {
-        let dir = shell_tmp_dir("sabc123");
-        assert_eq!(dir, std::env::temp_dir().join("gait-shell-sabc123"));
-        assert!(!dir.starts_with("/tmp/gd"));
+    fn shell_tmp_dir_is_named_by_session_in_the_system_temp() {
+        assert_eq!(
+            shell_tmp_dir("sabc123"),
+            std::env::temp_dir().join("gait-shell-sabc123")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn make_shell_tmp_dir_is_private_and_refuses_a_planted_symlink() {
+        use std::os::unix::fs::PermissionsExt;
+        let sid = format!("stest{}", std::process::id());
+        let made = make_shell_tmp_dir(&sid, "inv1").unwrap();
+        assert!(made.is_dir());
+        let mode = std::fs::metadata(shell_tmp_dir(&sid))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o077, 0, "the session dir must be private");
+        // A second call into the same session reuses its dir.
+        make_shell_tmp_dir(&sid, "inv2").unwrap();
+        std::fs::remove_dir_all(shell_tmp_dir(&sid)).unwrap();
+
+        let target = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(target.path(), shell_tmp_dir(&sid)).unwrap();
+        let err = make_shell_tmp_dir(&sid, "inv1").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+        assert!(std::fs::read_dir(target.path()).unwrap().next().is_none());
+        std::fs::remove_file(shell_tmp_dir(&sid)).unwrap();
     }
 
     #[test]

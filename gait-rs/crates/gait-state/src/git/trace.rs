@@ -203,6 +203,9 @@ impl TraceRepo for GitTraceRepo {
         let repo = Repository::open(gait_dir)?;
         let branch_name = format!("session/{}", session_id);
 
+        // The shell scratch dir goes either way.
+        let _ = std::fs::remove_dir_all(crate::session::live::shell_tmp_dir(session_id));
+
         // If no such branch, nothing to do
         if repo.find_branch(&branch_name, BranchType::Local).is_err() {
             return Ok(());
@@ -219,7 +222,6 @@ impl TraceRepo for GitTraceRepo {
             }
             let _ = std::fs::remove_dir_all(&session_dir);
         }
-        let _ = std::fs::remove_dir_all(crate::session::live::shell_tmp_dir(session_id));
 
         // Merge session branch into HEAD
         let branch_ref = repo

@@ -321,7 +321,7 @@ fn a_hard_link_to_an_unreadable_file_is_refused() {
 #[serial]
 fn the_spool_directory_cannot_be_replaced() {
     let s = secret();
-    let command = "for d in {SPOOLS}/*/; do mv \"$d\" \"./moved-spool\" 2>/dev/null && echo MOVED; done; echo checked";
+    let command = "touch ./probe && echo WRITABLE; for d in {SPOOLS}/*/; do mv \"$d\" \"./moved-spool\" 2>/dev/null && echo MOVED; done; echo checked";
     let mut run = start_control(&s, shell(command));
     assert_eq!(
         run.finish_within(Duration::from_secs(90)),
@@ -332,7 +332,7 @@ fn the_spool_directory_cannot_be_replaced() {
     assert_control(&run, &s);
     let result = run.tool_results(Role::Parent, 2);
     assert!(
-        result.contains("checked") && !result.contains("MOVED"),
+        result.contains("WRITABLE") && result.contains("checked") && !result.contains("MOVED"),
         "{result}"
     );
     no_leak(&run, &s.value);
