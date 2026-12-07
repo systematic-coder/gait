@@ -7,7 +7,7 @@ use std::path::Path;
 ///
 /// A file is valid if it has a non-empty `name` key in its YAML frontmatter and
 /// a non-empty markdown body.  Files that fail to parse are silently skipped with
-/// an `crate::err_line!("[gait] warning: …")` diagnostic.
+/// a `[gait] warning: …` diagnostic on stderr.
 ///
 /// `SkillDef.enabled` is set to `true` for all discovered skills (disk presence
 /// = available).  Caller is responsible for applying the enabled-set filter.
