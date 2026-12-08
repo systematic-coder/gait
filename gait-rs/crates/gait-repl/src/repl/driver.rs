@@ -1254,6 +1254,7 @@ async fn run_sh_one_off(
         inference,
         desc,
         schema,
+        &cfg.providers,
     )
     .await?;
     match res {

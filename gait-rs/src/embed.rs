@@ -878,6 +878,7 @@ pub async fn run_one_off_turn(
     inference: crate::proto::gait::log::v1::Inference,
     input_text: String,
     schema: serde_json::Value,
+    providers: &[crate::config::ProviderConfig],
 ) -> anyhow::Result<RunResult> {
     // The brain requires a --gait-dir; a scratch tempdir is never written to
     // durably (no session, no `gait sessions` visibility, no commit). Under
@@ -925,7 +926,12 @@ pub async fn run_one_off_turn(
         result_schema: Some(schema),
         hands_free: true,
     };
-    let config = crate::config::GaitConfig::default();
+    // The brain installs its providers from the config the spine sends it, so
+    // the user's `providers` must ride along or an override is lost.
+    let config = crate::config::GaitConfig {
+        providers: providers.to_vec(),
+        ..crate::config::GaitConfig::default()
+    };
 
     let mut sink = RecordingSink::default();
     crate::turn::spine::relay_brain_turn(

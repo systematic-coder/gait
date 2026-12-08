@@ -169,6 +169,9 @@ pub async fn run_one_off(
     // The snapshot crosses the ephemeral boundary in memory; no selection
     // event or session is created.
     let inference = resolve_one_off_inference(gait_dir, inference_override.as_deref())?;
+    let providers =
+        gait_core::config::load_config_with(gait_dir, gait_core::config::ConfigLoadPolicy::Strict)?
+            .providers;
     let exe = std::env::current_exe()?;
     let using_custom_schema = custom_schema.is_some();
     let schema = custom_schema.unwrap_or_else(one_off_schema);
@@ -180,6 +183,7 @@ pub async fn run_one_off(
         inference,
         prompt.to_string(),
         schema,
+        &providers,
     )
     .await?;
     let result = res

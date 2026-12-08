@@ -419,3 +419,24 @@ fn a_run_with_a_broken_gait_jsonc_is_refused_then_works_once_repaired() {
         output.text
     );
 }
+
+#[test]
+#[serial]
+fn a_one_off_run_uses_the_providers_override_too() {
+    let f = Fixture::new();
+    let output = f.command([
+        "--gait-dir",
+        f.gd.to_str().unwrap(),
+        "--inference",
+        "fake",
+        "-e",
+        "PARENT-PROMPT",
+    ]);
+    // The reply does not matter: the one-off turn must reach the fake model
+    // at the `providers` URL, not the built-in localhost:11434.
+    assert!(
+        !f.model.requests.lock().unwrap().is_empty(),
+        "the one-off run never reached the overridden provider; output:\n{}",
+        output.text
+    );
+}
