@@ -352,6 +352,11 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `max_iter` — Max turn iterations before giving up. Defaults to 100 when absent.
 - `output_schema_retries` — Max retries when an LLM result fails output_schema validation.
 - `preview` — When to render edit/write previews. Defaults to on-ask.
+- `providers` — User-defined provider entries. A new id adds an OpenAI-chat-wire provider used as `<id>/<model>`; a built-in id overrides only that provider's base URL. Syntax-validated in Strict config loads.
+- `providers[].base_url` — Base URL of the OpenAI-chat-compatible endpoint.
+- `providers[].id` — Provider id used in model strings (`<id>/<model>`). Lowercase alphanumerics and dashes; a built-in id overrides that provider's base URL.
+- `providers[].key_env` — Optional NAME of the environment variable holding the API key. Never a key itself. When absent the auth store is consulted by provider id.
+- `providers[].requires_key` — Whether the provider needs a key. Defaults to true; set false for a keyless local server.
 - `result_schema` — JSON Schema that `result` in `structured_done` must conform to. If set, harness validates and retries on mismatch (up to output_schema_retries).
 - `sandbox` — Sandbox policy for shell/process/file execution. Strict-by-default (`on: true`, empty allow-lists, network off) so that engagement is safe unless the user explicitly opts in.
 - `sandbox.deny` — Deny patterns layered inside `readable`/`writable`. Present in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see spec §3. Missing sub-fields (not present at all, distinct from an empty array) fall back to `default_deny_patterns()` via the function-based serde default above.
