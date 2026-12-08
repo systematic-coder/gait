@@ -857,6 +857,129 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sbpl_regex_for_a_name_glob_is_anchored_and_covers_the_subtree() {
+        use super::ceiling::compile_deny_glob;
+        use super::sbpl::{escape_ere_str, glob_to_sbpl_regex};
+
+        let g = compile_deny_glob("**/.env").unwrap();
+        assert_eq!(
+            glob_to_sbpl_regex(&g).as_deref(),
+            Some(r#"^.*/\.env(/.*)?$"#)
+        );
+        let g = compile_deny_glob("**/*.jwk").unwrap();
+        assert_eq!(
+            glob_to_sbpl_regex(&g).as_deref(),
+            Some(r#"^.*/[^/]*\.jwk(/.*)?$"#)
+        );
+
+        // An anchored shape: the non-glob prefix, canonicalised exactly as the
+        // subpath rules are, plus the segment globs.
+        let g = compile_deny_glob("/h/.gait-*/auth.json").unwrap();
+        let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
+        let expected = format!(
+            r#"^{}/\.gait-[^/]*/auth\.json(/.*)?$"#,
+            escape_ere_str(&canon.to_string_lossy())
+        );
+        assert_eq!(glob_to_sbpl_regex(&g), Some(expected));
+
+        // A leading-`*` shape has no literal path to anchor on, so no rule is
+        // emitted (a rule anchored at nothing would deny too much).
+        let g = compile_deny_glob("*/.env").unwrap();
+        assert_eq!(glob_to_sbpl_regex(&g), None);
+    }
+
+    #[test]
+    fn sbpl_regex_escapes_metacharacters_and_sbpl_string_characters() {
+        use super::ceiling::compile_deny_glob;
+        use super::sbpl::{glob_to_sbpl_regex, sbpl_escape_str};
+
+        // ERE metacharacters in a literal segment are escaped, so the path is
+        // matched literally: `.` and `+` here.
+        let g = compile_deny_glob("/opt/a.b+c/.env").unwrap();
+        assert_eq!(
+            glob_to_sbpl_regex(&g).as_deref(),
+            Some(r#"^/opt/a\.b\+c/\.env(/.*)?$"#)
+        );
+
+        // Both escaping layers on one path holding every awkward character
+        // (`.`, `+`, a quote, a backslash): the ERE layer escapes the regex
+        // metacharacters and leaves `"` alone, then the SBPL string layer
+        // escapes the backslash and the quote for the `#"..."` literal.
+        let pattern = r#"/opt/a.b+c/q"d\e/.env"#;
+        let g = compile_deny_glob(pattern).unwrap();
+        let re = glob_to_sbpl_regex(&g).unwrap();
+        assert_eq!(re, r#"^/opt/a\.b\+c/q"d\\e/\.env(/.*)?$"#);
+        assert_eq!(
+            sbpl_escape_str(&re),
+            r#"^/opt/a\\.b\\+c/q\"d\\\\e/\\.env(/.*)?$"#
+        );
+
+        // The rule as `build_sbpl` writes it, with both layers applied.
+        let scope = SandboxScope {
+            read_all: true,
+            readable: vec![],
+            writable: vec![],
+            network: NetworkPolicy::Deny,
+            local_bind: false,
+            read_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec![pattern.to_string()],
+            },
+            write_deny: DenyPolicy::default(),
+        };
+        let p = build_sbpl(&scope);
+        assert!(
+            p.contains(
+                r#"(deny file-read* file-write* (regex #"^/opt/a\\.b\\+c/q\"d\\\\e/\\.env(/.*)?$"))"#
+            ),
+            "{p}"
+        );
+    }
+
+    #[test]
+    fn sbpl_emits_glob_regex_denies_after_the_allows_and_subpath_denies() {
+        let scope = SandboxScope {
+            read_all: true,
+            readable: vec![],
+            writable: vec![PathBuf::from("/repo")],
+            network: NetworkPolicy::Deny,
+            local_bind: false,
+            read_deny: DenyPolicy {
+                subpaths: vec![PathBuf::from("/repo/secret")],
+                globs: vec!["**/.env".to_string()],
+            },
+            write_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec!["**/*.key".to_string()],
+            },
+        };
+        let p = build_sbpl(&scope);
+        let read_rule = p
+            .find(r#"(deny file-read* file-write* (regex #"^.*/\\.env(/.*)?$"))"#)
+            .unwrap_or_else(|| panic!("read glob rule missing: {p}"));
+        let write_rule = p
+            .find(r#"(deny file-write* (regex #"^.*/[^/]*\\.key(/.*)?$"))"#)
+            .unwrap_or_else(|| panic!("write glob rule missing: {p}"));
+        let allow = p.find("(allow file-read*)").unwrap();
+        let subpath_deny = p.find("(deny file-read* file-write* (subpath").unwrap();
+        assert!(read_rule > allow, "{p}");
+        assert!(read_rule > subpath_deny, "{p}");
+        assert!(write_rule > read_rule, "{p}");
+
+        // A glob that does not compile emits nothing.
+        let scope = SandboxScope {
+            read_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec!["/a/**/b".to_string()],
+            },
+            write_deny: DenyPolicy::default(),
+            ..scope
+        };
+        let p = build_sbpl(&scope);
+        assert!(!p.contains("(regex #\""), "{p}");
+    }
+
     /// Regression guard: `brain_scope()` must emit a confined-read SBPL profile —
     /// no blanket `(allow file-read*)`, platform-default reads only, full network.
     ///
@@ -1343,6 +1466,7 @@ mod tests {
     #[test]
     fn deny_glob_table_matches_expected_paths() {
         use super::ceiling::compile_deny_glob;
+        use super::sbpl::glob_to_sbpl_regex;
 
         struct Row(&'static str, &'static str, bool);
         let rows = [
@@ -1354,6 +1478,23 @@ mod tests {
             Row("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
             Row("**/*.key", "/a/key", false),
         ];
+        // The SBPL regex derived from the same pattern has to agree with
+        // `DenyGlob::matches`, so every row pins both: the matcher's verdict for
+        // the path, and the exact regex the kernel rule is built from. The gold
+        // strings are the agreement check (`regex` is not a dev-dependency of
+        // this crate, so there is no ERE engine to run here).
+        let expected_regex = |pattern: &str| match pattern {
+            "**/.env" => r#"^.*/\.env(/.*)?$"#.to_string(),
+            "**/*.jwk" => r#"^.*/[^/]*\.jwk(/.*)?$"#.to_string(),
+            "**/*.key" => r#"^.*/[^/]*\.key(/.*)?$"#.to_string(),
+            // An anchored shape canonicalises its literal prefix, exactly as the
+            // subpath rules do.
+            "/h/.gait-*/auth.json" => {
+                let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
+                format!(r#"^{}/\.gait-[^/]*/auth\.json(/.*)?$"#, canon.to_string_lossy())
+            }
+            other => panic!("no golden regex for {other:?}"),
+        };
         for Row(pattern, path, expected) in rows {
             let g = compile_deny_glob(pattern)
                 .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
@@ -1362,6 +1503,9 @@ mod tests {
                 expected,
                 "pattern {pattern:?} vs path {path:?}"
             );
+            let re = glob_to_sbpl_regex(&g)
+                .unwrap_or_else(|| panic!("pattern {pattern:?} must yield an SBPL regex"));
+            assert_eq!(re, expected_regex(pattern), "pattern {pattern:?}");
         }
     }
 
@@ -1529,9 +1673,118 @@ pub(crate) mod sbpl {
     /// Escape a path string for embedding in an SBPL double-quoted literal.
     /// Escapes backslash and double-quote (the only SBPL-significant chars in a path).
     fn sbpl_escape(path: &std::path::Path) -> String {
-        path.to_string_lossy()
-            .replace('\\', "\\\\")
+        sbpl_escape_str(&path.to_string_lossy())
+    }
+
+    /// Escape a string for embedding in an SBPL double-quoted literal.
+    /// Escapes backslash and double-quote (the only SBPL-significant chars in a path).
+    pub(crate) fn sbpl_escape_str(s: &str) -> String {
+        s.replace('\\', "\\\\")
             .replace('"', "\\\"")
+    }
+
+    /// Escape one character that is a POSIX ERE metacharacter.
+    fn escape_ere_char(c: char) -> String {
+        match c {
+            '.' | '+' | '(' | ')' | '{' | '}' | '|' | '^' | '$' | '\\' | '*' | '?' | '[' => {
+                format!("\\{c}")
+            }
+            _ => c.to_string(),
+        }
+    }
+
+    /// Escape every POSIX ERE metacharacter in a literal string.
+    pub(crate) fn escape_ere_str(s: &str) -> String {
+        s.chars().map(escape_ere_char).collect()
+    }
+
+    /// Translate one glob path segment to a POSIX ERE fragment: `*` never
+    /// crosses `/`, `?` is one non-separator char, `[..]` classes pass
+    /// through, every other ERE metacharacter is escaped.
+    fn glob_segment_to_ere(segment: &str) -> String {
+        let mut out = String::new();
+        let mut chars = segment.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '*' => out.push_str("[^/]*"),
+                '?' => out.push_str("[^/]"),
+                '[' => {
+                    out.push('[');
+                    for c in chars.by_ref() {
+                        out.push(c);
+                        if c == ']' {
+                            break;
+                        }
+                    }
+                }
+                _ => out.push_str(&escape_ere_char(c)),
+            }
+        }
+        out
+    }
+
+    /// Derive an anchored POSIX ERE from a deny glob, ending in `(/.*)?$` so
+    /// a matched directory is denied together with its whole subtree (the
+    /// same wholesale denial Linux gives it).
+    ///
+    /// - A leading `**/` becomes `.*/` (any depth), with no path prefix.
+    /// - Otherwise the non-glob leading path prefix is canonicalised exactly
+    ///   as the subpath rules are (so `/var` vs `/private/var` and symlinked
+    ///   prefixes cannot bypass the deny); a pattern whose first segment
+    ///   already contains a metacharacter has no usable anchor and yields
+    ///   `None`.
+    /// - `*` becomes `[^/]*`, `?` becomes `[^/]`, `[..]` classes pass
+    ///   through, and every other regex metacharacter is escaped.
+    ///
+    /// The returned string is NOT yet SBPL-escaped; callers embed it with
+    /// [`sbpl_escape_str`].
+    pub fn glob_to_sbpl_regex(glob: &super::ceiling::DenyGlob) -> Option<String> {
+        let pattern = glob.pattern();
+        let mut comps: Vec<&str> = pattern.split('/').collect();
+        // `dir/**` (including a dir whose name has a wildcard) means "the
+        // directory and everything under it": drop the `**`, the trailing
+        // `(/.*)?` already covers the subtree.
+        if comps.last() == Some(&"**") {
+            comps.pop();
+        }
+        let mut re = String::from("^");
+        if comps.first() == Some(&"**") {
+            re.push_str(".*/");
+            let segs: Vec<String> = comps[1..].iter().map(|c| glob_segment_to_ere(c)).collect();
+            re.push_str(&segs.join("/"));
+        } else {
+            let is_meta = |c: &str| c.contains(['*', '?', '[']);
+            let split = comps.iter().position(|c| is_meta(c)).unwrap_or(comps.len());
+            if split == 0 {
+                // No literal leading path to anchor on: the kernel rule could
+                // not be pinned to the configured tree.
+                return None;
+            }
+            let prefix = comps[..split].join("/");
+            let prefix_path = std::path::Path::new(&prefix);
+            let canon =
+                std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
+            re.push_str(&escape_ere_str(&canon.to_string_lossy()));
+            let segs: Vec<String> = comps[split..].iter().map(|c| glob_segment_to_ere(c)).collect();
+            if !segs.is_empty() {
+                re.push('/');
+                re.push_str(&segs.join("/"));
+            }
+        }
+        re.push_str("(/.*)?$");
+        Some(re)
+    }
+
+    /// Emit one glob deny as an SBPL regex rule, if the glob compiles and has
+    /// a usable anchor. Globs that do not compile emit nothing.
+    fn emit_glob_regex_deny(s: &mut String, glob: &str, ops: &str) {
+        let Some(dg) = super::ceiling::compile_deny_glob(glob) else {
+            return;
+        };
+        let Some(re) = glob_to_sbpl_regex(&dg) else {
+            return;
+        };
+        writeln!(s, "(deny {} (regex #\"{}\"))", ops, sbpl_escape_str(&re)).unwrap();
     }
 
     /// Build a macOS Seatbelt SBPL profile string from a [`SandboxScope`].
@@ -1689,6 +1942,17 @@ pub(crate) mod sbpl {
         for p in &scope.write_deny.subpaths {
             let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
             writeln!(s, r#"(deny file-write* (subpath "{}"))"#, sbpl_escape(&c)).unwrap();
+        }
+
+        // Deny globs become anchored regex rules, emitted after the subpath
+        // denies (last match wins). Kernel-enforced at open time, so files
+        // created after scope construction are covered too. Globs that do not
+        // compile, or have no usable anchor, emit nothing.
+        for g in &scope.read_deny.globs {
+            emit_glob_regex_deny(&mut s, g, "file-read* file-write*");
+        }
+        for g in &scope.write_deny.globs {
+            emit_glob_regex_deny(&mut s, g, "file-write*");
         }
 
         // /dev/null always writable for output redirection.
