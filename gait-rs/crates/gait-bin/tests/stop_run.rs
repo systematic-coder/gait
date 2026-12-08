@@ -122,10 +122,6 @@ impl Run {
         let model = FakeModel::start(mode);
         let base_env = |cmd: &mut Command| {
             cmd.env("HOME", &home)
-                .env(
-                    "OLLAMA_BASE_URL",
-                    format!("http://127.0.0.1:{}/v1", model.port),
-                )
                 .env_remove("GAIT_DIR")
                 .env_remove("GAIT_IDENTITY_DIR")
                 .env_remove("GAIT_HOME")
@@ -157,6 +153,11 @@ impl Run {
             .status()
             .unwrap()
             .success());
+        fs::write(
+            gd.join("gait.jsonc"),
+            super::subagent_run::providers_config(model.port),
+        )
+        .unwrap();
         let stderr = tmp.path().join("stderr");
         let stdout = tmp.path().join("stdout");
         let mut run = Command::new(env!("CARGO_BIN_EXE_gait"));

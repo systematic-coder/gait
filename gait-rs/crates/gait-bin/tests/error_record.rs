@@ -79,12 +79,13 @@ async fn a_failed_turn_run_yields_one_error_record_the_turns() {
         "model: \"lmstudio/x\"\ncompaction_threshold_tokens: 128000\n",
     )
     .unwrap();
-    std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "m" }"#).unwrap();
+    std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "m", "providers": [{ "id": "lmstudio", "base_url": "http://127.0.0.1:1/v1" }] }"#,
+    )
+    .unwrap();
     // SAFETY: only this test in this binary reads these, before it spawns anything.
     unsafe {
         std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_gait"));
         std::env::set_var("GAIT_HOME", &gait_dir);
-        std::env::set_var("LMSTUDIO_BASE_URL", "http://127.0.0.1:1/v1");
     }
     let argv: Vec<String> = ["--task", "hi", "--inference", "m"]
         .map(String::from)

@@ -288,10 +288,6 @@ impl Run {
         let identity = TempIdentityDir::new(now, 3_600);
         let base = |c: &mut Command| {
             c.env("HOME", &home)
-                .env(
-                    "OLLAMA_BASE_URL",
-                    format!("http://127.0.0.1:{}/v1", model.port),
-                )
                 .env("GAIT_IDENTITY_DIR", identity.path())
                 .env_remove("GAIT_DIR")
                 .env_remove("GAIT_HOME")
@@ -305,6 +301,7 @@ impl Run {
             .status()
             .unwrap()
             .success());
+        fs::write(gd.join("gait.jsonc"), providers_config(model.port)).unwrap();
         if let Some((key, value)) = config {
             let mut set = Command::new(env!("CARGO_BIN_EXE_gait"));
             base(&mut set);
@@ -466,6 +463,11 @@ impl Drop for Run {
             let _ = fs::remove_dir(dir);
         }
     }
+}
+
+/// The gait.jsonc text that points the built-in `ollama` provider at a fake model on `port`.
+pub(super) fn providers_config(port: u16) -> String {
+    format!(r#"{{"providers":[{{"id":"ollama","base_url":"http://127.0.0.1:{port}/v1"}}]}}"#)
 }
 
 pub(super) fn gait_cgroup_base() -> PathBuf {

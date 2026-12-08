@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use identity_keyfile::testkit::TempIdentityDir;
 use serial_test::serial;
 
-use super::subagent_run::{FakeModel, Reply, Role};
+use super::subagent_run::{providers_config, FakeModel, Reply, Role};
 
 struct Output {
     code: i32,
@@ -89,6 +89,7 @@ impl Fixture {
             "setup inference add failed: {}",
             output.text
         );
+        fs::write(f.gd.join("gait.jsonc"), providers_config(f.model.port)).unwrap();
         fs::create_dir_all(f.gd.join("workflows")).unwrap();
         fs::write(f.gd.join("workflows/cfg.js"),
             "await gait.wf.config({ name: \"cfg\" });\nawait gait.wf.turn({ id: \"t\", prompt: \"PARENT-PROMPT\", model: \"fake\" });\n").unwrap();
@@ -104,10 +105,6 @@ impl Fixture {
             .env("HOME", &self.home)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .env(
-                "OLLAMA_BASE_URL",
-                format!("http://127.0.0.1:{}/v1", self.model.port),
-            )
             .env("GAIT_IDENTITY_DIR", self.identity.path())
             .env_remove("GAIT_DIR")
             .env_remove("GAIT_HOME")
@@ -253,7 +250,7 @@ fn a_workflow_turn_with_a_typo_in_gait_jsonc_is_refused_then_works_once_repaired
     let f = Fixture::new();
     fs::write(f.gd.join("gait.jsonc"), r#"{ "deny": ["shell:*"], }"#).unwrap();
     assert_refused(&f, &workflow(&f));
-    fs::write(f.gd.join("gait.jsonc"), "{}").unwrap();
+    fs::write(f.gd.join("gait.jsonc"), providers_config(f.model.port)).unwrap();
     let output = workflow(&f);
     assert_eq!(output.code, 0, "output:\n{}", output.text);
     assert_eq!(
@@ -270,7 +267,7 @@ fn a_workflow_turn_with_a_non_utf8_gait_jsonc_is_refused_then_works_once_repaire
     let f = Fixture::new();
     fs::write(f.gd.join("gait.jsonc"), [0xff, 0xfe, 0x00]).unwrap();
     assert_refused(&f, &workflow(&f));
-    fs::write(f.gd.join("gait.jsonc"), "{}").unwrap();
+    fs::write(f.gd.join("gait.jsonc"), providers_config(f.model.port)).unwrap();
     let output = workflow(&f);
     assert_eq!(output.code, 0, "output:\n{}", output.text);
     assert_eq!(
@@ -285,7 +282,8 @@ fn a_workflow_turn_with_a_non_utf8_gait_jsonc_is_refused_then_works_once_repaire
 #[serial]
 fn a_missing_gait_jsonc_still_runs_a_workflow_turn_and_a_run_on_defaults() {
     let f = Fixture::new();
-    let _ = fs::remove_file(f.gd.join("gait.jsonc"));
+    // Only the providers entry: every other key stays on its default.
+    fs::write(f.gd.join("gait.jsonc"), providers_config(f.model.port)).unwrap();
     let output = workflow(&f);
     assert_eq!(output.code, 0, "output:\n{}", output.text);
     assert_eq!(
@@ -404,7 +402,7 @@ fn a_run_with_a_broken_gait_jsonc_is_refused_then_works_once_repaired() {
         "output:\n{}",
         output.text
     );
-    fs::write(f.gd.join("gait.jsonc"), "{}").unwrap();
+    fs::write(f.gd.join("gait.jsonc"), providers_config(f.model.port)).unwrap();
     let output = f.command([
         "--gait-dir",
         f.gd.to_str().unwrap(),
