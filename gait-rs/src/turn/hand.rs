@@ -624,14 +624,15 @@ enum NameDenyWalkCapped {
     Capped(gait_sandbox::glob_walk::WalkCapHit),
 }
 
-/// Failure message for a walk cap hit: the tool call was not run and the hand
-/// fails closed, whether or not `sandbox.require` is set.
-fn name_deny_walk_capped_message(cap: &gait_sandbox::glob_walk::WalkCapHit) -> String {
-    format!(
-        "error[gait.sandbox.name_deny_walk_capped]: {}. This tool call was not run. \
-         Do not retry it; tell the user to narrow the scope or drop the deny glob.",
-        cap
-    )
+impl From<NameDenyWalkCapped> for String {
+    fn from(err: NameDenyWalkCapped) -> String {
+        format!(
+            "error[{}]: {}. This tool call was not run. Do not retry it; tell the user to \
+             narrow the scope or drop the deny glob.",
+            coded_error::CodedError::code(&err),
+            err
+        )
+    }
 }
 
 /// Linux pre-seal step: expand the scope's deny globs into exact paths by
@@ -717,13 +718,13 @@ fn expand_scope_name_denies_for_seal(
                 Ok(matches) => {
                     sealed.read_deny.subpaths.extend(matches)
                 }
-                Err(cap) => return Err(name_deny_walk_capped_message(&cap)),
+                Err(cap) => return Err(NameDenyWalkCapped::Capped(cap).into()),
             }
         }
         if walk_write && !write_globs.is_empty() {
             match expand_name_denies(&write_globs, &roots, limits) {
                 Ok(matches) => sealed.write_deny.subpaths.extend(matches),
-                Err(cap) => return Err(name_deny_walk_capped_message(&cap)),
+                Err(cap) => return Err(NameDenyWalkCapped::Capped(cap).into()),
             }
         }
         Ok(sealed)
