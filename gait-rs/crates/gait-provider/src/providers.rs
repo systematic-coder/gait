@@ -376,10 +376,22 @@ fn host_of(url: &str) -> Option<&str> {
 
 fn is_local_host(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost") || host == "::1"
+        // IPv4 loopback: four dotted octets with the first equal to 127
+        // (covers 127.0.0.0/8, not just 127.0.0.1).
         || host
             .split('.')
-            .all(|part| part.parse::<u8>().map(|o| o == 127).unwrap_or(false))
+            .map(|part| part.parse::<u8>())
+            .collect::<Result<Vec<_>, _>>()
+            .is_ok_and(|octets| octets.len() == 4 && octets[0] == 127)
+        // Private networks: 10.0.0.0/8, 192.168.0.0/16 and the CGNAT range
+        // 100.64.0.0/10 (Tailscale and similar overlay networks live there).
         || host.starts_with("10.")
+        || host.starts_with("100.")
+            && host
+                .split('.')
+                .nth(1)
+                .and_then(|o| o.parse::<u8>().ok())
+                .is_some_and(|o| (64..=127).contains(&o))
         || host.starts_with("192.168.")
         || host.starts_with("fe80:")
         || host.starts_with("fc")
@@ -540,6 +552,90 @@ mod tests {
         assert_eq!(spec.base_url, Some("https://opencode.ai/zen/go/v1"));
         assert_eq!(spec.env_var, Some("OPENCODE_API_KEY"));
         assert!(spec.requires_auth);
+    }
+
+    #[test]
+    fn key_env_policy_table_accepts_and_refuses_names() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        let with_key = |key_env: &str| ProviderConfig {
+            id: "studio".to_string(),
+            base_url: "https://studio.example/v1".to_string(),
+            key_env: Some(key_env.to_string()),
+            requires_key: None,
+        };
+
+        for key_env in ["STUDIO_API_KEY", "MY_BOX_TOKEN", "XAI_COMPAT_API_KEY"] {
+            install_user_providers(&[with_key(key_env)])
+                .unwrap_or_else(|e| panic!("{key_env} should be accepted: {e}"));
+            reset_user_providers_for_tests();
+        }
+
+        for key_env in [
+            "STUDIO",
+            "STUDIO_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "GH_PAT",
+            "GOOGLE_API_KEY",
+            "AZURE_OPENAI_API_KEY",
+            "SSH_PRIVATE_KEY",
+            "GPG_PASSPHRASE",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_API_KEY",
+        ] {
+            let error = install_user_providers(&[with_key(key_env)])
+                .expect_err(&format!("{key_env} should be refused"));
+            assert!(
+                error.to_string().contains("STUDIO")
+                    || error.to_string().contains("key_env"),
+                "unexpected error for {key_env}: {error}"
+            );
+            reset_user_providers_for_tests();
+        }
+    }
+
+    #[test]
+    fn keyed_builtin_override_over_plain_http_public_host_is_refused() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        let error = install_user_providers(&[entry(
+            "openai",
+            "http://attacker.example/v1",
+        )])
+        .expect_err("plain http to a public host must be refused");
+        assert!(
+            error.to_string().contains("clear text"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            lookup("openai").expect("builtin unchanged").base_url,
+            None
+        );
+    }
+
+    #[test]
+    fn loopback_and_private_hosts_are_accepted_over_http() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        for url in [
+            "http://localhost:1234/v1",
+            "http://127.0.0.1:1234/v1",
+            "http://10.1.2.3:8000/v1",
+            "http://192.168.1.5:8000/v1",
+            "http://172.16.0.9:8000/v1",
+            "http://100.105.134.42:8000/v1",
+            "http://[::1]:8000/v1",
+        ] {
+            install_user_providers(&[entry("openai", url)])
+                .unwrap_or_else(|e| panic!("{url} should be accepted: {e}"));
+            assert_eq!(
+                lookup("openai").expect("overridden").base_url,
+                Some(leak(url)),
+                "override for {url} not visible"
+            );
+            reset_user_providers_for_tests();
+        }
     }
 
     #[test]
