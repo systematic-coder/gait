@@ -128,14 +128,43 @@ Or set it as the default in `gait.jsonc`:
 { "model": "ollama/llama3" }
 ```
 
-Remote box, Docker, or custom port? Override with `{PROVIDER}_BASE_URL`:
+Remote box, Docker, or custom port? Set the URL in `gait.jsonc`; see
+[Providers in gait.jsonc](#providers-in-gaitjsonc).
 
-```bash
-export OLLAMA_BASE_URL=http://192.168.1.50:11500/v1
-export LMSTUDIO_BASE_URL=http://my-gpu-box:1234/v1
+## Providers in gait.jsonc
+
+The `providers` list in the gait directory's `gait.jsonc` is the only way to
+set a provider's base URL. There is no `{ID}_BASE_URL` environment variable.
+
+Override a built-in provider's URL: the entry changes the base URL and nothing
+else, so auth works exactly as built in.
+
+```jsonc
+{ "providers": [ { "id": "lmstudio", "base_url": "http://host:8000/v1" } ] }
 ```
 
-The env var is read at provider-construction time, so changes take effect on the next turn.
+Add a new provider, used as `studio/<model>`. A new provider speaks the OpenAI
+chat wire. A server that needs no key sets `requires_key` to `false`:
+
+```jsonc
+{ "providers": [ { "id": "studio", "base_url": "http://host:8000/v1", "requires_key": false } ] }
+```
+
+With a key, add `key_env`, the NAME of the environment variable that holds it
+(never the key itself). It must end `_API_KEY` or `_TOKEN`:
+
+```jsonc
+{ "providers": [ { "id": "studio", "base_url": "https://host/v1", "key_env": "STUDIO_API_KEY" } ] }
+```
+
+Without `key_env` the key is looked up in the auth store by provider id, as for
+built-ins. There are no other fields. Entries are checked when gait starts, and
+a bad entry stops the start with an error naming it.
+
+`gait config set --id providers --value '[...]'` replaces the whole `providers`
+list; it does not append or merge, so pass every entry. It does not validate the
+value, and a dotted id such as `providers.0.base_url` makes a literal key
+instead of editing an entry.
 
 ## Embedded GGUF inference (experimental)
 

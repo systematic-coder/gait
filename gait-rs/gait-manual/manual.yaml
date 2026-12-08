@@ -140,6 +140,10 @@ guides:
       The value is parsed as JSON (`50` is a number, `true` a bool, `[...]` an array) and
       falls back to a plain string. Registering and enabling extensions rewrite the file as
       plain JSON and drop comments, so prefer `config set` for single keys.
+      `config set` replaces the whole top-level key with the value you give: for a list key such as
+      `providers` it does not append or merge, so pass the complete array, and a dotted id such as
+      `providers.0.base_url` creates a literal key of that name rather than editing an entry. It does
+      not validate the value; a bad `providers` entry fails at the next start.
 
   - title: Workflows and extensions
     requires: [workflow, extensions]
