@@ -119,6 +119,10 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "installs process-wide user providers (unique fake-<n> ids)",
     ),
     (
+        "crates/gait-provider/tests/user_provider_end_to_end.rs",
+        "installs the process-wide user provider `studio`",
+    ),
+    (
         "crates/gait-provider/tests/wire_call_spans.rs",
         "uses the process-global concord_telemetry capture",
     ),

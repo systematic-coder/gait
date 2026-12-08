@@ -65,6 +65,11 @@ path = "tests/openai_stream_usage.rs"
 name = "openai_wire_params"
 path = "tests/openai_wire_params.rs"
 
+# Separate: installs the process-wide user provider `studio`.
+[[test]]
+name = "user_provider_end_to_end"
+path = "tests/user_provider_end_to_end.rs"
+
 # Separate: #![cfg(feature = "telemetry")] and uses the process-global
 # concord_telemetry capture.
 [[test]]

@@ -654,6 +654,44 @@ mod tests {
     }
 
     #[test]
+    fn lmstudio_override_keeps_the_builtin_key_source() {
+        // A fake home: the real `~/.gait/auth.json` is never read by a test.
+        let dir = crate::auth_test_support::private_tempdir();
+        let resolve = |env: HashMap<String, OsString>| {
+            let platform = FakePlatform {
+                home: dir.path().to_path_buf(),
+                env,
+            };
+            resolve_credential_lease_with(&platform, "lmstudio")
+                .unwrap()
+                .map(|lease| (lease.credential.api_key().map(str::to_string), lease.location))
+        };
+        let with_key = || {
+            HashMap::from([(
+                "LMSTUDIO_API_KEY".to_string(),
+                OsString::from("sk-lmstudio-env"),
+            )])
+        };
+        let keyed_before = resolve(with_key());
+        let unset_before = resolve(HashMap::new());
+
+        gait_provider::providers::install_user_providers(&[gait_types::config::ProviderConfig {
+            id: "lmstudio".into(),
+            base_url: "http://100.105.134.42:8000/v1".into(),
+            key_env: None,
+            requires_key: None,
+        }])
+        .expect("a base_url-only override of lmstudio installs");
+
+        assert_eq!(resolve(with_key()), keyed_before);
+        assert_eq!(
+            keyed_before.as_ref().and_then(|(key, _)| key.as_deref()),
+            Some("sk-lmstudio-env")
+        );
+        assert_eq!(resolve(HashMap::new()), unset_before);
+    }
+
+    #[test]
     fn returns_none_for_unknown_provider() {
         // Should not panic even when provider doesn't exist
         let result = resolve_api_key("nonexistent_provider_xyzzy");

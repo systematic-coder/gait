@@ -18,6 +18,7 @@ mod gait_min_doc_smoke;
 mod min_composition;
 mod no_daemon_wire;
 mod output_capture;
+mod providers;
 mod reply;
 mod retired_event_kind;
 mod run_tool_hand;
