@@ -765,3 +765,144 @@ fn edit_of_non_object_config_is_a_coded_invalid() {
 fn config_error_codes_are_unique() {
     coded_error::check_codes("gait.config.", &[ConfigError::ALL_CODES]).unwrap();
 }
+
+#[test]
+fn providers_entries_valid_and_invalid_table() {
+    let valid = vec![
+        ProviderConfig {
+            id: "studio".into(),
+            base_url: "http://100.105.134.42:8000/v1".into(),
+            key_env: None,
+            requires_key: None,
+        },
+        ProviderConfig {
+            id: "lmstudio".into(),
+            base_url: "https://api.example.com/v1".into(),
+            key_env: Some("STUDIO_API_KEY".into()),
+            requires_key: Some(false),
+        },
+        ProviderConfig {
+            id: "0custom-1".into(),
+            base_url: "https://x.test".into(),
+            key_env: Some("MY_TOKEN".into()),
+            requires_key: Some(true),
+        },
+    ];
+    validate_providers(&valid).expect("valid entries must pass");
+    validate_providers(&[]).expect("empty providers must pass");
+
+    let entry = |id: &str, url: &str, key_env: Option<&str>| ProviderConfig {
+        id: id.into(),
+        base_url: url.into(),
+        key_env: key_env.map(str::to_string),
+        requires_key: None,
+    };
+    let invalid: Vec<(&str, Vec<ProviderConfig>)> = vec![
+        ("bad id (empty)", vec![entry("", "https://x.test", None)]),
+        (
+            "bad id (starts with dash)",
+            vec![entry("-studio", "https://x.test", None)],
+        ),
+        (
+            "bad id (uppercase)",
+            vec![entry("Studio", "https://x.test", None)],
+        ),
+        (
+            "bad id (slash)",
+            vec![entry("studio/1", "https://x.test", None)],
+        ),
+        (
+            "bad url (not http)",
+            vec![entry("studio", "ftp://x.test", None)],
+        ),
+        ("bad url (not a url)", vec![entry("studio", "not a url", None)]),
+        (
+            "bad key_env syntax",
+            vec![entry("studio", "https://x.test", Some("lower-case"))],
+        ),
+        (
+            "bad key_env syntax (digit start)",
+            vec![entry("studio", "https://x.test", Some("1_KEY"))],
+        ),
+        (
+            "duplicate id",
+            vec![
+                entry("studio", "https://a.test", None),
+                entry("studio", "https://b.test", None),
+            ],
+        ),
+    ];
+    for (label, providers) in invalid {
+        let err = validate_providers(&providers)
+            .expect_err(&format!("{label} must be rejected"));
+        let msg = format!("{err}");
+        assert!(
+            msg.contains(&providers[0].id),
+            "{label}: error must name the offending entry: {msg}"
+        );
+    }
+
+    // Unknown field `wire` must be a parse error (deny_unknown_fields).
+    let result: Result<ProviderConfig, _> =
+        serde_json::from_str(r#"{"id":"studio","base_url":"https://x.test","wire":"chat"}"#);
+    assert!(result.is_err(), "unknown field `wire` must be rejected");
+}
+
+#[test]
+fn strict_load_rejects_a_bad_provider_entry_naming_it() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"providers":[{"id":"Bad/Id","base_url":"https://x.test"}]}"#,
+    )
+    .unwrap();
+    let err = load_config_with(dir.path(), ConfigLoadPolicy::Strict).unwrap_err();
+    let facts = coded_error::facts_anyhow(&err);
+    assert_eq!(facts.code, "gait.config.invalid");
+    let msg = format!("{err}");
+    assert!(msg.contains("Bad/Id"), "error must name the entry: {msg}");
+    assert!(msg.contains("providers"), "{msg}");
+}
+
+#[test]
+fn lenient_load_defaults_on_a_bad_provider_entry() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"providers":[{"id":"Bad/Id","base_url":"https://x.test"}]}"#,
+    )
+    .unwrap();
+    let cfg = load_config_with(dir.path(), ConfigLoadPolicy::Lenient)
+        .expect("Lenient must not error on a bad provider entry");
+    // Lenient keeps its existing default-on-error behaviour: no syntax
+    // validation is applied, so the (bad) entry simply survives unparsed-rule.
+    assert_eq!(cfg.providers.len(), 1);
+    assert_eq!(cfg.providers[0].id, "Bad/Id");
+}
+
+#[test]
+fn providers_round_trip_through_serialize() {
+    let mut cfg = GaitConfig::default();
+    cfg.providers = vec![ProviderConfig {
+        id: "studio".into(),
+        base_url: "http://100.105.134.42:8000/v1".into(),
+        key_env: Some("STUDIO_API_KEY".into()),
+        requires_key: Some(false),
+    }];
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert!(json.contains("providers"), "{json}");
+    assert!(json.contains("STUDIO_API_KEY"), "{json}");
+    let back: GaitConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(back.providers, cfg.providers);
+
+    // Default config serializes no providers key at all.
+    let default_json = serde_json::to_value(GaitConfig::default()).unwrap();
+    assert!(default_json.get("providers").is_none());
+
+    // And a serialized config with providers re-deserializes via the file path.
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("gait.jsonc"), &json).unwrap();
+    let loaded = load_config_with(dir.path(), ConfigLoadPolicy::Strict)
+        .expect("a valid providers entry must load under Strict");
+    assert_eq!(loaded.providers, cfg.providers);
+}

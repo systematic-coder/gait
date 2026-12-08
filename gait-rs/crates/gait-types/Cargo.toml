@@ -15,6 +15,7 @@ thiserror  = "1"
 coded-error = { workspace = true, features = ["anyhow"] }
 anyhow     = "1"
 async-trait = "0.1"
+reqwest    = { version = "0.12", default-features = false, features = ["rustls-tls"] }
 
 [dev-dependencies]
 tokio    = { version = "1", features = ["full"] }

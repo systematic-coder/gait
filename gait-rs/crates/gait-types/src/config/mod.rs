@@ -92,6 +92,84 @@ pub struct WasmPluginDef {
     #[serde(default)]
     pub allow_fs: Vec<String>,
 }
+
+/// One entry in the `gait.jsonc` `"providers"` array: either a user-defined
+/// provider (OpenAI chat wire) or a base-URL override of a built-in one.
+/// `key_env` names (never carries) the env var holding the API key; absent
+/// means the key is looked up in the auth store by provider id. `requires_key`
+/// defaults to true when absent, so a keyless local server can set it false.
+/// Syntax of the fields is checked in the Strict branch of `load_config_with`
+/// via `validate_providers`; registry/policy rules live in gait-provider.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    /// Provider id, lowercase letters/digits/dashes (e.g. `studio`), used in
+    /// `provider/model` inference strings.
+    pub id: String,
+    /// Base URL of the OpenAI-chat-compatible endpoint.
+    pub base_url: String,
+    /// Env var NAME (not value) holding the API key; must match
+    /// `[A-Z_][A-Z0-9_]*`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// Whether the provider needs a key. Defaults to true when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_key: Option<bool>,
+}
+
+/// Syntax validation for `GaitConfig.providers`: id shape, http(s) URL,
+/// env-var-name `key_env`, no duplicate ids. Policy rules (key_env suffix /
+/// denylist, built-in overrides) live in gait-provider's registry.
+pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in providers {
+        let id_ok = entry
+            .id
+            .starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            && entry
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+        if !id_ok {
+            return Err(invalid(format!(
+                "providers entry {:?}: id must match [a-z0-9][a-z0-9-]* \
+                 (lowercase letters, digits, dashes; no '/')",
+                entry.id
+            )));
+        }
+        let is_http = entry.base_url.starts_with("http://")
+            || entry.base_url.starts_with("https://");
+        if !is_http || reqwest::Url::parse(&entry.base_url).is_err() {
+            return Err(invalid(format!(
+                "providers entry {:?}: base_url must be a valid http:// or \
+                 https:// URL, got {:?}",
+                entry.id, entry.base_url
+            )));
+        }
+        if let Some(key_env) = &entry.key_env {
+            let env_ok = key_env
+                .starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
+                && key_env
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            if !env_ok {
+                return Err(invalid(format!(
+                    "providers entry {:?}: key_env must be an env var name \
+                     matching [A-Z_][A-Z0-9_]*, got {:?}",
+                    entry.id, key_env
+                )));
+            }
+        }
+        if seen.contains(&entry.id.as_str()) {
+            return Err(invalid(format!(
+                "providers entry {:?}: duplicate provider id",
+                entry.id
+            )));
+        }
+        seen.push(&entry.id);
+    }
+    Ok(())
+}
 /// One entry in the `gait.jsonc` `"hooks"` array, running a shell command at a lifecycle event.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct HookDef {
@@ -483,6 +561,11 @@ pub struct GaitConfig {
     /// safe unless the user explicitly opts in.
     #[serde(default)]
     pub sandbox: SandboxConfig,
+
+    /// User-defined providers or base-URL overrides of built-ins. Defaults to
+    /// empty; syntax-checked in Strict loads via `validate_providers`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
 }
 
 fn default_output_schema_retries() -> u8 {
@@ -513,6 +596,7 @@ impl Default for GaitConfig {
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
             sandbox: defaults::default_sandbox(),
+            providers: vec![],
         }
     }
 }
@@ -617,6 +701,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                             path.display()
                         )));
                     }
+                }
+                if let Err(providers_error) = validate_providers(&config.providers) {
+                    return Err(invalid(format!(
+                        "gait.jsonc at {}: {providers_error}",
+                        path.display()
+                    )));
                 }
                 Ok(config)
             }
