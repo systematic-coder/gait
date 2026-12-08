@@ -12,6 +12,20 @@ use tokio::net::TcpListener;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// One install per fake server: each call gets its own provider id so the
+/// accumulated registry never sees two different URLs for one id.
+fn install_provider_for(addr: std::net::SocketAddr, n: usize) -> String {
+    let id = format!("fake-{n}");
+    gait_provider::providers::install_user_providers(&[gait_types::config::ProviderConfig {
+        id: id.clone(),
+        base_url: format!("http://{addr}/v1"),
+        key_env: None,
+        requires_key: Some(false),
+    }])
+    .expect("fake provider installs");
+    id
+}
+
 async fn read_request(sock: &mut tokio::net::TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -96,9 +110,12 @@ async fn call(mode: Mode) -> Result<(), String> {
 
 /// `drop_after_first`: read one chunk past the opening one, then drop the stream.
 async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(1);
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::env::set_var("LMSTUDIO_BASE_URL", format!("http://{addr}/v1"));
+    let id = install_provider_for(addr, n);
     let server = tokio::spawn(serve(listener, mode));
     let params = LlmParamsConfig {
         temperature: Some(0.5),
@@ -107,7 +124,8 @@ async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
         ..Default::default()
     };
     let provider =
-        load_provider_with_credential_and_params("lmstudio/some-model", None, &params).unwrap();
+        load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+            .unwrap();
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -116,11 +134,11 @@ async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
     let ctx = CallContext {
         session_id: "s-span".into(),
         turn_id: "t1".into(),
-        model: "lmstudio/some-model".into(),
+        model: format!("{id}/some-model"),
         inference: "studio-glm".into(),
         reasoning_effort: "low".into(),
     };
-    let result = with_call(ctx, async {
+    let result: Result<(), String> = with_call(ctx, async {
         let mut stream = provider
             .stream("sys", &msgs, &[], &params, None)
             .await
@@ -138,7 +156,7 @@ async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
     })
     .await;
     server.abort();
-    result
+    result.map(|()| id)
 }
 
 macro_rules! model_call_spans {
@@ -154,13 +172,13 @@ macro_rules! model_call_spans {
 async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
     let _env = ENV.lock().await;
     let _capture = capture_exclusive();
-    call(Mode::Ok).await.unwrap();
+    let id = call(Mode::Ok).await.unwrap().expect("call ok");
     let found = model_call_spans!();
     assert_eq!(found.len(), 1, "one span per model call");
     let s = &found[0];
     let a = |k: &str| span_attr(s, k);
     assert_eq!(a("gen_ai.operation.name").as_deref(), Some("chat"));
-    assert_eq!(a("gen_ai.provider.name").as_deref(), Some("lmstudio"));
+    assert_eq!(a("gen_ai.provider.name").as_deref(), Some(id.as_str()));
     assert_eq!(a("gen_ai.request.model").as_deref(), Some("some-model"));
     assert_eq!(a("gen_ai.response.model").as_deref(), Some("served-model"));
     assert_eq!(a("gen_ai.request.temperature").as_deref(), Some("0.5"));

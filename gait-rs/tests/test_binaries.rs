@@ -107,22 +107,6 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
     ),
     (
-        "crates/gait-provider/tests/openai_call_span.rs",
-        "sets the process-global LMSTUDIO_BASE_URL via set_var",
-    ),
-    (
-        "crates/gait-provider/tests/openai_stream_usage.rs",
-        "sets the process-global LMSTUDIO_BASE_URL via set_var",
-    ),
-    (
-        "crates/gait-provider/tests/openai_wire_params.rs",
-        "sets the process-global LMSTUDIO_BASE_URL via set_var",
-    ),
-    (
-        "crates/gait-provider/tests/wire_call_spans.rs",
-        "sets the process-global LMSTUDIO_BASE_URL via set_var",
-    ),
-    (
         "crates/gait-repl/tests/repl_drive_e2e.rs",
         "harness = false and required-features",
     ),

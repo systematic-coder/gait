@@ -12,6 +12,20 @@ use tokio::net::TcpListener;
 
 static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
+/// One install per fake server: each test call gets its own provider id so
+/// the accumulated registry never sees two different URLs for one id.
+fn install_provider_for(addr: std::net::SocketAddr, n: usize) -> String {
+    let id = format!("fake-{n}");
+    gait_provider::providers::install_user_providers(&[gait_types::config::ProviderConfig {
+        id: id.clone(),
+        base_url: format!("http://{addr}/v1"),
+        key_env: None,
+        requires_key: Some(false),
+    }])
+    .expect("fake provider installs");
+    id
+}
+
 const FINISH: &str =
     r#"data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
 
@@ -57,14 +71,18 @@ async fn usage_for(lines: &[&str]) -> (u32, u32, u32) {
 
 /// (usage, tool calls completed, Done count) for one served body.
 async fn run(lines: &[&str], hold_open: bool) -> ((u32, u32, u32), usize, usize) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SEQ: AtomicUsize = AtomicUsize::new(1);
+    let n = SEQ.fetch_add(1, Ordering::SeqCst);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::env::set_var("LMSTUDIO_BASE_URL", format!("http://{addr}/v1"));
+    let id = install_provider_for(addr, n);
     let sse: String = lines.iter().map(|l| format!("{l}\n\n")).collect();
     let server = tokio::spawn(serve(listener, sse, hold_open));
     let params = LlmParamsConfig::default();
     let provider =
-        load_provider_with_credential_and_params("lmstudio/some-model", None, &params).unwrap();
+        load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+            .unwrap();
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
