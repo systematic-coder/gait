@@ -851,6 +851,17 @@ fn lenient_load_defaults_on_a_bad_provider_entry() {
     .unwrap();
     let cfg = load_config_with(dir.path(), ConfigLoadPolicy::Lenient).unwrap();
     assert_eq!(cfg.inference, GaitConfig::default().inference);
+    // Lenient does not run syntax validation: the (bad) entry is kept as parsed.
+    assert_eq!(
+        cfg.providers,
+        vec![ProviderConfig {
+            id: "BAD/ID".into(),
+            base_url: "http://h:1".into(),
+            key_env: None,
+            requires_key: None,
+        }],
+        "lenient keeps the bad provider entry as parsed"
+    );
 }
 
 #[test]
