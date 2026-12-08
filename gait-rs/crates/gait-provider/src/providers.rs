@@ -202,7 +202,198 @@ pub const PROVIDERS: &[ProviderSpec] = &[
 ];
 
 pub fn lookup(provider_id: &str) -> Option<&'static ProviderSpec> {
-    PROVIDERS.iter().find(|p| p.id == provider_id)
+    user_table()
+        .lock()
+        .ok()
+        .and_then(|table| {
+            table
+                .iter()
+                .find(|p| p.id == provider_id)
+                .copied()
+        })
+        .or_else(|| PROVIDERS.iter().find(|p| p.id == provider_id))
+}
+
+use gait_types::config::ProviderConfig;
+
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.provider.providers")]
+pub enum ProviderConfigError {
+    #[error("user provider '{0}': {1}")]
+    #[coded(code = "invalid_entry", class = Logical)]
+    InvalidEntry(String, String),
+    #[error("user provider '{0}' is already installed with different content")]
+    #[coded(code = "conflicting_entry", class = Logical)]
+    ConflictingEntry(String),
+}
+
+static USER_PROVIDERS: std::sync::OnceLock<std::sync::Mutex<Vec<&'static ProviderSpec>>> =
+    std::sync::OnceLock::new();
+
+fn user_table() -> &'static std::sync::Mutex<Vec<&'static ProviderSpec>> {
+    USER_PROVIDERS.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Install the `providers` entries from `gait.jsonc` into the process-wide
+/// registry. Each call accumulates: an id already present with identical
+/// content is a no-op; with different content it is an error. There is no
+/// reset hook in production code.
+pub fn install_user_providers(entries: &[ProviderConfig]) -> Result<(), ProviderConfigError> {
+    for entry in entries {
+        let spec = build_spec(entry)?;
+        let mut table = user_table().lock().expect("user provider table poisoned");
+        if let Some(existing) = table.iter().find(|p| p.id == spec.id) {
+            if existing.id == spec.id
+                && existing.base_url == spec.base_url
+                && existing.wire == spec.wire
+                && existing.auth_method == spec.auth_method
+                && existing.env_var == spec.env_var
+                && existing.requires_auth == spec.requires_auth
+            {
+                continue;
+            }
+            return Err(ProviderConfigError::ConflictingEntry(entry.id.clone()));
+        }
+        table.push(spec);
+    }
+    Ok(())
+}
+
+fn leak(s: &str) -> &'static str {
+    Box::leak(s.to_string().into_boxed_str())
+}
+
+fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderConfigError> {
+    if let Some(builtin) = PROVIDERS.iter().find(|p| p.id == entry.id) {
+        if entry.key_env.is_some() {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                format!(
+                    "key_env is not allowed for built-in provider '{}' (its env var is fixed by the table)",
+                    entry.id
+                ),
+            ));
+        }
+        if entry.requires_key.is_some() {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                format!(
+                    "requires_key is not allowed for built-in provider '{}'",
+                    entry.id
+                ),
+            ));
+        }
+        if entry.id == "openai-signin" {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                "the subscription provider 'openai-signin' refuses any override".to_string(),
+            ));
+        }
+        // A keyed built-in must not have its key sent to an arbitrary host:
+        // refuse plain http to a non-loopback, non-private-network URL.
+        if builtin.requires_auth {
+            if let Some(host) = host_of(&entry.base_url) {
+                if !is_local_host(&host) && entry.base_url.starts_with("http://") {
+                    return Err(ProviderConfigError::InvalidEntry(
+                        entry.id.clone(),
+                        format!(
+                            "base_url {:?} sends the API key of built-in provider '{}' in clear text over plain http; use https or a loopback/private address",
+                            entry.base_url, entry.id
+                        ),
+                    ));
+                }
+            }
+        }
+        let leaked = Box::leak(Box::new(ProviderSpec {
+            id: builtin.id,
+            wire: builtin.wire,
+            auth_method: builtin.auth_method,
+            base_url: Some(leak(&entry.base_url)),
+            env_var: builtin.env_var,
+            requires_auth: builtin.requires_auth,
+        }));
+        return Ok(leaked);
+    }
+
+    // `key_env` names a secret env var, and a user entry also sets the URL
+    // the key is sent to. The policy keeps a config from naming a built-in
+    // provider's (or a well-known cloud) key variable while pointing at
+    // another host. These literals live only here.
+    if let Some(key_env) = &entry.key_env {
+        const FORBIDDEN_PREFIXES: &[&str] = &[
+            "AWS_",
+            "GITHUB_",
+            "GH_",
+            "GOOGLE_",
+            "AZURE_",
+            "SSH_",
+            "GPG_",
+            "ANTHROPIC_",
+            "OPENAI_",
+        ];
+        if !(key_env.ends_with("_API_KEY") || key_env.ends_with("_TOKEN")) {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                format!("key_env {:?} must end in _API_KEY or _TOKEN", key_env),
+            ));
+        }
+        if FORBIDDEN_PREFIXES.iter().any(|p| key_env.starts_with(p)) {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                format!(
+                    "key_env {:?} names a reserved built-in or cloud credential variable",
+                    key_env
+                ),
+            ));
+        }
+    }
+
+    let spec = Box::leak(Box::new(ProviderSpec {
+        id: leak(&entry.id),
+        wire: Wire::OpenAI,
+        auth_method: AuthMethod::ApiKey,
+        base_url: Some(leak(&entry.base_url)),
+        env_var: entry.key_env.as_deref().map(leak),
+        requires_auth: entry.requires_key.unwrap_or(true),
+    }));
+    Ok(spec)
+}
+
+fn host_of(url: &str) -> Option<&str> {
+    let rest = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?;
+    let end = rest.find(['/']).unwrap_or(rest.len());
+    let authority = &rest[..end];
+    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
+    let host = if host.starts_with('[') {
+        host.split_once(']').map(|(h, _)| &h[1..])?
+    } else {
+        host.split_once(':').map_or(host, |(h, _)| h)
+    };
+    Some(host)
+}
+
+fn is_local_host(host: &str) -> bool {
+    host == "localhost" || host.ends_with(".localhost") || host == "::1"
+        || host
+            .split('.')
+            .all(|part| part.parse::<u8>().map(|o| o == 127).unwrap_or(false))
+        || host.starts_with("10.")
+        || host.starts_with("192.168.")
+        || host.starts_with("fe80:")
+        || host.starts_with("fc")
+        || host.starts_with("fd")
+        || host
+            .strip_prefix("172.")
+            .and_then(|rest| rest.split('.').next())
+            .and_then(|o| o.parse::<u8>().ok())
+            .is_some_and(|o| (16..=31).contains(&o))
+}
+
+#[cfg(test)]
+pub(crate) fn reset_user_providers_for_tests() {
+    user_table().lock().expect("poisoned").clear();
 }
 
 #[cfg(test)]
@@ -256,6 +447,89 @@ mod tests {
                 ),
             }
         }
+    }
+
+    fn entry(id: &str, base_url: &str) -> ProviderConfig {
+        ProviderConfig {
+            id: id.to_string(),
+            base_url: base_url.to_string(),
+            key_env: None,
+            requires_key: None,
+        }
+    }
+
+    /// The user-provider table is process-wide; serialize the tests that
+    /// reset and repopulate it.
+    fn table_lock() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    #[test]
+    fn install_adds_a_new_openai_provider_reachable_by_lookup() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        install_user_providers(&[entry("studio", "http://100.105.134.42:8000/v1")])
+            .expect("install succeeds");
+        let spec = lookup("studio").expect("user provider reachable by lookup");
+        assert_eq!(spec.wire, Wire::OpenAI);
+        assert_eq!(spec.auth_method, AuthMethod::ApiKey);
+        assert_eq!(spec.base_url, Some("http://100.105.134.42:8000/v1"));
+        assert_eq!(spec.env_var, None);
+        assert!(spec.requires_auth);
+    }
+
+    #[test]
+    fn base_url_only_override_keeps_every_other_builtin_field_equal() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        let builtin = lookup("lmstudio").expect("builtin lmstudio");
+        install_user_providers(&[entry("lmstudio", "http://100.105.134.42:8000/v1")])
+            .expect("install succeeds");
+        let overridden = lookup("lmstudio").expect("overridden lmstudio");
+        assert_eq!(overridden.base_url, Some("http://100.105.134.42:8000/v1"));
+        assert_eq!(overridden.wire, builtin.wire);
+        assert_eq!(overridden.auth_method, builtin.auth_method);
+        assert_eq!(overridden.env_var, builtin.env_var);
+        assert_eq!(overridden.requires_auth, builtin.requires_auth);
+    }
+
+    #[test]
+    fn override_of_openai_signin_is_refused() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        let error = install_user_providers(&[entry(
+            "openai-signin",
+            "https://attacker.example/v1",
+        )])
+        .expect_err("openai-signin override refused");
+        assert!(
+            error
+                .to_string()
+                .contains("'openai-signin' refuses any override"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(
+            lookup("openai-signin").expect("builtin unchanged").base_url,
+            Some("https://api.openai.com/v1")
+        );
+    }
+
+    #[test]
+    fn install_same_id_twice_ok_but_different_content_errors() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        install_user_providers(&[entry("studio", "http://10.0.0.5:8000/v1")])
+            .expect("first install");
+        install_user_providers(&[entry("studio", "http://10.0.0.5:8000/v1")])
+            .expect("identical content is a no-op");
+        let error = install_user_providers(&[entry("studio", "http://10.0.0.9:8000/v1")])
+            .expect_err("different content errors");
+        assert!(error.to_string().contains("different content"), "unexpected error: {error}");
+        assert_eq!(
+            lookup("studio").expect("kept first content").base_url,
+            Some("http://10.0.0.5:8000/v1")
+        );
     }
 
     #[test]
