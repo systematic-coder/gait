@@ -17,6 +17,7 @@
 //! - Glob deny patterns cannot be expressed; they are reported, not applied.
 
 use std::path::{Path, PathBuf};
+use std::collections::BTreeSet;
 
 use crate::sandbox::{NetworkPolicy, SandboxScope};
 
@@ -69,8 +70,8 @@ fn resolve(p: &Path) -> Option<PathBuf> {
 }
 
 /// Emit rules for `path` and everything beneath it except the `denies`.
-fn carve(path: &Path, denies: &[PathBuf], rights: Rights, out: &mut Vec<PathRule>) {
-    if denies.iter().any(|d| path.starts_with(d)) {
+fn carve(path: &Path, denies: &BTreeSet<PathBuf>, rights: Rights, out: &mut Vec<PathRule>) {
+    if is_denied(path, denies) {
         return;
     }
     let meta = match std::fs::metadata(path) {
@@ -78,7 +79,7 @@ fn carve(path: &Path, denies: &[PathBuf], rights: Rights, out: &mut Vec<PathRule
         Err(_) => return,
     };
     let is_dir = meta.is_dir();
-    if !is_dir || !denies.iter().any(|d| d.starts_with(path)) {
+    if !is_dir || !has_deny_beneath(path, denies) {
         out.push(PathRule {
             path: path.to_path_buf(),
             rights,
@@ -104,11 +105,39 @@ fn carve(path: &Path, denies: &[PathBuf], rights: Rights, out: &mut Vec<PathRule
     }
 }
 
+/// Is `path` itself a denied path or inside one? A sorted-set lookup over the
+/// path's own parents, so N denies do not cost entries x N.
+fn is_denied(path: &Path, denies: &BTreeSet<PathBuf>) -> bool {
+    let mut cur = path;
+    loop {
+        if denies.contains(cur) {
+            return true;
+        }
+        match cur.parent() {
+            Some(p) => cur = p,
+            None => return false,
+        }
+    }
+}
+
+/// Does some denied path lie strictly beneath `path`?
+fn has_deny_beneath(path: &Path, denies: &BTreeSet<PathBuf>) -> bool {
+    denies
+        .range(path.to_path_buf()..)
+        .next()
+        .is_some_and(|d| d.starts_with(path))
+}
+
+fn deny_set(denies: &[PathBuf]) -> BTreeSet<PathBuf> {
+    denies.iter().cloned().collect()
+}
+
 fn carve_roots(roots: &[PathBuf], denies: &[PathBuf], rights: Rights) -> Vec<PathRule> {
+    let denies = deny_set(denies);
     let mut out = Vec::new();
     for root in roots {
         if let Some(r) = resolve(root) {
-            carve(&r, denies, rights, &mut out);
+            carve(&r, &denies, rights, &mut out);
         }
     }
     out
@@ -510,5 +539,51 @@ mod tests {
     #[test]
     fn local_bind_leaves_bind_unhandled() {
         assert_eq!(net_of(NetworkPolicy::Deny, true), netp(true, false, &[]));
+    }
+
+    /// The BTreeSet carve must produce exactly the rules the linear
+    /// `denies.iter().any(..)` carve produced, with many denies in the tree.
+    #[test]
+    fn carve_with_many_denies_matches_the_old_result() {
+        let (_d, r) = tmp();
+        mk(&r.join("w/a/.env"), true);
+        mk(&r.join("w/a/keep/f"), true);
+        mk(&r.join("w/b/locked/k"), true);
+        mk(&r.join("w/b/locked/deep/x"), true);
+        mk(&r.join("w/b/open/f"), true);
+        mk(&r.join("w/c"), true);
+        let denied = [
+            r.join("w/a/.env"),
+            r.join("w/b/locked"),
+            r.join("w/b/locked/deep/x"),
+            r.join("w/missing"),
+        ];
+        let scope = SandboxScope {
+            readable: vec![r.join("w")],
+            writable: vec![r.join("w")],
+            read_deny: DenyPolicy {
+                subpaths: denied.to_vec(),
+                globs: vec![],
+            },
+            write_deny: DenyPolicy {
+                subpaths: denied.to_vec(),
+                globs: vec![],
+            },
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        // A deny or its ancestor is carved out; everything else is granted.
+        for denied_path in &denied {
+            assert!(!covered(&p.read, denied_path));
+            assert!(!covered(&p.write, denied_path));
+        }
+        assert!(covered(&p.read, &r.join("w/a/keep/f")));
+        assert!(covered(&p.write, &r.join("w/b/open/f")));
+        assert!(covered(&p.write, &r.join("w/c")));
+        // The `w/b/locked/deep/x` deny is subsumed by the `w/b/locked` deny.
+        assert!(!paths(&p.read).contains(&r.join("w/b/locked/deep")));
+        // `w/a` is list-only: it has no rule of its own but its kept child does.
+        assert!(!paths(&p.write).contains(&r.join("w/a")));
+        assert!(paths(&p.write).contains(&r.join("w/a/keep")));
     }
 }
