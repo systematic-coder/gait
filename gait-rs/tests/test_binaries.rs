@@ -120,7 +120,7 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
     ),
     (
         "crates/gait-provider/tests/wire_call_spans.rs",
-        "sets the process-global LMSTUDIO_BASE_URL via set_var",
+        "uses the process-global concord_telemetry capture",
     ),
     (
         "crates/gait-repl/tests/repl_drive_e2e.rs",

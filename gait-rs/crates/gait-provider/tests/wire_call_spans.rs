@@ -3,15 +3,16 @@
 #![cfg(feature = "telemetry")]
 use concord_telemetry::testing::{capture_exclusive, span_attr, spans};
 use futures_util::StreamExt;
-use gait_auth::{ResolvedCredential, SubscriptionCredential};
-use gait_provider::factory::load_provider_with_credential_and_params;
+use gait_auth::SubscriptionCredential;
+use gait_provider::anthropic::AnthropicProvider;
+use gait_provider::codex::CodexResponsesProvider;
+use gait_provider::provider::Provider;
+use gait_provider::transport::ProviderTransport;
 use gait_provider::telemetry::{with_call, CallContext};
 use gait_types::config::LlmParamsConfig;
 use gait_types::types::{Message, MessageContent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-
-static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 async fn read_request(sock: &mut tokio::net::TcpStream) {
     let mut buf = Vec::new();
@@ -82,37 +83,48 @@ async fn call(wire: Wire, mode: Mode) -> Result<(), String> {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let server = tokio::spawn(serve(listener, mode));
-    let (model, env, credential) = match wire {
+    let base = Some(format!("http://{addr}/v1"));
+    let transport = ProviderTransport::new(Default::default()).unwrap();
+    let (model, provider): (&str, Box<dyn Provider>) = match wire {
         Wire::Anthropic => (
             "anthropic/claude-test",
-            "ANTHROPIC_BASE_URL",
-            ResolvedCredential::ApiKey("k".into()),
+            Box::new(AnthropicProvider::new(
+                "k".into(),
+                "claude-test".into(),
+                base,
+                true,
+                transport,
+            )),
         ),
         Wire::Codex => (
             "openai-codex/gpt-test",
-            "OPENAI_CODEX_BASE_URL",
-            ResolvedCredential::Subscription(SubscriptionCredential {
-                provider_id: "openai-codex".into(),
-                method_id: "codex-subscription".into(),
-                version: 1,
-                expires_at_unix_s: None,
-                account_label: None,
-                secret: serde_json::json!({
-                    "id_token": "e30.e30.sig",
-                    "access_token": "tok",
-                    "refresh_token": "r",
-                    "account_id": "acct"
-                }),
-            }),
+            Box::new(
+                CodexResponsesProvider::new(
+                    SubscriptionCredential {
+                        provider_id: "openai-codex".into(),
+                        method_id: "codex-subscription".into(),
+                        version: 1,
+                        expires_at_unix_s: None,
+                        account_label: None,
+                        secret: serde_json::json!({
+                            "id_token": "e30.e30.sig",
+                            "access_token": "tok",
+                            "refresh_token": "r",
+                            "account_id": "acct"
+                        }),
+                    },
+                    "gpt-test".into(),
+                    base,
+                    transport,
+                )
+                .unwrap(),
+            ),
         ),
     };
-    std::env::set_var(env, format!("http://{addr}/v1"));
     let params = LlmParamsConfig {
         max_tokens: Some(512),
         ..Default::default()
     };
-    let provider =
-        load_provider_with_credential_and_params(model, Some(credential), &params).unwrap();
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -242,7 +254,6 @@ fn check_common(a: &dyn Fn(&str) -> Option<String>, provider: &str, model: &str,
 
 #[tokio::test]
 async fn an_anthropic_call_emits_one_span_with_usage_and_timing() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     call(Wire::Anthropic, anthropic_ok()).await.unwrap();
     let found = model_call_spans!();
@@ -268,7 +279,6 @@ async fn an_anthropic_call_emits_one_span_with_usage_and_timing() {
 
 #[tokio::test]
 async fn a_responses_call_emits_one_span_with_usage_and_timing() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     call(Wire::Codex, responses_ok()).await.unwrap();
     let found = model_call_spans!();
@@ -304,12 +314,10 @@ async fn assert_429(wire: Wire) {
 
 #[tokio::test]
 async fn an_anthropic_429_carries_error_class_and_status() {
-    let _env = ENV.lock().await;
     assert_429(Wire::Anthropic).await;
 }
 
 #[tokio::test]
 async fn a_responses_429_carries_error_class_and_status() {
-    let _env = ENV.lock().await;
     assert_429(Wire::Codex).await;
 }

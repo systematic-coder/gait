@@ -114,8 +114,8 @@ identity-keyfile = { workspace = true, features = ["testkit"] }
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: sets process-global env (GAIT_BRAIN_EXE, GAIT_HOME,
-# LMSTUDIO_BASE_URL) via set_var, and is `#![cfg(feature = "telemetry")]`.
+# Separate: sets process-global env (GAIT_BRAIN_EXE, GAIT_HOME) via set_var,
+# and is `#![cfg(feature = "telemetry")]`.
 [[test]]
 name = "error_record"
 path = "tests/error_record.rs"

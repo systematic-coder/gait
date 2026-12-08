@@ -116,12 +116,12 @@ impl Drop for Run {
 
 impl Run {
     fn new(model: &FakeModel) -> Self {
-        Self::with_config(model, r#"{ "inference": "fake" }"#)
+        Self::with_config(&good_config(model.port))
     }
 
     /// Starts the ACP binary with `config` as its gait.jsonc, so startup-only
     /// settings (the providers install) are in place before the first prompt.
-    fn with_config(model: &FakeModel, config: &str) -> Self {
+    fn with_config(config: &str) -> Self {
         let tmp = tempfile::TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let gait = tmp.path().join("gait");
@@ -173,10 +173,6 @@ impl Run {
         let mut child = command
             .env("HOME", &home)
             .env("GAIT_HOME", &home)
-            .env(
-                "OLLAMA_BASE_URL",
-                format!("http://127.0.0.1:{}/v1", model.port),
-            )
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .current_dir(&repo)
@@ -365,8 +361,15 @@ fn git_repo(path: &Path, home: &Path) {
     ]);
 }
 
-fn write_good(gait: &Path) {
-    fs::write(gait.join("gait.jsonc"), r#"{ "inference": "fake" }"#).unwrap();
+/// The good gait.jsonc: the built-in `ollama` URL points at the fake model.
+fn good_config(port: u16) -> String {
+    format!(
+        r#"{{ "inference": "fake", "providers": [{{ "id": "ollama", "base_url": "http://127.0.0.1:{port}/v1" }}] }}"#
+    )
+}
+
+fn write_good(gait: &Path, port: u16) {
+    fs::write(gait.join("gait.jsonc"), good_config(port)).unwrap();
 }
 
 fn logs(gait: &Path) -> String {
@@ -411,7 +414,7 @@ fn exercise(invalid: &[u8], prompt: &str) {
     let log = logs(&run.gait);
     assert!(!log.contains("turnStart"));
     assert!(!log.contains(prompt));
-    write_good(&run.gait);
+    write_good(&run.gait, model.port);
     run.send(json!({"jsonrpc":"2.0","id":3,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"repair-and-go"}]}}));
     let worked = run.response(3);
     assert_eq!(
@@ -435,7 +438,7 @@ fn acp_installs_user_providers_at_startup() {
         r#"{{ "inference": "studio", "providers": [{{ "id": "studio", "base_url": "http://127.0.0.1:{}/v1", "requires_key": false }}] }}"#,
         model.port
     );
-    let mut run = Run::with_config(&model, &config);
+    let mut run = Run::with_config(&config);
     fs::create_dir_all(run.gait.join("inferences/studio")).unwrap();
     fs::write(
         run.gait.join("inferences/studio/inference.textproto"),

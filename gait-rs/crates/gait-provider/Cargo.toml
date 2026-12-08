@@ -48,30 +48,25 @@ tokio             = { version = "1", features = ["test-util"] }
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: sets the process-global env var LMSTUDIO_BASE_URL via set_var,
-# and its own static env mutex would not guard against the other files;
-# it is also #![cfg(feature = "telemetry")] and uses the process-global
+# Separate: installs process-wide user providers, is
+# #![cfg(feature = "telemetry")] and uses the process-global
 # concord_telemetry capture.
 [[test]]
 name = "openai_call_span"
 path = "tests/openai_call_span.rs"
 
-# Separate: sets the process-global env var LMSTUDIO_BASE_URL via set_var,
-# and its own static env mutex would not guard against the other files.
+# Separate: installs process-wide user providers (unique fake-<n> ids).
 [[test]]
 name = "openai_stream_usage"
 path = "tests/openai_stream_usage.rs"
 
-# Separate: sets the process-global env var LMSTUDIO_BASE_URL via set_var,
-# and its own static env mutex would not guard against the other files.
+# Separate: installs process-wide user providers (unique fake-<n> ids).
 [[test]]
 name = "openai_wire_params"
 path = "tests/openai_wire_params.rs"
 
-# Separate: sets the process-global env var LMSTUDIO_BASE_URL via set_var
-# with a variable env name, and its own static env mutex would not guard
-# against the other files; it is also #![cfg(feature = "telemetry")] and
-# uses the process-global concord_telemetry capture.
+# Separate: #![cfg(feature = "telemetry")] and uses the process-global
+# concord_telemetry capture.
 [[test]]
 name = "wire_call_spans"
 path = "tests/wire_call_spans.rs"
