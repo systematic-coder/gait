@@ -483,6 +483,81 @@ pub struct GaitConfig {
     /// safe unless the user explicitly opts in.
     #[serde(default)]
     pub sandbox: SandboxConfig,
+    /// User-defined providers (OpenAI chat wire only). Empty by default.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
+}
+
+/// One user-defined provider entry in the `gait.jsonc` `"providers"` array.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    /// Provider id, used in `provider/model` inference strings.
+    pub id: String,
+    /// Base URL of the OpenAI-chat-compatible endpoint.
+    pub base_url: String,
+    /// Optional environment variable NAME holding the API key. If absent,
+    /// the key is looked up in the auth store by provider id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// Whether the provider needs a key. Default: true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_key: Option<bool>,
+}
+
+/// Syntax validation for `providers` entries. Ids are lowercase alnum/dash,
+/// base URLs are http(s), `key_env` is an env-var name, ids are unique. The
+/// error message names the offending entry.
+pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
+    for p in providers {
+        if p.id.is_empty()
+            || !p.id.starts_with(|c: char| c.is_ascii_lowercase() || c.is_ascii_digit())
+            || !p
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            || p.id.contains('/')
+        {
+            return Err(invalid(format!(
+                "providers entry {:?}: id {:?} must match [a-z0-9][a-z0-9-]*",
+                p.id, p.id
+            )));
+        }
+        let ok = ["http://", "https://"]
+            .iter()
+            .any(|scheme| {
+                p.base_url
+                    .strip_prefix(scheme)
+                    .is_some_and(|rest| !rest.is_empty())
+            });
+        if !ok {
+            return Err(invalid(format!(
+                "providers entry {:?}: base_url {:?} must be an http or https URL",
+                p.id, p.base_url
+            )));
+        }
+        if let Some(env) = &p.key_env {
+            let first_ok = env.starts_with(|c: char| c == '_' || c.is_ascii_uppercase());
+            let rest_ok = env
+                .chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_');
+            if env.is_empty() || !first_ok || !rest_ok {
+                return Err(invalid(format!(
+                    "providers entry {:?}: key_env {:?} must match [A-Z_][A-Z0-9_]*",
+                    p.id, env
+                )));
+            }
+        }
+    }
+    for (i, a) in providers.iter().enumerate() {
+        if providers[..i].iter().any(|b| b.id == a.id) {
+            return Err(invalid(format!(
+                "providers entry {:?}: duplicate id",
+                a.id
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn default_output_schema_retries() -> u8 {
@@ -513,6 +588,7 @@ impl Default for GaitConfig {
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
             sandbox: defaults::default_sandbox(),
+            providers: vec![],
         }
     }
 }
@@ -617,6 +693,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                             path.display()
                         )));
                     }
+                }
+                if let Err(e) = validate_providers(&config.providers) {
+                    return Err(invalid(format!(
+                        "gait.jsonc at {}: {e}",
+                        path.display()
+                    )));
                 }
                 Ok(config)
             }

@@ -765,3 +765,112 @@ fn edit_of_non_object_config_is_a_coded_invalid() {
 fn config_error_codes_are_unique() {
     coded_error::check_codes("gait.config.", &[ConfigError::ALL_CODES]).unwrap();
 }
+
+fn provider(id: &str, base_url: &str) -> ProviderConfig {
+    ProviderConfig {
+        id: id.into(),
+        base_url: base_url.into(),
+        key_env: None,
+        requires_key: None,
+    }
+}
+
+#[test]
+fn providers_entries_valid_and_invalid_table() {
+    let valid = [
+        provider("studio", "http://127.0.0.1:1234/v1"),
+        provider("lmstudio", "https://example.invalid/v1"),
+        ProviderConfig {
+            id: "keyed".into(),
+            base_url: "http://h:1".into(),
+            key_env: Some("STUDIO_API_KEY".into()),
+            requires_key: Some(false),
+        },
+    ];
+    assert!(validate_providers(&valid).is_ok());
+    assert!(validate_providers(&[]).is_ok());
+
+    let bad: Vec<Vec<ProviderConfig>> = vec![
+        vec![provider("", "http://h:1")],
+        vec![provider("-nope", "http://h:1")],
+        vec![provider("Studio", "http://h:1")],
+        vec![provider("a/b", "http://h:1")],
+        vec![provider("x", "ftp://h:1")],
+        vec![provider("x", "not-a-url")],
+        vec![ProviderConfig {
+            id: "x".into(),
+            base_url: "http://h:1".into(),
+            key_env: Some("bad-name".into()),
+            requires_key: None,
+        }],
+        vec![provider("dup", "http://h:1"), provider("dup", "http://h:2")],
+    ];
+    for case in &bad {
+        assert!(
+            validate_providers(case).is_err(),
+            "expected {case:?} to be rejected"
+        );
+    }
+
+    let wire_json = r#"{"id":"x","base_url":"http://h:1","wire":"openai"}"#;
+    let parsed: Result<ProviderConfig, _> = serde_json::from_str(wire_json);
+    assert!(parsed.is_err(), "unknown field `wire` must be rejected");
+}
+
+#[test]
+fn strict_load_rejects_a_bad_provider_entry_naming_it() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"providers":[{"id":"BAD/ID","base_url":"http://h:1"}]}"#,
+    )
+    .unwrap();
+    let err = load_config_with(dir.path(), ConfigLoadPolicy::Strict).unwrap_err();
+    assert_eq!(coded_error::facts_anyhow(&err).code, "gait.config.invalid");
+    let msg = format!("{err}");
+    assert!(msg.contains("BAD/ID"), "error must name the entry: {msg}");
+    assert!(msg.contains("providers"), "{msg}");
+
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"providers":[{"id":"dup","base_url":"http://h:1"},{"id":"dup","base_url":"http://h:2"}]}"#,
+    )
+    .unwrap();
+    let err = load_config_with(dir.path(), ConfigLoadPolicy::Strict).unwrap_err();
+    assert!(format!("{err}").contains("dup"));
+}
+
+#[test]
+fn lenient_load_defaults_on_a_bad_provider_entry() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"providers":[{"id":"BAD/ID","base_url":"http://h:1"}]}"#,
+    )
+    .unwrap();
+    let cfg = load_config_with(dir.path(), ConfigLoadPolicy::Lenient).unwrap();
+    assert_eq!(cfg.inference, GaitConfig::default().inference);
+}
+
+#[test]
+fn providers_round_trip_through_serialize() {
+    let mut cfg = GaitConfig::default();
+    cfg.providers = vec![
+        provider("lmstudio", "http://100.105.134.42:8000/v1"),
+        ProviderConfig {
+            id: "studio".into(),
+            base_url: "http://studio.local:8000/v1".into(),
+            key_env: Some("STUDIO_API_KEY".into()),
+            requires_key: Some(false),
+        },
+    ];
+    let json = serde_json::to_string(&cfg).unwrap();
+    assert!(json.contains("\"providers\""), "{json}");
+    assert!(json.contains("STUDIO_API_KEY"), "{json}");
+    let decoded: GaitConfig = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded.providers, cfg.providers);
+    // default config serializes without the key
+    let empty = serde_json::to_string(&GaitConfig::default()).unwrap();
+    assert!(!empty.contains("providers"), "{empty}");
+}
