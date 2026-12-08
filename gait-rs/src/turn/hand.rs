@@ -260,6 +260,20 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // Apply the seal BEFORE any tool I/O. The hand enforces the kernel sandbox
     // itself — this is irreversible.
     let seal_status = if config.seal {
+        // Linux pre-seal step: expand the deny globs into exact paths by
+        // walking the granted trees, before the seal (see the function's doc
+        // comment for why this must not happen inside the seal).
+        let seal_scope = match expand_scope_name_denies_for_seal(
+            &config.tool,
+            &seal_scope,
+            &config.codebase,
+            &config.gait_dir,
+            gait_sandbox::sandbox::ceiling::native_home().ok().as_deref(),
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        ) {
+            Ok(expanded) => expanded,
+            Err(message) => return err_outcome(message),
+        };
         let applied = crate::sandbox::platform_sandbox().apply(&seal_scope);
         match settle_seal(local_config.sandbox.require, applied) {
             Ok(status) => status,
@@ -596,6 +610,128 @@ struct SandboxRequired {
 impl From<SandboxRequired> for String {
     fn from(required: SandboxRequired) -> String {
         required.to_string()
+    }
+}
+
+/// The pre-seal name-deny walk hit a cap: the tool call is not run, even when
+/// `sandbox.require` is off (the walk runs before the seal, so failing here
+/// can never leave the call running unsealed with the globs silently dropped).
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.sandbox")]
+enum NameDenyWalkCapped {
+    #[error("{0}")]
+    #[coded(code = "name_deny_walk_capped", class = Logical)]
+    Capped(gait_sandbox::glob_walk::WalkCapHit),
+}
+
+/// Failure message for a walk cap hit: the tool call was not run and the hand
+/// fails closed, whether or not `sandbox.require` is set.
+fn name_deny_walk_capped_message(cap: &gait_sandbox::glob_walk::WalkCapHit) -> String {
+    format!(
+        "error[gait.sandbox.name_deny_walk_capped]: {}. This tool call was not run. \
+         Do not retry it; tell the user to narrow the scope or drop the deny glob.",
+        cap
+    )
+}
+
+/// Linux pre-seal step: expand the scope's deny globs into exact paths by
+/// walking the granted trees (plus the codebase, the gait dir and `$HOME`),
+/// and seal with the expanded clone. The file tools (`read`, `write`,
+/// `apply_patch`) classify globs directly and are returned unchanged; the
+/// read-only tools (`grep`, `ls`, `glob`) walk only the read side; every
+/// other sealed tool (`shell`, detached shell, `code`) walks both. A cap hit
+/// fails the call loudly here, before any command runs and independently of
+/// `sandbox.require` — it must never be raised inside the seal, where
+/// `settle_seal` would turn it into an unsealed run when `require` is off.
+/// On non-Linux platforms the scope is returned unchanged (macOS enforces
+/// globs in the SBPL profile instead).
+fn expand_scope_name_denies_for_seal(
+    tool: &str,
+    scope: &crate::sandbox::SandboxScope,
+    codebase: &Path,
+    gait_dir: &Path,
+    home: Option<&Path>,
+    limits: &gait_sandbox::glob_walk::WalkLimits,
+) -> Result<crate::sandbox::SandboxScope, String> {
+    #[cfg(target_os = "linux")]
+    {
+        use gait_sandbox::glob_walk::{WalkLimits, expand_name_denies};
+        use gait_sandbox::sandbox::ceiling::{compile_deny_glob, unsupported_deny_globs};
+
+        // The file tools match globs directly (classify_denial_by_path); a
+        // walk would add nothing and cost a tree walk per call.
+        if matches!(tool, "read" | "write" | "apply_patch") {
+            return Ok(scope.clone());
+        }
+        // Only-read tools walk only the read side; shell (detached or not)
+        // and code can read and write, so they walk both.
+        let walk_write = !matches!(tool, "grep" | "ls" | "glob");
+
+        for pattern in unsupported_deny_globs(&scope.read_deny.globs)
+            .into_iter()
+            .chain(unsupported_deny_globs(&scope.write_deny.globs))
+        {
+            crate::err_line!(
+                "[hand] warning: gait.sandbox.glob_unenforced: deny glob `{pattern}` \
+                 has an unsupported shape and is not enforced"
+            );
+        }
+
+        let read_globs: Vec<_> = scope
+            .read_deny
+            .globs
+            .iter()
+            .filter_map(|p| compile_deny_glob(p))
+            .collect();
+        let write_globs: Vec<_> = scope
+            .write_deny
+            .globs
+            .iter()
+            .filter_map(|p| compile_deny_glob(p))
+            .collect();
+        if read_globs.is_empty() && write_globs.is_empty() {
+            return Ok(scope.clone());
+        }
+
+        // The walk roots: the granted trees plus the codebase, the gait dir
+        // and `$HOME` (the orchestrator's secret locations). A bare `/` (the
+        // `read_all` grant) is not walked — a secret outside these roots is
+        // not covered by name, as documented.
+        let mut roots: Vec<PathBuf> = scope
+            .readable
+            .iter()
+            .chain(scope.writable.iter())
+            .filter(|p| !p.as_os_str().is_empty() && p.parent().is_some())
+            .cloned()
+            .collect();
+        roots.push(codebase.to_path_buf());
+        roots.push(gait_dir.to_path_buf());
+        if let Some(home) = home {
+            roots.push(home.to_path_buf());
+        }
+        roots.retain(|p| p != Path::new("/"));
+
+        let mut sealed = scope.clone();
+        if !read_globs.is_empty() {
+            match expand_name_denies(&read_globs, &roots, limits) {
+                Ok(matches) => {
+                    sealed.read_deny.subpaths.extend(matches)
+                }
+                Err(cap) => return Err(name_deny_walk_capped_message(&cap)),
+            }
+        }
+        if walk_write && !write_globs.is_empty() {
+            match expand_name_denies(&write_globs, &roots, limits) {
+                Ok(matches) => sealed.write_deny.subpaths.extend(matches),
+                Err(cap) => return Err(name_deny_walk_capped_message(&cap)),
+            }
+        }
+        Ok(sealed)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tool, codebase, gait_dir, home, limits);
+        Ok(scope.clone())
     }
 }
 
@@ -1511,5 +1647,76 @@ mod tests {
             hint.contains("no shell_whitelist entry matches \"curl example.com\""),
             "single-segment miss should be the generic message: {hint}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_walk_adds_existing_name_matches_to_the_deny_subpaths() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("a/b")).unwrap();
+        std::fs::write(root.join("a/b/.env"), "s").unwrap();
+        let scope = SandboxScope {
+            readable: vec![root.clone()],
+            read_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec!["**/.env".to_string()],
+            },
+            ..SandboxScope::default()
+        };
+        let sealed = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            ws.path(),
+            // Test-only: no real `$HOME` root (the machine's home tree is far
+            // larger than any test budget); the walk roots under test are the
+            // granted tree, the codebase and the gait dir.
+            None,
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .expect("a small tempdir walk must not hit any cap");
+        assert!(
+            sealed.read_deny.subpaths.contains(&root.join("a/b/.env")),
+            "the pre-existing match must be an exact deny subpath, got {:?}",
+            sealed.read_deny.subpaths
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_walk_cap_hit_fails_the_call_even_without_require() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        std::fs::write(root.join("x"), "s").unwrap();
+        std::fs::write(root.join("y"), "s").unwrap();
+        let scope = SandboxScope {
+            readable: vec![root.clone()],
+            read_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec!["**/.env".to_string()],
+            },
+            ..SandboxScope::default()
+        };
+        // require is not an input to the pre-seal walk: a cap hit fails the
+        // call before the seal, so a require=false hand can never run unsealed
+        // with the globs silently dropped.
+        let err = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            ws.path(),
+            None,
+            &gait_sandbox::glob_walk::WalkLimits {
+                max_entries: 1,
+                max_millis: 5_000,
+            },
+        )
+        .expect_err("a cap hit must fail the call");
+        assert!(
+            err.contains("error[gait.sandbox.name_deny_walk_capped]"),
+            "cap hit must carry the coded error: {err}"
+        );
+        assert!(err.contains("readable"), "cap hit must say what to do: {err}");
     }
 }

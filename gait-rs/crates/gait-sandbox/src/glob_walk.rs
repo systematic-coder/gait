@@ -16,9 +16,9 @@ use gait_platform::{NativePlatform, Platform};
 use crate::sandbox::ceiling::DenyGlob;
 
 /// Default per-root cap on walked entries (`WalkLimits::default`).
-pub const DEFAULT_MAX_ENTRIES: usize = 2_000_000;
+pub const DEFAULT_MAX_ENTRIES: usize = 5_000_000;
 /// Default per-root cap on walk duration in milliseconds (`WalkLimits::default`).
-pub const DEFAULT_MAX_MILLIS: u64 = 5_000;
+pub const DEFAULT_MAX_MILLIS: u64 = 30_000;
 
 /// Per-root caps for one walk. A cap hit is a loud error, never a silent pass.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,8 +87,9 @@ fn is_skipped(path: &Path, home_skips: &[PathBuf]) -> bool {
 ///
 /// Symlinks are never followed. The skip-list directories are not descended
 /// into. A matched path (file or directory) is returned and a matched
-/// directory is not walked further. Roots are deduplicated and a root inside
-/// another root is not walked twice. The result is sorted and deduplicated.
+/// directory is not walked further. Every root is walked (a root nested in
+/// another is not skipped: the outer walk may pass it by through a skipped
+/// symlink). The result is sorted and deduplicated.
 pub fn expand_name_denies(
     globs: &[DenyGlob],
     roots: &[PathBuf],
@@ -101,16 +102,8 @@ pub fn expand_name_denies(
     sorted.sort();
     sorted.dedup();
     let mut out: Vec<PathBuf> = Vec::new();
-    let mut walked: Vec<PathBuf> = Vec::new();
     for root in sorted {
         let canon = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        if walked
-            .iter()
-            .any(|w| canon.starts_with(w) || root.starts_with(w))
-        {
-            continue;
-        }
-        walked.push(canon.clone());
         walk_root(&canon, globs, &home_skips, limits, &mut out)?;
     }
     out.sort();
