@@ -765,3 +765,131 @@ fn edit_of_non_object_config_is_a_coded_invalid() {
 fn config_error_codes_are_unique() {
     coded_error::check_codes("gait.config.", &[ConfigError::ALL_CODES]).unwrap();
 }
+
+#[test]
+fn providers_entries_valid_and_invalid_table() {
+    let valid = |entry: &str| {
+        let json = format!(r#"{{"providers":[{entry}]}}"#);
+        let cfg: GaitConfig = serde_json::from_str(&json).unwrap();
+        validate_providers(&cfg.providers)
+            .unwrap_or_else(|e| panic!("expected {entry} to be valid: {e}"));
+    };
+    let invalid = |entry: &str, needle: &str| {
+        let json = format!(r#"{{"providers":[{entry}]}}"#);
+        let cfg: GaitConfig = serde_json::from_str(&json).unwrap();
+        let err = validate_providers(&cfg.providers)
+            .expect_err(&format!("expected {entry} to be invalid"));
+        let msg = format!("{err}");
+        assert!(
+            msg.contains(needle),
+            "error message should contain {needle:?}: {msg}"
+        );
+    };
+
+    valid(r#"{"id":"studio","base_url":"http://localhost:8000/v1"}"#);
+    valid(r#"{"id":"a1-b2","base_url":"https://api.example.com/v1","key_env":"A_B","requires_key":false}"#);
+
+    // bad id
+    invalid(r#"{"id":"Studio","base_url":"https://x.example.com"}"#, "Studio");
+    // `/` in id
+    invalid(
+        r#"{"id":"a/b","base_url":"https://x.example.com"}"#,
+        "a/b",
+    );
+    // uppercase id
+    invalid(r#"{"id":"STUDIO","base_url":"https://x.example.com"}"#, "STUDIO");
+    // non-http url
+    invalid(
+        r#"{"id":"studio","base_url":"ftp://x.example.com"}"#,
+        "ftp://x.example.com",
+    );
+    invalid(
+        r#"{"id":"studio","base_url":"not a url"}"#,
+        "not a url",
+    );
+    // bad key_env syntax
+    invalid(
+        r#"{"id":"studio","base_url":"https://x.example.com","key_env":"1BAD"}"#,
+        "1BAD",
+    );
+    invalid(
+        r#"{"id":"studio","base_url":"https://x.example.com","key_env":"has space"}"#,
+        "has space",
+    );
+    // duplicate id
+    let json = r#"{"providers":[
+        {"id":"dup","base_url":"https://a.example.com"},
+        {"id":"dup","base_url":"https://b.example.com"}]}"#;
+    let cfg: GaitConfig = serde_json::from_str(json).unwrap();
+    let err = validate_providers(&cfg.providers).unwrap_err();
+    assert!(format!("{err}").contains("dup"));
+
+    // unknown field `wire` must be a parse error (deny_unknown_fields)
+    let result: Result<GaitConfig, _> = serde_json::from_str(
+        r#"{"providers":[{"id":"studio","base_url":"https://x.example.com","wire":"openai"}]}"#,
+    );
+    assert!(
+        result.is_err(),
+        "`wire` is not a ProviderConfig field and must fail to parse"
+    );
+}
+
+#[test]
+fn strict_load_rejects_a_bad_provider_entry_naming_it() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"model":"m","providers":[{"id":"Bad_Id","base_url":"https://x.example.com"}]}"#,
+    )
+    .unwrap();
+    let err = load_config_with(dir.path(), ConfigLoadPolicy::Strict).unwrap_err();
+    assert_eq!(coded_error::facts_anyhow(&err).code, "gait.config.invalid");
+    let msg = format!("{err}");
+    assert!(
+        msg.contains("Bad_Id"),
+        "error message should name the offending entry: {msg}"
+    );
+}
+
+#[test]
+fn lenient_load_defaults_on_a_bad_provider_entry() {
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"model":"m","providers":[{"id":"Bad_Id","base_url":"https://x.example.com"}]}"#,
+    )
+    .unwrap();
+    let cfg = load_config_with(dir.path(), ConfigLoadPolicy::Lenient)
+        .expect("Lenient must NOT error on a bad provider entry");
+    assert_eq!(cfg.providers, Vec::new());
+}
+
+#[test]
+fn providers_round_trip_through_serialize() {
+    // The spine serializes GaitConfig into BrainInit.config_json; the
+    // providers list must survive that round trip unchanged.
+    let original = GaitConfig {
+        providers: vec![
+            ProviderConfig {
+                id: "lmstudio".into(),
+                base_url: "http://100.105.134.42:8000/v1".into(),
+                key_env: None,
+                requires_key: None,
+            },
+            ProviderConfig {
+                id: "studio".into(),
+                base_url: "http://100.105.134.42:9000/v1".into(),
+                key_env: Some("STUDIO_API_KEY".into()),
+                requires_key: Some(false),
+            },
+        ],
+        ..GaitConfig::default()
+    };
+    let encoded = serde_json::to_string(&original).unwrap();
+    assert!(
+        !encoded.contains("wire"),
+        "user providers are OpenAI chat wire only; no wire field may serialize: {encoded}"
+    );
+    let decoded: GaitConfig = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.providers, original.providers);
+}

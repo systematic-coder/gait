@@ -483,6 +483,35 @@ pub struct GaitConfig {
     /// safe unless the user explicitly opts in.
     #[serde(default)]
     pub sandbox: SandboxConfig,
+
+    /// User-defined provider entries. A new id adds an OpenAI-chat-wire
+    /// provider used as `<id>/<model>`; a built-in id overrides only that
+    /// provider's base URL. Syntax-validated in Strict config loads.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub providers: Vec<ProviderConfig>,
+}
+
+/// One entry in the `gait.jsonc` `providers` array.
+///
+/// There is deliberately no `wire` field: user providers speak the OpenAI
+/// chat wire only, so there is nothing to choose.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderConfig {
+    /// Provider id used in model strings (`<id>/<model>`). Lowercase
+    /// alphanumerics and dashes; a built-in id overrides that provider's
+    /// base URL.
+    pub id: String,
+    /// Base URL of the OpenAI-chat-compatible endpoint.
+    pub base_url: String,
+    /// Optional NAME of the environment variable holding the API key. Never
+    /// a key itself. When absent the auth store is consulted by provider id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_env: Option<String>,
+    /// Whether the provider needs a key. Defaults to true; set false for a
+    /// keyless local server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires_key: Option<bool>,
 }
 
 fn default_output_schema_retries() -> u8 {
@@ -513,8 +542,65 @@ impl Default for GaitConfig {
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
             sandbox: defaults::default_sandbox(),
+            providers: vec![],
         }
     }
+}
+
+/// Syntax-validate the `providers` entries. Called in the Strict branch of
+/// `load_config_with` so a bad entry is a loud load error. The key_env
+/// suffix/denylist policy (an exfiltration guard) is enforced by the provider
+/// registry at install time, not here.
+pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in providers {
+        if !entry
+            .id
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+            || entry.id.contains('/')
+            || !entry.id.chars().all(|c| {
+                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
+            })
+        {
+            return Err(invalid(format!(
+                "providers entry {:?}: id must match [a-z0-9][a-z0-9-]* (lowercase, digits and dashes, no '/')",
+                entry.id
+            )));
+        }
+        let url_ok = entry.base_url.starts_with("http://") || entry.base_url.starts_with("https://");
+        if !url_ok || entry.base_url.len() <= "https://".len() {
+            return Err(invalid(format!(
+                "providers entry {:?}: base_url {:?} must parse as an http or https URL",
+                entry.id, entry.base_url
+            )));
+        }
+        if let Some(key_env) = &entry.key_env {
+            let first_ok = key_env
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_uppercase() || c == '_');
+            if !first_ok
+                || !key_env
+                    .chars()
+                    .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            {
+                return Err(invalid(format!(
+                    "providers entry {:?}: key_env {:?} must be an environment variable name ([A-Z_][A-Z0-9_]*)",
+                    entry.id, key_env
+                )));
+            }
+        }
+        if seen.contains(&entry.id.as_str()) {
+            return Err(invalid(format!(
+                "providers entry {:?}: duplicate provider id",
+                entry.id
+            )));
+        }
+        seen.push(&entry.id);
+    }
+    Ok(())
 }
 
 pub fn strip_jsonc_comments(input: &str) -> String {
@@ -618,9 +704,23 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                         )));
                     }
                 }
+                if let Err(problem) = validate_providers(&config.providers) {
+                    return Err(invalid(format!(
+                        "gait.jsonc at {}: {problem}",
+                        path.display()
+                    )));
+                }
                 Ok(config)
             }
-            ConfigLoadPolicy::Lenient => Ok(config),
+            ConfigLoadPolicy::Lenient => {
+                // Lenient defaults on any invalid content, so a bad provider
+                // entry yields the default (empty) providers list and never
+                // reaches the registry install step.
+                if validate_providers(&config.providers).is_err() {
+                    return Ok(GaitConfig::default());
+                }
+                Ok(config)
+            }
         },
         Err(e) => match policy {
             ConfigLoadPolicy::Strict => Err(invalid(format!(
