@@ -1477,6 +1477,12 @@ mod tests {
             Row("/h/.gait-*/auth.json", "/h/.gait-a/auth.json", true),
             Row("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
             Row("**/*.key", "/a/key", false),
+            // A glob class negated with `[!..]` must deny by exclusion, and
+            // `]` as the first class character is a literal: the SBPL regex
+            // has to agree with `DenyGlob::matches` on both.
+            Row("**/[!a]*.key", "/x/b.key", true),
+            Row("**/[!a]*.key", "/x/a.key", false),
+            Row("**/[]a]*.key", "/x/].key", true),
         ];
         // The SBPL regex derived from the same pattern has to agree with
         // `DenyGlob::matches`, so every row pins both: the matcher's verdict for
@@ -1487,6 +1493,8 @@ mod tests {
             "**/.env" => r#"^.*/\.env(/.*)?$"#.to_string(),
             "**/*.jwk" => r#"^.*/[^/]*\.jwk(/.*)?$"#.to_string(),
             "**/*.key" => r#"^.*/[^/]*\.key(/.*)?$"#.to_string(),
+            "**/[!a]*.key" => r#"^.*/[^a][^/]*\.key(/.*)?$"#.to_string(),
+            "**/[]a]*.key" => r#"^.*/[]a][^/]*\.key(/.*)?$"#.to_string(),
             // An anchored shape canonicalises its literal prefix, exactly as the
             // subpath rules do.
             "/h/.gait-*/auth.json" => {
@@ -1711,6 +1719,22 @@ pub(crate) mod sbpl {
                 '[' => {
                     out.push('[');
                     for c in chars.by_ref() {
+                        // A leading `!` in a glob class is negation, which
+                        // POSIX ERE writes as `^`; a leading `]` is a literal
+                        // `]` inside the class (it must not close it).
+                        if out.len() == 1 {
+                            if c == '!' {
+                                out.push('^');
+                                continue;
+                            }
+                            if c == ']' {
+                                // POSIX ERE also takes a `]` in first
+                                // position as a literal class member,
+                                // so it passes through unescaped.
+                                out.push(c);
+                                continue;
+                            }
+                        }
                         out.push(c);
                         if c == ']' {
                             break;
