@@ -570,7 +570,17 @@ pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
             )));
         }
         let url_ok = entry.base_url.starts_with("http://") || entry.base_url.starts_with("https://");
-        if !url_ok || entry.base_url.len() <= "https://".len() {
+        let rest = if entry.base_url.starts_with("https://") {
+            &entry.base_url["https://".len()..]
+        } else {
+            &entry.base_url["http://".len()..]
+        };
+        // The part after the scheme must begin like a host (not e.g. ":80" or " x").
+        let rest_ok = rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '[' || c == '.');
+        if !url_ok || !rest_ok {
             return Err(invalid(format!(
                 "providers entry {:?}: base_url {:?} must parse as an http or https URL",
                 entry.id, entry.base_url
@@ -714,10 +724,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
             }
             ConfigLoadPolicy::Lenient => {
                 // Lenient defaults on any invalid content, so a bad provider
-                // entry yields the default (empty) providers list and never
-                // reaches the registry install step.
+                // entry yields an empty providers list (the other settings are
+                // kept) and never reaches the registry install step.
                 if validate_providers(&config.providers).is_err() {
-                    return Ok(GaitConfig::default());
+                    let mut config = config;
+                    config.providers.clear();
+                    return Ok(config);
                 }
                 Ok(config)
             }

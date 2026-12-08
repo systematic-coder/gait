@@ -788,6 +788,14 @@ fn providers_entries_valid_and_invalid_table() {
 
     valid(r#"{"id":"studio","base_url":"http://localhost:8000/v1"}"#);
     valid(r#"{"id":"a1-b2","base_url":"https://api.example.com/v1","key_env":"A_B","requires_key":false}"#);
+    // short http URLs (shorter than the https prefix) are valid
+    valid(r#"{"id":"s","base_url":"http://a"}"#);
+
+    // scheme-terminated or hostless urls
+    invalid(r#"{"id":"studio","base_url":"http://"}"#, "http://");
+    invalid(r#"{"id":"studio","base_url":"https://"}"#, "https://");
+    invalid(r#"{"id":"studio","base_url":"http://:80"}"#, "http://:80");
+    invalid(r#"{"id":"studio","base_url":"https:// x"}"#, "https:// x");
 
     // bad id
     invalid(r#"{"id":"Studio","base_url":"https://x.example.com"}"#, "Studio");
@@ -856,12 +864,14 @@ fn lenient_load_defaults_on_a_bad_provider_entry() {
     let dir = TempDir::new().unwrap();
     std::fs::write(
         dir.path().join("gait.jsonc"),
-        r#"{"model":"m","providers":[{"id":"Bad_Id","base_url":"https://x.example.com"}]}"#,
+        r#"{"model":"m","show_thinking":true,"providers":[{"id":"Bad_Id","base_url":"https://x.example.com"}]}"#,
     )
     .unwrap();
     let cfg = load_config_with(dir.path(), ConfigLoadPolicy::Lenient)
         .expect("Lenient must NOT error on a bad provider entry");
     assert_eq!(cfg.providers, Vec::new());
+    // Only providers is defaulted; the other settings survive.
+    assert!(cfg.show_thinking);
 }
 
 #[test]
