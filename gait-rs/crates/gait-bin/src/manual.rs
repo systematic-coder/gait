@@ -660,6 +660,7 @@ mod tests {
             result_schema: None,
             show_thinking: false,
             sandbox: Default::default(),
+            providers: vec![],
         };
         let all_fields = [
             "inference",
@@ -675,6 +676,7 @@ mod tests {
             "result_schema",
             "show_thinking",
             "sandbox",
+            "providers",
         ];
         // Descriptions come from `GaitConfig`'s own doc comments via its
         // `JsonSchema` derive, so the failure mode this test guards against
