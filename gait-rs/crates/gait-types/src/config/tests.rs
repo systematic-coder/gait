@@ -837,8 +837,11 @@ fn providers_entries_valid_and_invalid_table() {
             .expect_err(&format!("{label} must be rejected"));
         let msg = format!("{err}");
         assert!(
-            msg.contains(&providers[0].id),
-            "{label}: error must name the offending entry: {msg}"
+            // The quoted ({:?}) form, not the raw id: a raw `contains` check
+            // is vacuous for the empty id (every string contains "") and
+            // weak for duplicates.
+            msg.contains(&format!("{:?}", providers[0].id)),
+            "{label}: error must name the offending entry quoted: {msg}"
         );
     }
 

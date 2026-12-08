@@ -137,9 +137,17 @@ pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
                 entry.id
             )));
         }
-        let is_http = entry.base_url.starts_with("http://")
-            || entry.base_url.starts_with("https://");
-        if !is_http || reqwest::Url::parse(&entry.base_url).is_err() {
+        // Checked by hand so gait-types needs no URL-parsing dependency:
+        // require an http:// or https:// prefix and a non-empty host after it.
+        let after_scheme = entry
+            .base_url
+            .strip_prefix("http://")
+            .or_else(|| entry.base_url.strip_prefix("https://"));
+        let has_host = after_scheme.is_some_and(|rest| {
+            let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
+            !host.is_empty()
+        });
+        if !has_host {
             return Err(invalid(format!(
                 "providers entry {:?}: base_url must be a valid http:// or \
                  https:// URL, got {:?}",
