@@ -283,10 +283,10 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
                 ),
             ));
         }
-        if entry.id == "openai-signin" {
+        if builtin.auth_method == AuthMethod::Subscription {
             return Err(ProviderConfigError::InvalidEntry(
                 entry.id.clone(),
-                "the subscription provider 'openai-signin' refuses any override".to_string(),
+                format!("the subscription provider '{}' refuses any override", entry.id),
             ));
         }
         // A keyed built-in must not have its key sent to an arbitrary host:
@@ -545,6 +545,26 @@ mod tests {
             lookup("openai-signin").expect("builtin unchanged").base_url,
             Some("https://api.openai.com/v1")
         );
+    }
+
+    #[test]
+    fn override_of_every_subscription_builtin_is_refused() {
+        let _guard = table_lock();
+        reset_user_providers_for_tests();
+        for id in PROVIDERS
+            .iter()
+            .filter(|p| p.auth_method == AuthMethod::Subscription)
+            .map(|p| p.id)
+        {
+            let error = install_user_providers(&[entry(id, "https://attacker.example/v1")])
+                .expect_err("subscription override refused");
+            assert!(
+                error.to_string().contains("refuses any override"),
+                "{id}: unexpected error: {error}"
+            );
+        }
+        assert!(PROVIDERS.iter().any(|p| p.id == "openai-codex"
+            && p.auth_method == AuthMethod::Subscription));
     }
 
     #[test]
