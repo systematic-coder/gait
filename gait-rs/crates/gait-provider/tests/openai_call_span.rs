@@ -4,13 +4,20 @@
 use concord_telemetry::testing::{capture_exclusive, span_attr, spans};
 use futures_util::StreamExt;
 use gait_provider::factory::load_provider_with_credential_and_params;
+use gait_provider::providers::install_user_providers;
 use gait_provider::telemetry::{with_call, CallContext};
+use gait_types::config::ProviderConfig;
 use gait_types::config::LlmParamsConfig;
 use gait_types::types::{Message, MessageContent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// The next unused `fake-<n>` provider id. Each call's fake server installs
+/// its own user provider, so every call in the file gets a distinct one.
+fn next_fake_id() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
 
 async fn read_request(sock: &mut tokio::net::TcpStream) {
     let mut buf = Vec::new();
@@ -96,9 +103,17 @@ async fn call(mode: Mode) -> Result<(), String> {
 
 /// `drop_after_first`: read one chunk past the opening one, then drop the stream.
 async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
+    let fake = next_fake_id();
+    let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::env::set_var("LMSTUDIO_BASE_URL", format!("http://{addr}/v1"));
+    install_user_providers(&[ProviderConfig {
+        id: id.clone(),
+        base_url: format!("http://{addr}/v1"),
+        key_env: None,
+        requires_key: Some(false),
+    }])
+    .expect("fake provider installs");
     let server = tokio::spawn(serve(listener, mode));
     let params = LlmParamsConfig {
         temperature: Some(0.5),
@@ -107,7 +122,8 @@ async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
         ..Default::default()
     };
     let provider =
-        load_provider_with_credential_and_params("lmstudio/some-model", None, &params).unwrap();
+        load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+            .unwrap();
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -116,7 +132,7 @@ async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
     let ctx = CallContext {
         session_id: "s-span".into(),
         turn_id: "t1".into(),
-        model: "lmstudio/some-model".into(),
+        model: format!("{id}/some-model"),
         inference: "studio-glm".into(),
         reasoning_effort: "low".into(),
     };
@@ -152,7 +168,6 @@ macro_rules! model_call_spans {
 
 #[tokio::test]
 async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     call(Mode::Ok).await.unwrap();
     let found = model_call_spans!();
@@ -160,7 +175,11 @@ async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
     let s = &found[0];
     let a = |k: &str| span_attr(s, k);
     assert_eq!(a("gen_ai.operation.name").as_deref(), Some("chat"));
-    assert_eq!(a("gen_ai.provider.name").as_deref(), Some("lmstudio"));
+    let provider_name = a("gen_ai.provider.name").expect("provider name on the call span");
+    assert!(
+        provider_name.starts_with("fake-"),
+        "the installed user provider names the span: {provider_name}"
+    );
     assert_eq!(a("gen_ai.request.model").as_deref(), Some("some-model"));
     assert_eq!(a("gen_ai.response.model").as_deref(), Some("served-model"));
     assert_eq!(a("gen_ai.request.temperature").as_deref(), Some("0.5"));
@@ -207,7 +226,6 @@ async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
 
 #[tokio::test]
 async fn a_failing_call_carries_its_error_class() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     assert!(call(Mode::Status(400)).await.is_err());
     let found = model_call_spans!();
@@ -228,7 +246,6 @@ async fn a_failing_call_carries_its_error_class() {
 
 #[tokio::test]
 async fn a_429_carries_error_class_and_type_on_the_call_span() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     assert!(call(Mode::Status(429)).await.is_err());
     let found = model_call_spans!();
@@ -249,7 +266,6 @@ async fn a_429_carries_error_class_and_type_on_the_call_span() {
 
 #[tokio::test]
 async fn dropping_the_stream_mid_body_still_ends_the_span() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     call_with(Mode::Stall, true).await.unwrap();
     let found = model_call_spans!();
@@ -265,7 +281,6 @@ async fn dropping_the_stream_mid_body_still_ends_the_span() {
 
 #[tokio::test]
 async fn a_real_omlx_tail_records_usage_and_server_timings() {
-    let _env = ENV.lock().await;
     let _capture = capture_exclusive();
     let tail = include_str!("fixtures/omlx_sse_tail.txt");
     let body: String = tail

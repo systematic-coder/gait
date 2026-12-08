@@ -4,13 +4,13 @@
 //! chunk is lost unless the provider holds `Done` back.
 use futures_util::StreamExt;
 use gait_provider::factory::load_provider_with_credential_and_params;
+use gait_provider::providers::install_user_providers;
+use gait_types::config::ProviderConfig;
 use gait_provider::provider::StreamChunk;
 use gait_types::config::LlmParamsConfig;
 use gait_types::types::{Message, MessageContent, Usage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
-
-static ENV: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const FINISH: &str =
     r#"data: {"choices":[{"index":0,"delta":{"content":"hi"},"finish_reason":"stop"}]}"#;
@@ -50,6 +50,13 @@ async fn serve(listener: TcpListener, sse: String, hold_open: bool) {
     let _ = sock.write_all(resp.as_bytes()).await;
 }
 
+/// The next unused `fake-<n>` provider id. Each test's fake server installs
+/// its own user provider, so every call in the file gets a distinct one.
+fn next_fake_id() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
 /// The usage a turn would total for this SSE body: stops reading at `Done`.
 async fn usage_for(lines: &[&str]) -> (u32, u32, u32) {
     run(lines, false).await.0
@@ -57,14 +64,23 @@ async fn usage_for(lines: &[&str]) -> (u32, u32, u32) {
 
 /// (usage, tool calls completed, Done count) for one served body.
 async fn run(lines: &[&str], hold_open: bool) -> ((u32, u32, u32), usize, usize) {
+    let fake = next_fake_id();
+    let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::env::set_var("LMSTUDIO_BASE_URL", format!("http://{addr}/v1"));
+    install_user_providers(&[ProviderConfig {
+        id: id.clone(),
+        base_url: format!("http://{addr}/v1"),
+        key_env: None,
+        requires_key: Some(false),
+    }])
+    .expect("fake provider installs");
     let sse: String = lines.iter().map(|l| format!("{l}\n\n")).collect();
     let server = tokio::spawn(serve(listener, sse, hold_open));
     let params = LlmParamsConfig::default();
     let provider =
-        load_provider_with_credential_and_params("lmstudio/some-model", None, &params).unwrap();
+        load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+            .unwrap();
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -103,10 +119,8 @@ fn usage(input: u32, output: u32, cached: u32) -> (u32, u32, u32) {
     (input, output, cached)
 }
 
-// The base URL is process-global environment: tests take the ENV lock.
 #[tokio::test]
 async fn usage_is_recorded_whatever_shape_the_server_sends_it_in() {
-    let _env = ENV.lock().await;
     let std_usage = r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":7}}}"#;
 
     // OpenAI's own shape: finish chunk, then a usage chunk with empty choices, then [DONE].
@@ -166,7 +180,6 @@ async fn usage_is_recorded_whatever_shape_the_server_sends_it_in() {
 
 #[tokio::test]
 async fn repeated_finish_and_usage_chunks_count_once_and_a_held_open_socket_does_not_stall() {
-    let _env = ENV.lock().await;
     let tool = r#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":null}]}"#;
     let finish = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
     let again = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
@@ -195,7 +208,6 @@ async fn repeated_finish_and_usage_chunks_count_once_and_a_held_open_socket_does
 
 #[tokio::test]
 async fn done_ends_the_stream_at_once_even_if_the_server_keeps_the_socket_open() {
-    let _env = ENV.lock().await;
     let usage_chunk = r#"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
     let started = std::time::Instant::now();
     let (usage, _, dones) = run(&[FINISH, usage_chunk, "data: [DONE]"], true).await;
@@ -209,7 +221,6 @@ async fn done_ends_the_stream_at_once_even_if_the_server_keeps_the_socket_open()
 
 #[tokio::test]
 async fn a_finish_chunk_that_already_carried_usage_does_not_wait_for_a_trailer() {
-    let _env = ENV.lock().await;
     let on_finish = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
     let started = std::time::Instant::now();
     let (usage, _, dones) = run(&[on_finish], true).await;

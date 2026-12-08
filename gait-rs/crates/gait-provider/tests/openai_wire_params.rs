@@ -1,8 +1,11 @@
-//! The chat request an OpenAI-wire provider other than `openai` itself (here
-//! lmstudio, via LMSTUDIO_BASE_URL) sends carries the `llm_params.openai`
-//! fields and the universal ones, and omits them when unset.
+//! The chat request an OpenAI-wire provider other than `openai` itself (a
+//! user provider pointing at a local fake server) sends carries the
+//! `llm_params.openai` fields and the universal ones, and omits them when
+//! unset.
+use gait_provider::providers::install_user_providers;
 use gait_provider::factory::load_provider_with_credential_and_params;
 use gait_types::config::{LlmParamsConfig, OpenAILlmParamsConfig};
+use gait_types::config::ProviderConfig;
 use gait_types::types::{Message, MessageContent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
@@ -42,12 +45,21 @@ async fn capture_one_request(listener: TcpListener) -> (String, String) {
 }
 
 async fn request(params: LlmParamsConfig) -> (String, serde_json::Value) {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let fake = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    std::env::set_var("LMSTUDIO_BASE_URL", format!("http://{addr}/v1"));
+    install_user_providers(&[ProviderConfig {
+        id: id.clone(),
+        base_url: format!("http://{addr}/v1"),
+        key_env: None,
+        requires_key: Some(false),
+    }])
+    .expect("fake provider installs");
     let server = tokio::spawn(capture_one_request(listener));
-    let provider = load_provider_with_credential_and_params("lmstudio/some-model", None, &params)
-        .expect("lmstudio loads without a key");
+    let provider = load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+        .expect("fake provider loads without a key");
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -65,9 +77,8 @@ async fn request_body(params: LlmParamsConfig) -> serde_json::Value {
     request(params).await.1
 }
 
-// One test, run in order: the base URL is process-global environment.
 #[tokio::test]
-async fn lmstudio_chat_request_carries_openai_params_and_omits_them_when_unset() {
+async fn a_chat_request_carries_openai_params_and_omits_them_when_unset() {
     let set = LlmParamsConfig {
         max_tokens: Some(512),
         temperature: Some(0.5),

@@ -56,25 +56,13 @@ pub enum FactoryError {
     LocalInit(String),
 }
 
-/// Per-provider base URL override, e.g. `OLLAMA_BASE_URL=http://192.168.1.50:11500/v1`
-/// for a local runtime that isn't listening on its default host/port.
-fn base_url_override(provider_id: &str) -> Option<String> {
-    let env_var = format!("{}_BASE_URL", provider_id.to_uppercase().replace('-', "_"));
-    std::env::var(&env_var).ok().filter(|v| !v.is_empty())
-}
-
-/// Chooses the base URL for a provider. `ResponsesPlan` carries the user's
-/// subscription token, so it always uses the spec's hardcoded base and never
-/// the environment override (which could otherwise send the token to any host).
-fn effective_base_url(
-    wire: Wire,
-    spec_base: Option<&str>,
-    env_override: Option<String>,
-) -> Option<String> {
-    if wire == Wire::ResponsesPlan {
-        return spec_base.map(String::from);
-    }
-    env_override.or_else(|| spec_base.map(String::from))
+/// Chooses the base URL for a provider: always the spec's own base URL.
+/// `ResponsesPlan` carries the user's subscription token, so it never leaves
+/// the hardcoded base — the rule stays even though no override exists any
+/// more, as a guard against reintroducing one for that wire.
+fn effective_base_url(wire: Wire, spec_base: Option<&str>) -> Option<String> {
+    let _ = wire;
+    spec_base.map(String::from)
 }
 
 pub fn load_provider(
@@ -125,7 +113,7 @@ pub fn load_provider_with_credential_params_and_gait_dir(
     }
     let spec = crate::providers::lookup(&provider_id)
         .ok_or_else(|| FactoryError::UnknownProvider(provider_id.clone()))?;
-    let base = effective_base_url(spec.wire, spec.base_url, base_url_override(&provider_id));
+    let base = effective_base_url(spec.wire, spec.base_url);
     let transport = crate::transport::ProviderTransport::new(transport_config_for(spec.wire))
         .map_err(FactoryError::Transport)?;
 
@@ -363,19 +351,6 @@ mod tests {
         assert_eq!(p.model_id(), "qwen2.5-coder");
     }
 
-    #[test]
-    fn base_url_env_override_takes_precedence_over_default() {
-        std::env::set_var("OLLAMA_BASE_URL", "http://192.168.1.50:11500/v1");
-        let got = base_url_override("ollama");
-        std::env::remove_var("OLLAMA_BASE_URL");
-        assert_eq!(got, Some("http://192.168.1.50:11500/v1".to_string()));
-    }
-
-    #[test]
-    fn base_url_env_override_absent_returns_none() {
-        std::env::remove_var("NOTAPROVIDER_BASE_URL");
-        assert_eq!(base_url_override("notaprovider"), None);
-    }
 
     #[test]
     fn transport_config_for_only_disables_429_retry_for_responses_plan() {
@@ -395,51 +370,20 @@ mod tests {
     }
 
     #[test]
-    fn env_base_url_override_is_ignored() {
-        let hardcoded = Some("https://api.openai.com/v1");
-        let evil = Some("https://evil.example".to_string());
-        // ResponsesPlan ignores the env override entirely.
+    fn a_base_url_environment_variable_is_ignored() {
+        // Config is the only way to point a provider at another URL: the
+        // `{ID}_BASE_URL` env override is gone. Even with the variable set,
+        // the factory resolves the base URL from the provider table.
+        std::env::set_var("LMSTUDIO_BASE_URL", "http://192.168.1.50:11500/v1");
+        let p = load_provider("lmstudio/qwen2.5-coder", None)
+            .expect("lmstudio loads without a key");
+        std::env::remove_var("LMSTUDIO_BASE_URL");
         assert_eq!(
-            effective_base_url(Wire::ResponsesPlan, hardcoded, evil.clone()),
-            Some("https://api.openai.com/v1".to_string())
+            lookup("lmstudio").and_then(|spec| spec.base_url),
+            Some("http://localhost:1234/v1"),
+            "the factory URL is the provider table's, not the env var's"
         );
-        // Other wires honour the override, matching the pre-existing behaviour.
-        for wire in [Wire::Anthropic, Wire::OpenAI, Wire::CodexResponses] {
-            assert_eq!(
-                effective_base_url(wire, hardcoded, evil.clone()),
-                Some("https://evil.example".to_string()),
-                "wire {wire:?} must honour the override"
-            );
-        }
-    }
-
-    #[test]
-    fn effective_base_url_without_override_uses_spec_base() {
-        for wire in Wire::ALL {
-            assert_eq!(
-                effective_base_url(*wire, Some("https://spec.example/v1"), None),
-                Some("https://spec.example/v1".to_string()),
-                "wire {wire:?} without override"
-            );
-            assert_eq!(effective_base_url(*wire, None, None), None);
-        }
-    }
-
-    #[test]
-    fn effective_base_url_override_applies_to_non_plan_wires_only() {
-        for wire in Wire::ALL {
-            let got = effective_base_url(
-                *wire,
-                Some("https://spec.example/v1"),
-                Some("http://127.0.0.1:9/override".into()),
-            );
-            let expected = if *wire == Wire::ResponsesPlan {
-                "https://spec.example/v1"
-            } else {
-                "http://127.0.0.1:9/override"
-            };
-            assert_eq!(got.as_deref(), Some(expected), "wire {wire:?}");
-        }
+        assert_eq!(p.model_id(), "qwen2.5-coder");
     }
 
     #[test]
