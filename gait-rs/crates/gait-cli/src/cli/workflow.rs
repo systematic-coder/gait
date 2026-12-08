@@ -203,7 +203,12 @@ fn write_run_id_file(path: &Path, id: &str) -> anyhow::Result<()> {
     let tmp = run_id_tmp_path(path);
     let result = std::fs::write(&tmp, id).and_then(|()| std::fs::rename(&tmp, path));
     if result.is_err() {
-        let _ = std::fs::remove_file(&tmp);
+        // The write may have failed before the temp file was created; absent is fine.
+        if let Err(err) = std::fs::remove_file(&tmp) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                gait_core::err_line!("[gait] warning: could not remove {}: {err}", tmp.display());
+            }
+        }
     }
     result.map_err(|e| CliError::failed(format!("[gait] cannot write {}: {e}", path.display())))
 }

@@ -283,11 +283,30 @@ impl TraceRepo for GitTraceRepo {
             if let Ok(wt) = repo.find_worktree(session_dir.to_str().unwrap_or("")) {
                 let mut o = git2::WorktreePruneOptions::new();
                 o.valid(true);
-                let _ = wt.prune(Some(&mut o));
+                if let Err(err) = wt.prune(Some(&mut o)) {
+                    crate::err_line!(
+                        "[gait] warning: could not prune worktree {}: {err}",
+                        session_dir.display()
+                    );
+                }
             }
-            let _ = std::fs::remove_dir_all(&session_dir);
+            if let Err(err) = std::fs::remove_dir_all(&session_dir) {
+                crate::err_line!(
+                    "[gait] warning: could not remove {}: {err}",
+                    session_dir.display()
+                );
+            }
         }
-        let _ = std::fs::remove_dir_all(crate::session::live::shell_tmp_dir(session_id));
+        let shell_tmp = crate::session::live::shell_tmp_dir(session_id);
+        if let Err(err) = std::fs::remove_dir_all(&shell_tmp) {
+            // The shell temp dir is only made when a shell ran; absent is normal.
+            if err.kind() != std::io::ErrorKind::NotFound {
+                crate::err_line!(
+                    "[gait] warning: could not remove {}: {err}",
+                    shell_tmp.display()
+                );
+            }
+        }
 
         // Delete the branch WITHOUT merging. git2's Branch::delete removes the
         // ref regardless of merge status (unlike `git branch -d`) — exactly the

@@ -86,7 +86,14 @@ pub fn kill_all() {
         }
     }
     for join in joins {
-        let _ = join.join();
+        join_stop(join);
+    }
+}
+
+/// Join one stop thread. A panicked stop thread is reported, never propagated.
+fn join_stop(join: JoinHandle<()>) {
+    if join.join().is_err() {
+        gait_core::err_line!("[gait workflow] warning: a stop thread panicked");
     }
 }
 
@@ -100,7 +107,7 @@ pub(crate) fn defer(join: JoinHandle<()>) {
 pub fn join_pending() {
     let joins: Vec<_> = locked(&PENDING).drain(..).collect();
     for join in joins {
-        let _ = join.join();
+        join_stop(join);
     }
 }
 
