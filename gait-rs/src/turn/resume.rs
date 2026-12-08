@@ -1089,6 +1089,9 @@ mod tests {
             fn model_id(&self) -> &str {
                 "test"
             }
+            fn base_url(&self) -> &str {
+                ""
+            }
             async fn stream(
                 &self,
                 _system: &str,
@@ -1274,6 +1277,9 @@ mod tests {
             fn model_id(&self) -> &str {
                 "test"
             }
+            fn base_url(&self) -> &str {
+                ""
+            }
             async fn stream(
                 &self,
                 _system: &str,
@@ -1425,6 +1431,9 @@ mod tests {
         impl Provider for TestProvider {
             fn model_id(&self) -> &str {
                 "test"
+            }
+            fn base_url(&self) -> &str {
+                ""
             }
             async fn stream(
                 &self,

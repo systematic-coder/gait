@@ -239,6 +239,9 @@ mod exec_replace_tests {
         fn model_id(&self) -> &str {
             "test"
         }
+        fn base_url(&self) -> &str {
+            ""
+        }
         async fn stream(
             &self,
             _system: &str,

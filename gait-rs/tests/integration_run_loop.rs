@@ -47,6 +47,10 @@ impl Provider for TextProvider {
     fn model_id(&self) -> &str {
         "text"
     }
+    fn base_url(&self) -> &str {
+        ""
+    }
+
     async fn stream(
         &self,
         _s: &str,

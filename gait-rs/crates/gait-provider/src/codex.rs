@@ -197,6 +197,10 @@ impl Provider for CodexResponsesProvider {
     fn model_id(&self) -> &str {
         &self.model
     }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
 }
 
 /// Body error codes with which the Codex backend says the access token is no

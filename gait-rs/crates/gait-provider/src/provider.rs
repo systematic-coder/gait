@@ -392,6 +392,11 @@ pub trait Provider: Send + Sync {
     }
 
     fn model_id(&self) -> &str;
+
+    /// The base URL this provider actually sends requests to. Test-facing:
+    /// lets the factory's tests assert on the URL the factory resolved
+    /// rather than on the registry table it came from.
+    fn base_url(&self) -> &str;
 }
 
 #[cfg(test)]

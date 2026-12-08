@@ -83,6 +83,9 @@ mod tests {
         fn model_id(&self) -> &str {
             "dummy"
         }
+        fn base_url(&self) -> &str {
+            ""
+        }
         async fn stream(
             &self,
             _system: &str,

@@ -296,6 +296,9 @@ mod tests {
         fn model_id(&self) -> &str {
             "noop"
         }
+        fn base_url(&self) -> &str {
+            ""
+        }
         async fn stream(
             &self,
             _system: &str,

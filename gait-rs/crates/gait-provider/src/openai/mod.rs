@@ -465,6 +465,10 @@ impl Provider for OpenAIProvider {
     fn model_id(&self) -> &str {
         &self.model
     }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
 }
 
 /// Lazy SSE body parser for the OpenAI-compatible streaming shape.

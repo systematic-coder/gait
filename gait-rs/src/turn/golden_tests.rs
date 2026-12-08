@@ -93,6 +93,9 @@ impl Provider for GoldenProvider {
     fn model_id(&self) -> &str {
         "golden"
     }
+    fn base_url(&self) -> &str {
+        ""
+    }
 
     async fn stream(
         &self,

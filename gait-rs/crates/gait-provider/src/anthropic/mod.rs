@@ -339,6 +339,12 @@ impl Provider for AnthropicProvider {
     fn model_id(&self) -> &str {
         &self.model
     }
+
+    fn base_url(&self) -> &str {
+        self.base_url
+            .as_deref()
+            .unwrap_or("https://api.anthropic.com/v1")
+    }
 }
 
 #[cfg(test)]

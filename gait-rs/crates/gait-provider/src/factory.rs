@@ -374,14 +374,24 @@ mod tests {
         // Config is the only way to point a provider at another URL: the
         // `{ID}_BASE_URL` env override is gone. Even with the variable set,
         // the factory resolves the base URL from the provider table.
+        // Serialized against the registry tests: they install lmstudio
+        // overrides into the same process-wide table, and this test used to
+        // race with them.
+        let _guard = crate::providers::table_lock();
+        // Start from the built-in table whatever the registry tests left
+        // behind; the assertion below is about the built-in URL.
+        crate::providers::reset_user_providers_for_tests();
         std::env::set_var("LMSTUDIO_BASE_URL", "http://192.168.1.50:11500/v1");
         let p = load_provider("lmstudio/qwen2.5-coder", None)
             .expect("lmstudio loads without a key");
         std::env::remove_var("LMSTUDIO_BASE_URL");
+        // The URL the factory actually hands the provider is the spec's, so
+        // assert on the provider's own base_url, not just on lookup — that
+        // assertion would hold even if the env read were still in place.
         assert_eq!(
-            lookup("lmstudio").and_then(|spec| spec.base_url),
-            Some("http://localhost:1234/v1"),
-            "the factory URL is the provider table's, not the env var's"
+            p.base_url(),
+            "http://localhost:1234/v1",
+            "the provider's URL is the provider table's, not the env var's"
         );
         assert_eq!(p.model_id(), "qwen2.5-coder");
     }

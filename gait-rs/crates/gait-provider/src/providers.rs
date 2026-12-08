@@ -292,16 +292,27 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
         // A keyed built-in must not have its key sent to an arbitrary host:
         // refuse plain http to a non-loopback, non-private-network URL.
         if builtin.requires_auth {
-            if let Some(host) = host_of(&entry.base_url) {
-                if !is_local_host(&host) && entry.base_url.starts_with("http://") {
-                    return Err(ProviderConfigError::InvalidEntry(
-                        entry.id.clone(),
-                        format!(
-                            "base_url {:?} sends the API key of built-in provider '{}' in clear text over plain http; use https or a loopback/private address",
-                            entry.base_url, entry.id
-                        ),
-                    ));
-                }
+            let is_plain_http = entry
+                .base_url
+                .split_once("://")
+                .is_some_and(|(scheme, _)| scheme.eq_ignore_ascii_case("http"));
+            let host = host_of(&entry.base_url).map_err(|()| {
+                ProviderConfigError::InvalidEntry(
+                    entry.id.clone(),
+                    format!(
+                        "base_url {:?} is not a parseable http(s) URL",
+                        entry.base_url
+                    ),
+                )
+            })?;
+            if is_plain_http && !is_local_host(host) {
+                return Err(ProviderConfigError::InvalidEntry(
+                    entry.id.clone(),
+                    format!(
+                        "base_url {:?} sends the API key of built-in provider '{}' in clear text over plain http; use https or a loopback/private address",
+                        entry.base_url, entry.id
+                    ),
+                ));
             }
         }
         let leaked = Box::leak(Box::new(ProviderSpec {
@@ -346,6 +357,15 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
                 ),
             ));
         }
+        if let Some(builtin) = PROVIDERS.iter().find(|p| p.env_var == Some(key_env.as_str())) {
+            return Err(ProviderConfigError::InvalidEntry(
+                entry.id.clone(),
+                format!(
+                    "key_env {:?} is the env var of built-in provider '{}'; a user entry may not name a built-in's key variable for a different URL",
+                    key_env, builtin.id
+                ),
+            ));
+        }
     }
 
     let spec = Box::leak(Box::new(ProviderSpec {
@@ -359,53 +379,60 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
     Ok(spec)
 }
 
-fn host_of(url: &str) -> Option<&str> {
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))?;
+/// Extract the host from an http(s) URL. The scheme is compared
+/// case-insensitively; an unparseable URL is an error so the plain-http
+/// guard below is never silently skipped.
+fn host_of(url: &str) -> Result<&str, ()> {
+    let (scheme, rest) = url.split_once("://").ok_or(())?;
+    if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+        return Err(());
+    }
     let end = rest.find(['/']).unwrap_or(rest.len());
     let authority = &rest[..end];
     let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let host = if host.starts_with('[') {
-        host.split_once(']').map(|(h, _)| &h[1..])?
+        host.split_once(']').map(|(h, _)| &h[1..]).ok_or(())?
     } else {
         host.split_once(':').map_or(host, |(h, _)| h)
     };
-    Some(host)
+    Ok(host)
 }
 
 fn is_local_host(host: &str) -> bool {
-    host == "localhost" || host.ends_with(".localhost") || host == "::1"
-        // IPv4 loopback: four dotted octets with the first equal to 127
-        // (covers 127.0.0.0/8, not just 127.0.0.1).
+    host == "localhost" || host.ends_with(".localhost")
+        // Everything else must be a literal IP address. DNS names never
+        // count as local, no matter what they start with.
         || host
-            .split('.')
-            .map(|part| part.parse::<u8>())
-            .collect::<Result<Vec<_>, _>>()
-            .is_ok_and(|octets| octets.len() == 4 && octets[0] == 127)
-        // Private networks: 10.0.0.0/8, 192.168.0.0/16 and the CGNAT range
-        // 100.64.0.0/10 (Tailscale and similar overlay networks live there).
-        || host.starts_with("10.")
-        || host.starts_with("100.")
-            && host
-                .split('.')
-                .nth(1)
-                .and_then(|o| o.parse::<u8>().ok())
-                .is_some_and(|o| (64..=127).contains(&o))
-        || host.starts_with("192.168.")
-        || host.starts_with("fe80:")
-        || host.starts_with("fc")
-        || host.starts_with("fd")
-        || host
-            .strip_prefix("172.")
-            .and_then(|rest| rest.split('.').next())
-            .and_then(|o| o.parse::<u8>().ok())
-            .is_some_and(|o| (16..=31).contains(&o))
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| match ip {
+                std::net::IpAddr::V4(v4) => {
+                    v4.is_loopback()
+                        // 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16
+                        || v4.is_private()
+                        // CGNAT 100.64.0.0/10 (Tailscale and similar
+                        // overlay networks live there; 100.64-127.x.x.x).
+                        || v4.octets()[0] == 100
+                            && (64..=127).contains(&v4.octets()[1])
+                }
+                std::net::IpAddr::V6(v6) => {
+                    v6.is_loopback()
+                        // fc00::/7 unique-local and fe80::/10 link-local
+                        // are address-range checks, never name prefixes.
+                        || v6.is_unique_local()
+                        || v6.is_unicast_link_local()
+                }
+            })
 }
 
 #[cfg(test)]
 pub(crate) fn reset_user_providers_for_tests() {
     user_table().lock().expect("poisoned").clear();
+}
+
+#[cfg(test)]
+pub fn table_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -468,13 +495,6 @@ mod tests {
             key_env: None,
             requires_key: None,
         }
-    }
-
-    /// The user-provider table is process-wide; serialize the tests that
-    /// reset and repopulate it.
-    fn table_lock() -> std::sync::MutexGuard<'static, ()> {
-        static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     #[test]
@@ -568,28 +588,47 @@ mod tests {
         for key_env in ["STUDIO_API_KEY", "MY_BOX_TOKEN", "XAI_COMPAT_API_KEY"] {
             install_user_providers(&[with_key(key_env)])
                 .unwrap_or_else(|e| panic!("{key_env} should be accepted: {e}"));
+            assert_eq!(
+                lookup("studio").expect("installed").env_var,
+                Some(key_env),
+                "{key_env} must become the provider's env var"
+            );
             reset_user_providers_for_tests();
         }
 
-        for key_env in [
-            "STUDIO",
-            "STUDIO_KEY",
-            "AWS_SECRET_ACCESS_KEY",
-            "GITHUB_TOKEN",
-            "GH_PAT",
-            "GOOGLE_API_KEY",
-            "AZURE_OPENAI_API_KEY",
-            "SSH_PRIVATE_KEY",
-            "GPG_PASSPHRASE",
-            "ANTHROPIC_API_KEY",
-            "OPENAI_API_KEY",
+        // Every refusal is checked against the message of the rule that must
+        // fire, so no case can pass on the strength of an unrelated
+        // rejection (a bare `contains("key_env")` matches every path).
+        for (key_env, expected) in [
+            // not a key-shaped name
+            ("STUDIO", "must end in _API_KEY or _TOKEN"),
+            ("STUDIO_KEY", "must end in _API_KEY or _TOKEN"),
+            ("AWS_SECRET_ACCESS_KEY", "must end in _API_KEY or _TOKEN"),
+            ("GPG_PASSPHRASE", "must end in _API_KEY or _TOKEN"),
+            // reserved cloud/credential prefixes
+            ("AWS_API_KEY", "reserved built-in or cloud credential"),
+            ("GITHUB_TOKEN", "reserved built-in or cloud credential"),
+            ("GH_TOKEN", "reserved built-in or cloud credential"),
+            ("GOOGLE_API_KEY", "reserved built-in or cloud credential"),
+            ("AZURE_OPENAI_API_KEY", "reserved built-in or cloud credential"),
+            ("SSH_API_KEY", "reserved built-in or cloud credential"),
+            ("GPG_API_KEY", "reserved built-in or cloud credential"),
+            ("ANTHROPIC_API_KEY", "reserved built-in or cloud credential"),
+            ("OPENAI_API_KEY", "reserved built-in or cloud credential"),
+            // built-in variables with no forbidden prefix: only the equality
+            // check against PROVIDERS[*].env_var catches these.
+            ("XAI_API_KEY", "env var of built-in provider 'xai'"),
+            ("LMSTUDIO_API_KEY", "env var of built-in provider 'lmstudio'"),
+            ("OLLAMA_API_KEY", "env var of built-in provider 'ollama'"),
+            ("TOGETHER_API_KEY", "env var of built-in provider 'togetherai'"),
+            ("OPENCODE_API_KEY", "env var of built-in provider 'opencode'"),
+            ("MINIMAX_API_KEY", "env var of built-in provider 'minimax'"),
         ] {
             let error = install_user_providers(&[with_key(key_env)])
                 .expect_err(&format!("{key_env} should be refused"));
             assert!(
-                error.to_string().contains("STUDIO")
-                    || error.to_string().contains("key_env"),
-                "unexpected error for {key_env}: {error}"
+                error.to_string().contains(expected),
+                "expected {expected:?} for {key_env}, got: {error}"
             );
             reset_user_providers_for_tests();
         }
@@ -612,6 +651,36 @@ mod tests {
             lookup("openai").expect("builtin unchanged").base_url,
             None
         );
+
+        // Lookalike public DNS names must NOT count as local hosts.
+        for url in [
+            "http://10.evil.example/v1",
+            "http://192.168.evil.example/v1",
+            "http://172.16.evil.example/v1",
+            "http://100.100.evil.example/v1",
+            "http://fcbarcelona.com/v1",
+            "http://fd.attacker.example/v1",
+            // public addresses just outside the private/CGNAT ranges
+            "http://172.32.0.1/v1",
+            "http://100.128.0.1/v1",
+            // uppercase scheme must not slip past the plain-http check
+            "HTTP://attacker.example/v1",
+            // an unparseable URL is an error, never a silent skip
+            "gopher://attacker.example/v1",
+            "not a url at all",
+        ] {
+            let error = install_user_providers(&[entry("openai", url)])
+                .expect_err(&format!("{url} must be refused"));
+            assert!(
+                error.to_string().contains("clear text")
+                    || error.to_string().contains("not a parseable"),
+                "unexpected error for {url}: {error}"
+            );
+        }
+        assert_eq!(
+            lookup("openai").expect("builtin unchanged").base_url,
+            None
+        );
     }
 
     #[test]
@@ -626,6 +695,11 @@ mod tests {
             "http://172.16.0.9:8000/v1",
             "http://100.105.134.42:8000/v1",
             "http://[::1]:8000/v1",
+            // IPv6 unique-local and link-local ranges, as addresses
+            "http://[fd00::1]:8000/v1",
+            "http://[fe80::1]:8000/v1",
+            // scheme comparison is case-insensitive
+            "HTTP://10.1.2.3:8000/v1",
         ] {
             install_user_providers(&[entry("openai", url)])
                 .unwrap_or_else(|e| panic!("{url} should be accepted: {e}"));

@@ -52,6 +52,10 @@ impl Provider for ScriptedProvider {
     fn model_id(&self) -> &str {
         "scripted"
     }
+    fn base_url(&self) -> &str {
+        ""
+    }
+
     async fn stream(
         &self,
         _s: &str,

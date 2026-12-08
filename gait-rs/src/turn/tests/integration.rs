@@ -324,6 +324,10 @@ impl Provider for MockProvider {
     fn model_id(&self) -> &str {
         "mock"
     }
+    fn base_url(&self) -> &str {
+        ""
+    }
+
     async fn stream(
         &self,
         _system: &str,
@@ -378,6 +382,10 @@ impl Provider for FakeProvider {
     fn model_id(&self) -> &str {
         "fake"
     }
+    fn base_url(&self) -> &str {
+        ""
+    }
+
     async fn stream(
         &self,
         _system: &str,

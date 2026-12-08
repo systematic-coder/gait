@@ -173,6 +173,10 @@ impl Provider for PlanResponsesProvider {
     fn model_id(&self) -> &str {
         &self.model
     }
+
+    fn base_url(&self) -> &str {
+        &self.base_url
+    }
 }
 
 pub fn map_plan_error(

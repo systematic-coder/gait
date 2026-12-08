@@ -167,6 +167,10 @@ impl Provider for LocalProvider {
     fn model_id(&self) -> &str {
         &self.model
     }
+
+    fn base_url(&self) -> &str {
+        "local"
+    }
 }
 
 #[cfg(test)]
