@@ -1234,6 +1234,7 @@ async fn run_sh_one_off(
             return Err(e);
         }
     };
+    gait_core::providers::install_user_providers(&cfg.providers)?;
     let inference_name = inference_override.or(cfg.inference).ok_or_else(|| {
         gait_ops::OpError::invalid("no inference set; select an inference".to_string())
     })?;

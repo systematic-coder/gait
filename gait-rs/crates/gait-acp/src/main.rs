@@ -26,6 +26,9 @@ use identity_crypto::PrincipalId;
 #[derive(Debug, thiserror::Error, coded_error::CodedError)]
 #[coded(namespace = "gait.acp.config")]
 enum ConfigError {
+    #[error("bad providers entry in gait.jsonc: {0}")]
+    #[coded(code = "providers_install", class = Logical)]
+    ProvidersInstall(String),
     #[error("--trusted-deliverer needs a principal id (p256:<hex>)")]
     #[coded(code = "trusted_deliverer_missing", class = Logical)]
     TrustedDelivererMissing,
@@ -247,6 +250,26 @@ fn main() -> std::process::ExitCode {
         return fatal(coded_error::into_anyhow(
             ConfigError::AttestationNeedsStateDir,
         ));
+    }
+    // Every Strict startup point installs the user providers from gait.jsonc
+    // and a bad entry is fatal: the ACP process must not run with providers
+    // its config did not sanction.
+    if let Some(state_dir) = state_dir.as_deref() {
+        match gait_core::config::load_config_with(
+            state_dir,
+            gait_core::config::ConfigLoadPolicy::Strict,
+        ) {
+            Ok(cfg) => {
+                if let Err(error) =
+                    gait_core::providers::install_user_providers(&cfg.providers)
+                {
+                    return fatal(coded_error::into_anyhow(ConfigError::ProvidersInstall(
+                        error.to_string(),
+                    )));
+                }
+            }
+            Err(error) => return fatal(error),
+        }
     }
     if require_attestation && identity.is_none() {
         return fatal(coded_error::into_anyhow(

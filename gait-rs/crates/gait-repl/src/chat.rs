@@ -191,6 +191,7 @@ pub async fn run_chat(
             return Err(anyhow::anyhow!(e));
         }
     };
+    gait_core::providers::install_user_providers(&loaded_config.providers)?;
 
     // One builder, shared by the per-session source + sink. It outlives each
     // turn within a session; `/n` replaces it so editor history stays local.

@@ -79,6 +79,7 @@ fn resolve_one_off_inference(
 ) -> anyhow::Result<gait_core::proto::gait::log::v1::Inference> {
     let config =
         gait_core::config::load_config_with(gait_dir, gait_core::config::ConfigLoadPolicy::Strict)?;
+    gait_core::providers::install_user_providers(&config.providers)?;
     let name = inference_override
         .map(str::to_owned)
         .or(config.inference)

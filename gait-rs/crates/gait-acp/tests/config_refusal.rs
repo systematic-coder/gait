@@ -116,6 +116,12 @@ impl Drop for Run {
 
 impl Run {
     fn new(model: &FakeModel) -> Self {
+        Self::with_config(model, r#"{ "inference": "fake" }"#)
+    }
+
+    /// Starts the ACP binary with `config` as its gait.jsonc, so startup-only
+    /// settings (the providers install) are in place before the first prompt.
+    fn with_config(model: &FakeModel, config: &str) -> Self {
         let tmp = tempfile::TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let gait = tmp.path().join("gait");
@@ -135,7 +141,7 @@ impl Run {
             "model: \"ollama/fake\"\ncompaction_threshold_tokens: 100000\n",
         )
         .unwrap();
-        write_good(&gait);
+        fs::write(gait.join("gait.jsonc"), config).unwrap();
         let stderr = tmp.path().join("stderr");
         let mut command = Command::new(env!("CARGO_BIN_EXE_gait-acp"));
         for name in [
@@ -420,6 +426,30 @@ fn exercise(invalid: &[u8], prompt: &str) {
     let log = logs(&run.gait);
     assert!(log.contains("turnStart"));
     assert!(log.contains("repair-and-go"));
+}
+
+#[test]
+fn acp_installs_user_providers_at_startup() {
+    let model = FakeModel::start();
+    let config = format!(
+        r#"{{ "inference": "studio", "providers": [{{ "id": "studio", "base_url": "http://127.0.0.1:{}/v1", "requires_key": false }}] }}"#,
+        model.port
+    );
+    let mut run = Run::with_config(&model, &config);
+    fs::create_dir_all(run.gait.join("inferences/studio")).unwrap();
+    fs::write(
+        run.gait.join("inferences/studio/inference.textproto"),
+        "model: \"studio/fake\"\ncompaction_threshold_tokens: 100000\n",
+    )
+    .unwrap();
+    let session = run.start_session();
+    run.send(json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"studio-prompt"}]}}));
+    let worked = run.response(2);
+    assert_eq!(
+        worked["result"]["stopReason"], "end_turn",
+        "a user provider from gait.jsonc must be installed at startup: {worked}"
+    );
+    assert_eq!(model.count(), 1);
 }
 
 #[test]

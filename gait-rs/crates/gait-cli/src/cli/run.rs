@@ -259,6 +259,8 @@ pub async fn cmd_run(
     let loaded =
         gait_core::config::load_config_with(&gait_dir, gait_core::config::ConfigLoadPolicy::Strict)
             .map_err(|e| CliError::failed_with("[gait] error", e))?;
+    gait_core::providers::install_user_providers(&loaded.providers)
+        .map_err(|e| CliError::failed_with("[gait] error", e))?;
     let config = apply_cli_overrides(loaded, &args);
 
     // `--mode <name>` activates a mode overlay for this run by appending a

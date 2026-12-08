@@ -249,6 +249,7 @@ async fn run_plain_loop(
             return Err(e);
         }
     };
+    gait_core::providers::install_user_providers(&loaded_config.providers)?;
 
     let mut session_id = session_id.unwrap_or_else(gait_core::session::new_session_id);
     let shared: Shared = Rc::new(RefCell::new(PlainState {

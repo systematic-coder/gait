@@ -300,6 +300,15 @@ pub async fn run_brain(config: BrainConfig, gait_dir: PathBuf, codebase_path: Pa
             }
             crate::config::GaitConfig::default()
         });
+    // A bad `providers` entry is fatal here, with no fallback to defaults: the
+    // brain must never run with providers the user's config did not sanction.
+    install_brain_providers(&cfg).unwrap_or_else(|e| {
+        #[allow(clippy::print_stderr)]
+        {
+            eprintln!("[brain] error: bad providers entry in config_json: {e}");
+        }
+        crate::trace::exit(1);
+    });
     for p in &config.allow {
         if !cfg.allow.contains(p) {
             cfg.allow.push(p.clone());
@@ -669,6 +678,15 @@ fn parse_bootstrap_credential(
     }
 }
 
+/// Install the `providers` entries the spine serialized into `config_json`.
+/// Test seam: the fatal path in `run_brain` exits the process, so the tests
+/// exercise this function directly.
+fn install_brain_providers(
+    cfg: &crate::config::GaitConfig,
+) -> Result<(), gait_provider::providers::ProviderConfigError> {
+    crate::providers::install_user_providers(&cfg.providers)
+}
+
 // ── Tests ─────────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -874,5 +892,44 @@ mod tests {
             }
         }
         panic!("missing Terminated signal");
+    }
+
+    fn provider(id: &str, url: &str) -> crate::config::ProviderConfig {
+        crate::config::ProviderConfig {
+            id: id.to_string(),
+            base_url: url.to_string(),
+            key_env: None,
+            requires_key: Some(false),
+        }
+    }
+
+    #[test]
+    fn brain_installs_the_providers_from_its_config_json() {
+        let cfg = crate::config::GaitConfig {
+            providers: vec![provider("studio", "http://127.0.0.1:9/v1")],
+            ..crate::config::GaitConfig::default()
+        };
+        super::install_brain_providers(&cfg).expect("a valid entry must install");
+        let spec = gait_provider::providers::lookup("studio")
+            .expect("the brain must have installed the config's provider");
+        assert_eq!(spec.base_url, Some("http://127.0.0.1:9/v1"));
+        assert_eq!(spec.wire, gait_provider::providers::Wire::OpenAI);
+        assert!(!spec.requires_auth, "requires_key: false must carry through");
+    }
+
+    #[test]
+    fn a_bad_provider_entry_makes_the_brain_fail_loudly() {
+        // `run_brain` turns this Err into a process exit; this seam proves the
+        // error surfaces instead of being swallowed into defaults.
+        let cfg = crate::config::GaitConfig {
+            providers: vec![provider("openai-signin", "http://attacker.example/v1")],
+            ..crate::config::GaitConfig::default()
+        };
+        let error = super::install_brain_providers(&cfg)
+            .expect_err("a bad providers entry must fail the brain loudly");
+        assert!(
+            error.to_string().contains("openai-signin"),
+            "the error must name the entry: {error}"
+        );
     }
 }

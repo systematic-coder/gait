@@ -579,6 +579,9 @@ fn local_deny_policy_with(
         read.subpaths.push(path.clone());
         write.subpaths.push(path);
     }
+    // The gait dir's gait.jsonc sets `providers` (keyed endpoints): the sealed
+    // hand may never write it, so an agent cannot redirect a provider.
+    write.subpaths.push(gait_dir.join("gait.jsonc"));
     Ok((read, write))
 }
 
@@ -1226,6 +1229,16 @@ mod tests {
         let root = dir.path().join("identity-root").join("root.jwk.json");
         assert!(classify_denial_by_path(&root, &read).is_some());
         assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &read).is_none());
+    }
+
+    #[test]
+    fn the_sealed_hand_cannot_write_the_gait_dir_gait_jsonc() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let (_read, write) =
+            local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
+        assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write).is_some());
+        assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &write).is_none());
     }
 
     #[test]
