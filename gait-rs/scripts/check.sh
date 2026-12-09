@@ -44,6 +44,14 @@ if grep -R --include='*.rs' -n 'process::exit' crates/gait-cli/src crates/gait-r
     exit 1
 fi
 
+# Plans and specs live outside the code repo (~/Documents/Agents/active/{plans,specs}/<repo>/).
+# .gitignore keeps plans, specs and superpowers directories (any depth) out of the index;
+# this fails if one was added anyway. The `:(top)` pathspec covers the whole repo, not only gait-rs.
+if git ls-files -- ':(top,glob)**/superpowers/**' ':(top,glob)**/plans/**' ':(top,glob)**/specs/**' | grep .; then
+    echo "plans/specs/superpowers files are tracked (listed above); keep them in ~/Documents/Agents/active/, not in the repo" >&2
+    exit 1
+fi
+
 no_telemetry=()
 for crate in gait-types gait-proto gait-platform gait-sandbox gait-codemode-js gait-turn-runner; do
     no_telemetry+=(-p "$crate")
