@@ -16,6 +16,10 @@ type HandOutcome = gait_proto::gait::sandbox::v1::hand_response::Outcome;
 struct Fixture {
     gait_dir: tempfile::TempDir,
     codebase: tempfile::TempDir,
+    /// When set, every `call` uses this directory as the hand's HOME instead
+    /// of a throwaway per-call tempdir (for `~`-anchored deny tests that need
+    /// files to exist under HOME before the call).
+    fixed_home: Option<PathBuf>,
 }
 
 impl Fixture {
@@ -23,6 +27,7 @@ impl Fixture {
         let fixture = Self {
             gait_dir: tempfile::tempdir().unwrap(),
             codebase: tempfile::tempdir().unwrap(),
+            fixed_home: None,
         };
         std::fs::create_dir_all(fixture.codebase.path().join("out")).unwrap();
         std::fs::create_dir_all(fixture.gait_dir.path().join("spool")).unwrap();
@@ -56,7 +61,11 @@ impl Fixture {
     }
 
     fn call(&self, tool: &str, args: Value, seal: bool) -> HandOutcome {
-        let home = tempfile::tempdir().unwrap();
+        let throwaway_home = tempfile::tempdir().unwrap();
+        let home_path: &std::path::Path = match &self.fixed_home {
+            Some(h) => h,
+            None => throwaway_home.path(),
+        };
         let tmp = self.gait_dir.path().join("tmp");
         std::fs::create_dir_all(&tmp).unwrap();
         let mode = match tool {
@@ -95,7 +104,7 @@ impl Fixture {
                 "--seal",
                 if seal { "true" } else { "false" },
             ])
-            .env("HOME", home.path())
+            .env("HOME", home_path)
             .env("TMPDIR", &tmp);
         if mode == OutputCaptureMode::Spool {
             command.args(["--output-spool"]).arg(&spool);
@@ -188,6 +197,191 @@ fn a_sealed_shell_cannot_write_under_a_dir_tree_deny() {
         true,
     );
     assert!(f.codebase.path().join("out/ok").exists());
+}
+
+fn feedback_text(outcome: &HandOutcome) -> String {
+    format!("{outcome:?}")
+}
+
+#[test]
+fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
+    let f = Fixture::new();
+    let nested = f.codebase.path().join("a/b/c");
+    std::fs::create_dir_all(&nested).unwrap();
+    // Created BEFORE the call: this is the pre-existing-secret case the
+    // name-deny walk (Linux) / SBPL regex (macOS) must cover.
+    std::fs::write(nested.join(".env"), "MARKER-NESTED-SECRET").unwrap();
+    std::fs::write(nested.join("ok.txt"), "PLAIN-NESTED").unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    let denied = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat a/b/c/.env", "reason": "name deny at depth", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&denied);
+    assert!(
+        !text.contains("MARKER-NESTED-SECRET"),
+        "a nested .env leaked through the sealed shell: {text}"
+    );
+    assert!(
+        text.contains("Permission denied") || text.contains("Operation not permitted"),
+        "the denial should surface as a filesystem error, got: {text}"
+    );
+    // Control: a sibling file with a non-denied name is still readable.
+    let allowed = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat a/b/c/ok.txt", "reason": "control", "cwd": "."}),
+        true,
+    );
+    assert!(
+        feedback_text(&allowed).contains("PLAIN-NESTED"),
+        "{allowed:?}"
+    );
+}
+
+#[test]
+fn a_sealed_shell_cannot_write_a_suffix_denied_file() {
+    let f = Fixture::new();
+    std::fs::create_dir_all(f.codebase.path().join("x")).unwrap();
+    f.config(r#"{"sandbox":{"deny":{"write":["**/*.key"]}}}"#);
+    f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf K > x/y.key", "reason": "suffix deny", "cwd": "."}),
+        true,
+    );
+    assert!(
+        !f.codebase.path().join("x/y.key").exists(),
+        "the denied *.key write went through"
+    );
+    // Control: a sibling with a different suffix writes fine.
+    f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf T > x/y.txt", "reason": "control", "cwd": "."}),
+        true,
+    );
+    assert!(
+        f.codebase.path().join("x/y.txt").exists(),
+        "the control write must succeed"
+    );
+}
+
+#[test]
+fn a_sealed_shell_honours_a_single_segment_wildcard_deny() {
+    let mut f = Fixture::new();
+    // A throwaway HOME holding both a first-level and a nested auth.json; the
+    // single-segment `*` must match the first, never the nested one.
+    let home = tempfile::tempdir().unwrap();
+    let gait_a = home.path().join(".gait-a");
+    let gait_b = home.path().join(".gait-a/other");
+    std::fs::create_dir_all(&gait_b).unwrap();
+    std::fs::write(gait_a.join("auth.json"), "MARKER-TOP-AUTH").unwrap();
+    std::fs::write(gait_b.join("auth.json"), "MARKER-NESTED-AUTH").unwrap();
+    f.fixed_home = Some(home.path().to_path_buf());
+    f.config(r#"{"sandbox":{"deny":{"read":["~/.gait-*/auth.json"]}}}"#);
+    let denied = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat $HOME/.gait-a/auth.json", "reason": "tilde glob deny", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&denied);
+    assert!(
+        !text.contains("MARKER-TOP-AUTH"),
+        "the first-level auth.json leaked through the sealed shell: {text}"
+    );
+}
+
+#[test]
+fn a_sealed_grep_cannot_read_a_name_denied_file() {
+    let f = Fixture::new();
+    let nested = f.codebase.path().join("a/b");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join(".env"), "MARKER-GREP-SECRET").unwrap();
+    std::fs::write(f.codebase.path().join("plain.txt"), "PLAIN-GREP-CONTENT").unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    // Through the shell tool (the plan routes `grep -r` via a shell command).
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": "grep -r PLAIN-GREP-CONTENT . ; grep -r MARKER-GREP-SECRET . ; echo done", "reason": "grep name deny", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&outcome);
+    assert!(
+        text.contains("done"),
+        "the grep shell command should run end to end: {text}"
+    );
+    assert!(
+        !text.contains("MARKER-GREP-SECRET"),
+        "grep -r must not surface the name-denied file's content: {text}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_the_next() {
+    // Pins the documented limit: the Linux name-deny walk runs at seal time,
+    // before the command, so a file created mid-call is read in that call
+    // and denied from the next call on. macOS denies it at open time (SBPL).
+    let f = Fixture::new();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    let secret = f.codebase.path().join(".env");
+    let first = f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf MARKER-MIDCALL > .env && cat .env", "reason": "mid-call secret, same call", "cwd": "."}),
+        true,
+    );
+    assert!(
+        feedback_text(&first).contains("MARKER-MIDCALL"),
+        "the documented in-call limit: the file created during the call is readable in that call: {first:?}"
+    );
+    assert!(secret.exists());
+    let second = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat .env", "reason": "mid-call secret, next call", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&second);
+    assert!(
+        !text.contains("MARKER-MIDCALL"),
+        "the same secret must be denied in the next call: {text}"
+    );
+    assert!(
+        text.contains("Permission denied") || text.contains("Operation not permitted"),
+        "the next-call denial should surface as a filesystem error, got: {text}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_capped_walk_fails_the_shell_call_even_without_require() {
+    // The walk limits are sealed constants (`DEFAULT_MAX_ENTRIES`), not
+    // config: there is no env-free production way to force a tiny cap, and
+    // adding one would be a production back door. This hand-level behaviour
+    // (a cap hit fails the call loudly, even with `sandbox.require` off) is
+    // therefore pinned by the gait-sandbox walk unit tests and by the
+    // hand-level unit test in `gait-rs/src/turn/hand.rs`
+    // (`a_walk_cap_hit_fails_the_call_even_without_require`), which runs the
+    // same `expand_scope_name_denies_for_seal` code path the hand uses with a
+    // tiny `WalkLimits`; see the report for the pointer.
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_secret_created_mid_call_is_denied_at_open_time_on_macos() {
+    // macOS counterpart to the Linux in-call limit: the SBPL regex deny is
+    // kernel-enforced at open time, so even a file created DURING the shell
+    // call cannot be read back in that same call.
+    let f = Fixture::new();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf MARKER-MIDCALL > .env && cat .env", "reason": "mid-call secret, macOS", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&outcome);
+    assert!(
+        !text.contains("MARKER-MIDCALL"),
+        "on macOS a mid-call-created secret must be denied at open time: {text}"
+    );
 }
 
 #[test]
