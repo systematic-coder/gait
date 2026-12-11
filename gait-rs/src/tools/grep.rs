@@ -189,12 +189,13 @@ fn regex_search(
     include: Option<&str>,
     output_path: &std::path::Path,
     excluded_root: &std::path::Path,
-) -> anyhow::Result<bool> {
+) -> anyhow::Result<(bool, usize)> {
     let re =
         regex::Regex::new(pattern).map_err(|e| anyhow::anyhow!("Invalid regex pattern: {e}"))?;
     let include = compile_include(include)?;
     let mut output = std::io::BufWriter::new(std::fs::File::create(output_path)?);
     let mut found = false;
+    let mut skipped = 0usize;
     let search_root = if search_path.is_dir() {
         search_path
     } else {
@@ -217,14 +218,18 @@ fn regex_search(
         let content = match std::fs::read_to_string(path) {
             Ok(content) => content,
             // Binary files are not text; a permission-denied file is one the
-            // sandbox withholds by name, and is skipped as the design intends.
+            // sandbox withholds by name. Skipping it must not fail the whole
+            // grep, but it is counted so the result can say so.
             Err(error)
                 if matches!(
                     error.kind(),
                     std::io::ErrorKind::InvalidData | std::io::ErrorKind::PermissionDenied
                 ) =>
             {
-                continue
+                if error.kind() == std::io::ErrorKind::PermissionDenied {
+                    skipped += 1;
+                }
+                continue;
             }
             Err(error) => {
                 anyhow::bail!("grep could not read {}: {error}", path.display())
@@ -238,7 +243,7 @@ fn regex_search(
         }
     }
     output.flush()?;
-    Ok(found)
+    Ok((found, skipped))
 }
 
 fn grep_error_result(
@@ -318,6 +323,9 @@ impl Tool for GrepTool {
             &excluded_root,
         )
         .await;
+        // Set only by the fallback engine; rg gives no count of the files it
+        // could not read, so the skip trailer is fallback-only.
+        let mut skipped = 0usize;
         let found = match rg_result {
             Err(error) => return grep_error_result(&output_path, &error),
             Ok(result) => match result {
@@ -329,22 +337,51 @@ impl Tool for GrepTool {
                     &output_path,
                     &excluded_root,
                 ) {
-                    Ok(found) => found,
+                    Ok((found, skipped_in_walk)) => {
+                        skipped = skipped_in_walk;
+                        found
+                    }
                     Err(error) => return grep_error_result(&output_path, &error),
                 }, // rg unavailable/errored — fall back
             },
         };
+        // Files the sandbox withheld by name are skipped, never silently: the
+        // count is reported as one final line, with or without matches.
+        let trailer = (skipped > 0).then(|| {
+            format!("[grep] {skipped} files were not readable under the sandbox and were skipped.")
+        });
 
         if !found {
-            crate::tools::archive_text(output_path, "No files found")
+            let mut no_match = String::from("No files found");
+            if let Some(trailer) = &trailer {
+                no_match.push('\n');
+                no_match.push_str(trailer);
+            }
+            // The finalize pipeline replaces the model text with the spooled
+            // file contents, so the trailer must live in the file as well as
+            // the returned string.
+            crate::tools::archive_text(output_path, &no_match)
                 .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
-            return Ok(Value::String("No files found".into()));
+            return Ok(Value::String(no_match));
         }
 
+        if let Some(trailer) = &trailer {
+            let mut output = std::fs::OpenOptions::new()
+                .append(true)
+                .open(&output_path)
+                .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
+            // Matches are written with `writeln!`, so the file already ends in
+            // a newline and the trailer lands as its last line.
+            writeln!(output, "{trailer}")
+                .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
+        }
+        let tail = trailer
+            .map(|trailer| format!("\n{trailer}"))
+            .unwrap_or_default();
         crate::tools::full_output_for_existing(output_path.clone())
             .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
         Ok(Value::String(format!(
-            "[grep output captured at {}]",
+            "[grep output captured at {}]{tail}",
             output_path.display()
         )))
     }
@@ -567,14 +604,17 @@ mod tests {
         std::fs::write(output_root.join("old.rs"), "needle").unwrap();
         let output_path = output_root.join("grep.txt");
 
-        assert!(regex_search(
-            "needle",
-            dir.path(),
-            Some("*.rs"),
-            &output_path,
-            &output_root,
-        )
-        .unwrap());
+        assert!(
+            regex_search(
+                "needle",
+                dir.path(),
+                Some("*.rs"),
+                &output_path,
+                &output_root,
+            )
+            .unwrap()
+            .0
+        );
 
         let output = std::fs::read_to_string(output_path).unwrap();
         assert!(output.contains("keep.rs"));
@@ -591,18 +631,76 @@ mod tests {
         std::fs::write(dir.path().join("skip.js"), "needle").unwrap();
         let output_path = dir.path().join("grep.txt");
 
-        assert!(regex_search(
-            "needle",
-            dir.path(),
-            Some("*.{ts,tsx}"),
-            &output_path,
-            &output_root,
-        )
-        .unwrap());
+        assert!(
+            regex_search(
+                "needle",
+                dir.path(),
+                Some("*.{ts,tsx}"),
+                &output_path,
+                &output_root,
+            )
+            .unwrap()
+            .0
+        );
 
         let output = std::fs::read_to_string(output_path).unwrap();
         assert!(output.contains("one.ts"));
         assert!(output.contains("two.tsx"));
         assert!(!output.contains("skip.js"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn skipped_unreadable_files_are_counted_in_the_result() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("open.txt"), "needle").unwrap();
+        let secret = dir.path().join("secret.txt");
+        std::fs::write(&secret, "needle").unwrap();
+        std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let output_root = dir.path().join("excluded");
+        let output_path = dir.path().join("grep.txt");
+
+        // Fallback engine: the unreadable file is skipped but counted.
+        let (found, skipped) =
+            regex_search("needle", dir.path(), None, &output_path, &output_root).unwrap();
+        assert!(found);
+        assert_eq!(skipped, 1, "the unreadable file must be counted");
+
+        // End-to-end: only when rg is absent does execute take the fallback,
+        // and then the result text must carry the skip trailer.
+        if tokio::process::Command::new("rg")
+            .arg("--version")
+            .output()
+            .await
+            .is_ok()
+        {
+            eprintln!("rg present; end-to-end trailer check skipped");
+            return;
+        }
+        let result = execute_finalized(&dir, serde_json::json!({ "pattern": "needle" })).await;
+        let text = result.as_str().unwrap();
+        assert!(
+            // The finalize pipeline replaces the tool text with the spooled
+            // file contents (plus a "[full output: ...]" note), so assert on
+            // the trailer line itself, after the matches.
+            text.contains("[grep] 1 files were not readable under the sandbox and were skipped."),
+            "got: {text}"
+        );
+        assert!(text.contains("open.txt:1:needle"), "got: {text}");
+    }
+
+    #[test]
+    fn a_directory_walk_failure_is_still_an_error() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let output_path = dir.path().join("grep.txt");
+
+        let result = regex_search("needle", &missing, None, &output_path, &dir.path());
+        let error = result.expect_err("a walk failure must be an error, not an empty result");
+        assert!(
+            error.to_string().contains("grep walk failed"),
+            "error should explain the walk failure: {error}"
+        );
     }
 }
