@@ -287,6 +287,8 @@ fn path_is_granted(path: &Path, scope: &SandboxScope, dimension: &str) -> bool {
     if scope.read_all && dimension == "read" {
         return true;
     }
+    // One shared cleaned path (so `..` cannot step out of a granted root).
+    let path = gait_sandbox::sandbox::clean_target(Path::new("/"), path);
     let under_any = |roots: &[PathBuf]| roots.iter().any(|r| path.starts_with(r));
     match dimension {
         "read" => {
