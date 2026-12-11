@@ -462,7 +462,12 @@ message RunSummary {
 }
 message RunComplete { RunEndState final_state = 1; RunSummary summary = 2; }
 message RunCancelled { RunEndState final_state = 1; }
-message RunFailed { RunEndState final_state = 1; }
+message RunFailed {
+  RunEndState final_state = 1;
+  optional string error_code = 2;
+  optional string error_class = 3;
+  optional string message = 4;
+}
 message RunResult {
   string run_id = 1;
   repeated TurnResult turns = 2;

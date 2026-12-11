@@ -285,11 +285,9 @@ fn repair_incomplete_tail(
                 scope,
             )?;
         }
-        Outcome::Failed(_) => {
+        Outcome::Failed(failed) => {
             log.append_body(
-                crate::proto::events::run_failed(pb::RunFailed {
-                    final_state: Some(final_state),
-                }),
+                crate::proto::events::run_failed(run_failed_event(final_state, &failed)),
                 scope,
             )?;
         }
@@ -397,6 +395,20 @@ pub(crate) fn latest_active_run(events: &[Event]) -> anyhow::Result<Option<Activ
         turns,
         start_seq: start_event.seq,
     }))
+}
+
+/// The run-level failure event, carrying the reason of the final turn's
+/// failure so the exit path can decode it back into a coded error.
+pub(crate) fn run_failed_event(
+    final_state: pb::RunEndState,
+    failed: &pb::TurnFailed,
+) -> pb::RunFailed {
+    pb::RunFailed {
+        final_state: Some(final_state),
+        error_code: failed.error_code.clone(),
+        error_class: failed.error_class.clone(),
+        message: Some(failed.message.clone()),
+    }
 }
 
 pub(crate) fn fold_run_result(events: &[Event], run: u32) -> anyhow::Result<pb::RunResult> {
@@ -597,6 +609,57 @@ mod tests {
     use super::*;
     use crate::proto::envelope::{mint, EventScope};
     use tempfile::TempDir;
+
+    #[test]
+    fn run_failed_copies_the_turn_failure_reason() {
+        let failed = pb::TurnFailed {
+            reason: "error".into(),
+            message: "request failed".into(),
+            error_code: Some("gait.provider.timeout".into()),
+            error_class: Some("transient".into()),
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        assert_eq!(event.error_code.as_deref(), Some("gait.provider.timeout"));
+        assert_eq!(event.error_class.as_deref(), Some("transient"));
+        assert_eq!(event.message.as_deref(), Some("request failed"));
+    }
+
+    #[test]
+    fn run_failed_reason_parses_back_into_a_coded_error() {
+        let failed = pb::TurnFailed {
+            reason: "error".into(),
+            message: "request failed".into(),
+            error_code: Some("gait.provider.timeout".into()),
+            error_class: Some("transient".into()),
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        let error = coded_error::from_remote(
+            event.error_code.as_deref(),
+            event
+                .error_class
+                .as_deref()
+                .and_then(|class| class.parse().ok()),
+            event.message.clone().unwrap_or_default(),
+        );
+        assert_eq!(
+            coded_error::facts_anyhow(&error).code,
+            "gait.provider.timeout"
+        );
+    }
+
+    #[test]
+    fn a_turn_failure_without_a_code_leaves_error_code_and_class_unset() {
+        let failed = pb::TurnFailed {
+            reason: "coordinator_recovery".into(),
+            message: "recovered".into(),
+            error_code: None,
+            error_class: None,
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        assert_eq!(event.error_code, None);
+        assert_eq!(event.error_class, None);
+        assert_eq!(event.message.as_deref(), Some("recovered"));
+    }
 
     fn push(events: &mut Vec<Event>, body: pb::event::Body, scope: EventScope) {
         events.push(mint(body, events.last(), scope));

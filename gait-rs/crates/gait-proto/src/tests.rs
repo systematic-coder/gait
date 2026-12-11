@@ -464,6 +464,42 @@ fn turn_failed_with_code_round_trips() {
     assert_eq!(back, failed);
 }
 
+#[test]
+fn run_failed_reason_round_trips() {
+    use super::gait::log::v1::RunFailed;
+    let failed = RunFailed {
+        final_state: None,
+        error_code: Some("gait.provider.timeout".into()),
+        error_class: Some("transient".into()),
+        message: Some("request failed".into()),
+    };
+    let value = serde_json::to_value(&failed).expect("serialize");
+    assert_eq!(value["errorCode"], json!("gait.provider.timeout"));
+    assert_eq!(value["errorClass"], json!("transient"));
+    assert_eq!(value["message"], json!("request failed"));
+    let back: RunFailed = serde_json::from_value(value).expect("deserialize");
+    assert_eq!(back, failed);
+    let bytes = prost::Message::encode_to_vec(&failed);
+    let decoded: RunFailed = prost::Message::decode(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, failed);
+}
+
+#[test]
+fn run_failed_without_a_reason_omits_the_fields() {
+    use super::gait::log::v1::RunFailed;
+    let failed = RunFailed {
+        final_state: None,
+        error_code: None,
+        error_class: None,
+        message: None,
+    };
+    let value = serde_json::to_value(&failed).expect("serialize");
+    assert_eq!(value, json!({}));
+    let bytes = prost::Message::encode_to_vec(&failed);
+    let decoded: RunFailed = prost::Message::decode(bytes.as_slice()).unwrap();
+    assert_eq!(decoded, failed);
+}
+
 // ============================================================================
 // workflow.v1 additive fields: NodeError.kind and WorkflowStart.script_*
 // ============================================================================

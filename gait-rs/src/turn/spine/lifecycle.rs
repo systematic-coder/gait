@@ -632,11 +632,11 @@ fn settle_turn(
                         scope,
                     )?;
                 }
-                Outcome::Failed(_) => {
+                Outcome::Failed(failed) => {
                     log.append_body(
-                        crate::proto::events::run_failed(pb::RunFailed {
-                            final_state: Some(final_state),
-                        }),
+                        crate::proto::events::run_failed(
+                            crate::turn::run_lifecycle::run_failed_event(final_state, failed),
+                        ),
                         scope,
                     )?;
                 }
