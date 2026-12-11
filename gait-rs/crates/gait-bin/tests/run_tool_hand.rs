@@ -188,6 +188,7 @@ fn returned_tool_rejects_a_supplied_spool_target() {
 #[test]
 fn shell_output_and_tmpdir_survive_the_hand_subprocess() {
     let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     let session_id = "sshell-output";
     let outputs = gait_state::session::live::outputs_dir(dir.path(), session_id);
     let process_tmp = outputs.join("process/integration");
@@ -242,6 +243,7 @@ fn shell_output_and_tmpdir_survive_the_hand_subprocess() {
             "--output-spool",
             output_spool.to_str().unwrap(),
         ])
+        .env("HOME", home.path())
         .env("TMPDIR", &process_tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -271,6 +273,7 @@ fn shell_output_and_tmpdir_survive_the_hand_subprocess() {
 #[test]
 fn detached_shell_keeps_its_inherited_session_tmpdir_after_hand_exit() {
     let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
     let session_id = "sdetached-output";
     let outputs = gait_state::session::live::outputs_dir(dir.path(), session_id);
     let process_tmp = outputs.join("process/detached-integration");
@@ -328,6 +331,7 @@ fn detached_shell_keeps_its_inherited_session_tmpdir_after_hand_exit() {
             "--output-spool",
             output_spool.to_str().unwrap(),
         ])
+        .env("HOME", home.path())
         .env("TMPDIR", &process_tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

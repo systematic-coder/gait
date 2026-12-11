@@ -35,6 +35,13 @@ impl Fixture {
         fixture
     }
 
+    /// The full output of the last spooled `tool` call. A spooling hand returns
+    /// only `[exit N] [cwd]` metadata in Feedback; stdout and stderr live here.
+    fn spooled(&self, tool: &str) -> String {
+        std::fs::read_to_string(self.gait_dir.path().join("spool").join(format!("{tool}.out")))
+            .unwrap()
+    }
+
     fn config(&self, bytes: impl AsRef<[u8]>) {
         std::fs::write(self.gait_dir.path().join("gait.jsonc"), bytes).unwrap();
     }
@@ -219,13 +226,15 @@ fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
         true,
     );
     let text = feedback_text(&denied);
+    let output = f.spooled("shell");
+    assert!(text.contains("[exit 1]"), "the denied cat must exit 1: {text}");
     assert!(
-        !text.contains("MARKER-NESTED-SECRET"),
-        "a nested .env leaked through the sealed shell: {text}"
+        !output.contains("MARKER-NESTED-SECRET"),
+        "a nested .env leaked through the sealed shell: {output}"
     );
     assert!(
-        text.contains("Permission denied") || text.contains("Operation not permitted"),
-        "the denial should surface as a filesystem error, got: {text}"
+        output.contains("Permission denied") || output.contains("Operation not permitted"),
+        "the denial should surface as a filesystem error, got: {output}"
     );
     // Control: a sibling file with a non-denied name is still readable.
     let allowed = f.call(
@@ -234,7 +243,7 @@ fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
         true,
     );
     assert!(
-        feedback_text(&allowed).contains("PLAIN-NESTED"),
+        f.spooled("shell").contains("PLAIN-NESTED"),
         "{allowed:?}"
     );
 }
@@ -243,24 +252,29 @@ fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
 fn a_sealed_shell_cannot_write_a_suffix_denied_file() {
     let f = Fixture::new();
     std::fs::create_dir_all(f.codebase.path().join("x")).unwrap();
+    // Created BEFORE the call: the Linux name-deny walk runs at seal time and
+    // can only deny names that already exist (see the mid-call test). A new
+    // `*.key` created during the call is outside what Linux can enforce.
+    std::fs::write(f.codebase.path().join("x/y.key"), "ORIGINAL-KEY").unwrap();
     f.config(r#"{"sandbox":{"deny":{"write":["**/*.key"]}}}"#);
     f.call(
         "shell",
         serde_json::json!({"cmd": "printf K > x/y.key", "reason": "suffix deny", "cwd": "."}),
         true,
     );
-    assert!(
-        !f.codebase.path().join("x/y.key").exists(),
+    assert_eq!(
+        std::fs::read_to_string(f.codebase.path().join("x/y.key")).unwrap(),
+        "ORIGINAL-KEY",
         "the denied *.key write went through"
     );
     // Control: a sibling with a different suffix writes fine.
     f.call(
         "shell",
-        serde_json::json!({"cmd": "printf T > x/y.txt", "reason": "control", "cwd": "."}),
+        serde_json::json!({"cmd": "printf T > out/y.txt", "reason": "control", "cwd": "."}),
         true,
     );
     assert!(
-        f.codebase.path().join("x/y.txt").exists(),
+        f.codebase.path().join("out/y.txt").exists(),
         "the control write must succeed"
     );
 }
@@ -305,13 +319,14 @@ fn a_sealed_grep_cannot_read_a_name_denied_file() {
         true,
     );
     let text = feedback_text(&outcome);
+    let output = f.spooled("shell");
     assert!(
-        text.contains("done"),
-        "the grep shell command should run end to end: {text}"
+        output.contains("done"),
+        "the grep shell command should run end to end: {output}"
     );
     assert!(
-        !text.contains("MARKER-GREP-SECRET"),
-        "grep -r must not surface the name-denied file's content: {text}"
+        !output.contains("MARKER-GREP-SECRET") && !text.contains("MARKER-GREP-SECRET"),
+        "grep -r must not surface the name-denied file's content: {output}"
     );
 }
 
@@ -330,7 +345,7 @@ fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_t
         true,
     );
     assert!(
-        feedback_text(&first).contains("MARKER-MIDCALL"),
+        f.spooled("shell").contains("MARKER-MIDCALL"),
         "the documented in-call limit: the file created during the call is readable in that call: {first:?}"
     );
     assert!(secret.exists());
@@ -340,13 +355,15 @@ fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_t
         true,
     );
     let text = feedback_text(&second);
+    let output = f.spooled("shell");
+    assert!(text.contains("[exit 1]"), "the denied cat must exit 1: {text}");
     assert!(
-        !text.contains("MARKER-MIDCALL"),
-        "the same secret must be denied in the next call: {text}"
+        !output.contains("MARKER-MIDCALL"),
+        "the same secret must be denied in the next call: {output}"
     );
     assert!(
-        text.contains("Permission denied") || text.contains("Operation not permitted"),
-        "the next-call denial should surface as a filesystem error, got: {text}"
+        output.contains("Permission denied") || output.contains("Operation not permitted"),
+        "the next-call denial should surface as a filesystem error, got: {output}"
     );
 }
 
