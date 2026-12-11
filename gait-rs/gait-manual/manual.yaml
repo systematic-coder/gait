@@ -226,6 +226,28 @@ guides:
       A session's log is `<gait-dir>/sessions/<id>/log.jsonl`, its in-flight worktree is
       `<gait-dir>/.active/<id>/`, and configuration is `<gait-dir>/gait.jsonc`.
 
+  - title: Exit codes in detail
+    cli_cmds: []
+    repl_cmds: []
+    body: |
+      A command that fails exits with the code of its error's class:
+
+      - 65 (logical): the input or request is wrong. Examples: a bad model string, an unknown
+        provider, a missing API key, an invalid credential, an invalid config entry, a provider
+        HTTP 4xx other than 429 (such as 400 or 401), a missing local model.
+      - 69 (infrastructure): gait or a process it runs failed, and the same call will not work
+        on retry as it is. Examples: the brain process died before finishing its turn, the brain
+        could not be started, the provider reported itself overloaded, the provider stream ended
+        early or sent a malformed response, a local engine could not start.
+      - 75 (transient): retrying may help. Examples: the LLM timed out, a connection failed or
+        timed out before the first byte, the provider answered 429 or 500 to 504.
+      - 70 (unclassified): the error has no code, so gait cannot say what kind of failure it is.
+      - 2: a clap usage error.
+
+      A failed run's final JSON line on stdout carries the reason under `state.failed`:
+      `errorCode`, `errorClass` and `message`, copied from the failed turn. A failure with no
+      code leaves `errorCode` and `errorClass` out, and `message` still says what happened.
+
   - title: Skills
     # No `requires` — skills are available in both full and min builds.
     cli_cmds: []

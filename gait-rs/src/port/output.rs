@@ -335,6 +335,49 @@ mod tests {
         assert!(value.get("complete").is_some());
     }
 
+    fn failed_result(error_code: Option<&str>, error_class: Option<&str>) -> RunResult {
+        use crate::proto::gait::log::v1::{RunEndState, RunFailed};
+        RunResult {
+            run_id: "r1".into(),
+            state: Some(crate::proto::gait::log::v1::run_result::State::Failed(
+                RunFailed {
+                    final_state: Some(RunEndState::default()),
+                    error_code: error_code.map(String::from),
+                    error_class: error_class.map(String::from),
+                    message: Some("request timed out".into()),
+                },
+            )),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_failed_run_final_line_carries_the_error_code() {
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let mut s = CliSink::new(&mut o, &mut e, true);
+        s.result(&failed_result(
+            Some("gait.provider.timeout"),
+            Some("transient"),
+        ));
+        let line = String::from_utf8(o).unwrap();
+        let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert_eq!(value["failed"]["errorCode"], "gait.provider.timeout");
+        assert_eq!(value["failed"]["errorClass"], "transient");
+        assert_eq!(value["failed"]["message"], "request timed out");
+    }
+
+    #[test]
+    fn a_failed_run_without_a_code_omits_the_fields() {
+        let (mut o, mut e) = (Vec::new(), Vec::new());
+        let mut s = CliSink::new(&mut o, &mut e, true);
+        s.result(&failed_result(None, None));
+        let line = String::from_utf8(o).unwrap();
+        let value: serde_json::Value = serde_json::from_str(line.trim()).unwrap();
+        assert!(value["failed"].get("errorCode").is_none(), "{value}");
+        assert!(value["failed"].get("errorClass").is_none(), "{value}");
+        assert_eq!(value["failed"]["message"], "request timed out");
+    }
+
     #[test]
     fn cli_sink_trace_to_err_not_out() {
         let (mut o, mut e) = (Vec::new(), Vec::new());
