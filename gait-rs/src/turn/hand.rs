@@ -231,16 +231,11 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // parameters schema, so it lives here, after the tool is resolved.
     let args_json = crate::tools::coerce_scalar_params(args_json, tool.parameters());
 
-    // App-level deny-policy gate -- check-before-serve, not react-after-fail.
-    // It covers only the read, write and apply_patch tools (never `shell`), and
-    // it matches path prefixes — as written, and with symlinks resolved — but
-    // never through `shell`. It is the
-    // app-level layer; on Linux the Landlock seal adds kernel-level path denies.
-    // On macOS the Seatbelt profile also emits `deny` rules for deny subpaths
-    // (sandbox.rs `build_sbpl`). An earlier kernel deny attempt was reverted
-    // after a macOS sandbox-compiler quirk silently dropped trailing `deny`
-    // rules; the current rules are tested through `sandbox-exec` only, NOT
-    // through the in-process `sandbox_apply` path gait uses.
+    // App-level deny-policy gate, check-before-serve: it covers only the read,
+    // write and apply_patch tools, never `shell`. The kernel layer is separate:
+    // on Linux the pre-seal walk collects the deny globs into Landlock paths,
+    // and on macOS the Seatbelt profile emits regex `deny` rules (sandbox.rs
+    // `build_sbpl`), checked at open time.
     let proactive_denial =
         classify_proactive_denial(&config.tool, &impulse, &config.codebase, &seal_scope);
 
@@ -809,9 +804,9 @@ struct ProactiveDenial {
 /// `read_deny`/`write_deny` on `scope` BEFORE the tool ever touches disk. This
 /// is currently the ONLY thing enforcing gait's secrets-denylist feature — see
 /// the doc comment at this function's call site in `run_hand` for why
-/// (kernel-level SBPL `deny` rules were found unreliable on real hardware and
-/// reverted; this app-level check is the actual enforcement, not a redundant
-/// second layer over working kernel enforcement).
+/// (on Linux the pre-seal walk turns the globs into Landlock denies; on macOS
+/// the SBPL regex rules are emitted too; this check is the app-level gate that
+/// runs before the tool touches disk).
 ///
 /// `shell` is deliberately NOT covered here — a shell command can touch
 /// arbitrary paths gait can't enumerate without parsing shell syntax, which is
