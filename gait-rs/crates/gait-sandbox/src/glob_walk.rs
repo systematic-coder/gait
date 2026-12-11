@@ -163,6 +163,14 @@ fn walk_root(
     limits: &WalkLimits,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), WalkError> {
+    // A readable/writable grant can be a single file, not a directory:
+    // read_dir on it fails with NotADirectory, which must be skipped (the
+    // root itself can never contain denied names), not fail the whole walk.
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) if !meta.is_dir() => return Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
+        _ => {}
+    }
     let start = Instant::now();
     let mut entries: usize = 0;
     let mut stack = vec![root.to_path_buf()];
@@ -310,6 +318,22 @@ mod tests {
             expand_name_denies(&globs(&["**/secret"]), &[r.clone()], &WalkLimits::default())
                 .unwrap();
         assert_eq!(found, vec![r.join("secret")]);
+    }
+
+    #[test]
+    fn a_file_root_is_skipped_without_failing_the_walk() {
+        let (_d, r) = tmp();
+        fs::write(r.join("plain.txt"), "x").unwrap();
+        fs::write(r.join(".env"), "x").unwrap();
+        // A grant can be a single file: read_dir on it fails with
+        // NotADirectory, which must not abort the whole walk.
+        let found = expand_name_denies(
+            &globs(&["**/.env"]),
+            &[r.join("plain.txt"), r.clone()],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(found, vec![r.join(".env")]);
     }
 
     #[test]

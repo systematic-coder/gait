@@ -1101,6 +1101,10 @@ mod tests {
             Some("*/.env".to_string())
         );
         assert_eq!(
+            classify_denial_by_path(Path::new("/a/x/y/b"), &deny),
+            Some("/a/**/b".to_string())
+        );
+        assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
             None
         );
