@@ -268,11 +268,14 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             &seal_scope,
             &config.codebase,
             &config.gait_dir,
-            gait_sandbox::sandbox::ceiling::native_home().ok().as_deref(),
+            gait_sandbox::sandbox::ceiling::native_home()
+                .ok()
+                .as_deref(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         ) {
             Ok(expanded) => expanded,
-            Err(message) => return err_outcome(message),
+            // The typed error becomes a string only here, at its call site.
+            Err(err) => return err_outcome(String::from(err)),
         };
         let applied = crate::sandbox::platform_sandbox().apply(&seal_scope);
         match settle_seal(local_config.sandbox.require, applied) {
@@ -616,7 +619,7 @@ impl From<SandboxRequired> for String {
     }
 }
 
-/// The pre-seal name-deny walk hit a cap: the tool call is not run, even when
+/// The pre-seal name-deny walk failed: the tool call is not run, even when
 /// `sandbox.require` is off (the walk runs before the seal, so failing here
 /// can never leave the call running unsealed with the globs silently dropped).
 #[derive(Debug, thiserror::Error, coded_error::CodedError)]
@@ -625,6 +628,14 @@ enum NameDenyWalkCapped {
     #[error("{0}")]
     #[coded(code = "name_deny_walk_capped", class = Logical)]
     Capped(gait_sandbox::glob_walk::WalkCapHit),
+    /// A directory could not be listed (e.g. permission denied): skipping it
+    /// would be fail-open (a 0300 directory's files can still be opened by
+    /// name), so the call fails loudly instead of running unsealed.
+    #[error(
+        "name-deny walk could not list directory {dir}; narrow the scope or drop the deny glob"
+    )]
+    #[coded(code = "name_deny_walk_unreadable", class = Logical)]
+    Unreadable { dir: PathBuf },
 }
 
 impl From<NameDenyWalkCapped> for String {
@@ -635,6 +646,17 @@ impl From<NameDenyWalkCapped> for String {
             coded_error::CodedError::code(&err),
             err
         )
+    }
+}
+
+impl From<gait_sandbox::glob_walk::WalkError> for NameDenyWalkCapped {
+    fn from(err: gait_sandbox::glob_walk::WalkError) -> Self {
+        match err {
+            gait_sandbox::glob_walk::WalkError::Capped(hit) => NameDenyWalkCapped::Capped(hit),
+            gait_sandbox::glob_walk::WalkError::Unreadable { dir } => {
+                NameDenyWalkCapped::Unreadable { dir }
+            }
+        }
     }
 }
 
@@ -656,7 +678,7 @@ fn expand_scope_name_denies_for_seal(
     gait_dir: &Path,
     home: Option<&Path>,
     limits: &gait_sandbox::glob_walk::WalkLimits,
-) -> Result<crate::sandbox::SandboxScope, String> {
+) -> Result<crate::sandbox::SandboxScope, NameDenyWalkCapped> {
     #[cfg(target_os = "linux")]
     {
         use gait_sandbox::glob_walk::expand_name_denies;
@@ -718,16 +740,14 @@ fn expand_scope_name_denies_for_seal(
         let mut sealed = scope.clone();
         if !read_globs.is_empty() {
             match expand_name_denies(&read_globs, &roots, limits) {
-                Ok(matches) => {
-                    sealed.read_deny.subpaths.extend(matches)
-                }
-                Err(cap) => return Err(NameDenyWalkCapped::Capped(cap).into()),
+                Ok(matches) => sealed.read_deny.subpaths.extend(matches),
+                Err(err) => return Err(err.into()),
             }
         }
         if walk_write && !write_globs.is_empty() {
             match expand_name_denies(&write_globs, &roots, limits) {
                 Ok(matches) => sealed.write_deny.subpaths.extend(matches),
-                Err(cap) => return Err(NameDenyWalkCapped::Capped(cap).into()),
+                Err(err) => return Err(err.into()),
             }
         }
         Ok(sealed)
@@ -1419,11 +1439,8 @@ mod tests {
             "the symlinked spelling of the target is denied"
         );
         assert!(
-            classify_denial_by_path(
-                &real_home.path().join(".gait-a/auth.json"),
-                &deny_glob
-            )
-            .is_some(),
+            classify_denial_by_path(&real_home.path().join(".gait-a/auth.json"), &deny_glob)
+                .is_some(),
             "the canonical spelling of the target is denied"
         );
         assert!(classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob).is_none());
@@ -1841,10 +1858,14 @@ mod tests {
             },
         )
         .expect_err("a cap hit must fail the call");
+        let err = String::from(err);
         assert!(
             err.contains("error[gait.sandbox.name_deny_walk_capped]"),
             "cap hit must carry the coded error: {err}"
         );
-        assert!(err.contains("readable"), "cap hit must say what to do: {err}");
+        assert!(
+            err.contains("readable"),
+            "cap hit must say what to do: {err}"
+        );
     }
 }
