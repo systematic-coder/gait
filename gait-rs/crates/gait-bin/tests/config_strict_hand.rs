@@ -411,6 +411,9 @@ fn a_hard_link_to_a_denied_file_stays_open_and_is_documented() {
     // here: this test pins it so a future fix updates the docs consciously.
     let f = Fixture::new();
     std::fs::write(f.codebase.path().join(".env"), "MARKER-HARDLINK-SECRET").unwrap();
+    // The link is made OUTSIDE the sealed call; a link made inside the call is
+    // refused (see a_hard_link_cannot_be_created_inside_a_sealed_call).
+    std::fs::hard_link(f.codebase.path().join(".env"), f.codebase.path().join("copy")).unwrap();
     f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
     // First make sure the direct name is in fact denied.
     let direct = f.call(
@@ -422,11 +425,11 @@ fn a_hard_link_to_a_denied_file_stays_open_and_is_documented() {
         !f.spooled("shell").contains("MARKER-HARDLINK-SECRET"),
         "the direct read must be denied: {direct:?}"
     );
-    // Now the documented gap: a hard link under a different name reads back
-    // the denied inode.
+    // Now the documented gap: a hard link made before the seal, under a
+    // different name, reads back the denied inode.
     let linked = f.call(
         "shell",
-        serde_json::json!({"cmd": "ln .env copy && cat copy", "reason": "hard-link gap, linked", "cwd": "."}),
+        serde_json::json!({"cmd": "cat copy", "reason": "hard-link gap, linked", "cwd": "."}),
         true,
     );
     let text = feedback_text(&linked);
@@ -437,6 +440,30 @@ fn a_hard_link_to_a_denied_file_stays_open_and_is_documented() {
     assert!(
         !text.contains("[exit 1]"),
         "the linked read must succeed: {text}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_hard_link_cannot_be_created_inside_a_sealed_call() {
+    // The sealed shell cannot make a hard link to a name-denied file: the
+    // `ln` is refused and no link appears on disk.
+    let f = Fixture::new();
+    std::fs::write(f.codebase.path().join(".env"), "MARKER-HARDLINK-SECRET").unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": "ln .env copy2 && echo LINKED", "reason": "hard-link refusal", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&outcome);
+    assert!(
+        !f.codebase.path().join("copy2").exists(),
+        "a sealed ln must not create a link to a name-denied file: {text}"
+    );
+    assert!(
+        !f.spooled("shell").contains("LINKED"),
+        "the sealed ln must not succeed: {text}"
     );
 }
 
@@ -460,13 +487,14 @@ fn a_symlink_in_the_tree_is_not_followed_by_the_walk() {
     )
     .unwrap();
     // An ordinary file whose own name matches: denied by name.
-    std::fs::write(f.codebase.path().join("sub/.env.real"), "MARKER-REAL-SECRET").unwrap();
+    std::fs::create_dir_all(f.codebase.path().join("plain")).unwrap();
+    std::fs::write(f.codebase.path().join("plain/.env"), "MARKER-REAL-SECRET").unwrap();
     f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
 
     // The plain matching file is denied.
     let direct = f.call(
         "shell",
-        serde_json::json!({"cmd": "cat sub/.env.real", "reason": "walk symlink, direct", "cwd": "."}),
+        serde_json::json!({"cmd": "cat plain/.env", "reason": "walk symlink, direct", "cwd": "."}),
         true,
     );
     assert!(
