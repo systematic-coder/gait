@@ -1463,47 +1463,68 @@ mod tests {
         );
     }
 
-    #[test]
-    fn deny_glob_table_matches_expected_paths() {
-        use super::ceiling::compile_deny_glob;
-        use super::sbpl::glob_to_sbpl_regex;
+    struct DenyRow(&'static str, &'static str, bool);
 
-        struct Row(&'static str, &'static str, bool);
-        let rows = [
-            Row("**/.env", "/a/b/c/.env", true),
-            Row("**/.env", "/.env", true),
-            Row("**/.env", "/a/.envx", false),
-            Row("**/*.jwk", "/x/y/k.jwk", true),
-            Row("/h/.gait-*/auth.json", "/h/.gait-a/auth.json", true),
-            Row("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
-            Row("**/*.key", "/a/key", false),
+    /// The shared table of (pattern, path, should-match) rows used by both
+    /// matcher tests. It covers every supported shape: leading `**/`, an
+    /// anchored literal prefix, and a trailing `/**` subtree — each with a
+    /// matching and a non-matching path.
+    fn deny_glob_table() -> Vec<DenyRow> {
+        vec![
+            DenyRow("**/.env", "/a/b/c/.env", true),
+            DenyRow("**/.env", "/.env", true),
+            DenyRow("**/.env", "/a/.envx", false),
+            DenyRow("**/*.jwk", "/x/y/k.jwk", true),
+            DenyRow("**/*.jwk", "/x/y/k.jwkx", false),
+            DenyRow("/h/.gait-*/auth.json", "/h/.gait-a/auth.json", true),
+            DenyRow("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
+            DenyRow("**/*.key", "/a/key", false),
             // A glob class negated with `[!..]` must deny by exclusion, and
             // `]` as the first class character is a literal: the SBPL regex
             // has to agree with `DenyGlob::matches` on both.
-            Row("**/[!a]*.key", "/x/b.key", true),
-            Row("**/[!a]*.key", "/x/a.key", false),
-            Row("**/[]a]*.key", "/x/].key", true),
-        ];
-        // The SBPL regex derived from the same pattern has to agree with
-        // `DenyGlob::matches`, so every row pins both: the matcher's verdict for
-        // the path, and the exact regex the kernel rule is built from. The gold
-        // strings are the agreement check (`regex` is not a dev-dependency of
-        // this crate, so there is no ERE engine to run here).
-        let expected_regex = |pattern: &str| match pattern {
+            DenyRow("**/[!a]*.key", "/x/b.key", true),
+            DenyRow("**/[!a]*.key", "/x/a.key", false),
+            DenyRow("**/[]a]*.key", "/x/].key", true),
+            // A leading `]` in a class is a literal member in both the glob
+            // matcher and the POSIX ERE, so the class here is {'], a'}.
+            DenyRow("**/[]a]*.key", "/x/z.key", false),
+            // Trailing `/**`: the base directory itself plus everything
+            // beneath it.
+            DenyRow("/h/.structmux-*/**", "/h/.structmux-a", true),
+            DenyRow("/h/.structmux-*/**", "/h/.structmux-a/x/y", true),
+            DenyRow("/h/.structmux-*/**", "/h/otherstructmux/x", false),
+        ]
+    }
+
+    /// The golden SBPL regex for each pattern in [`deny_glob_table`]. The gold
+    /// strings are the agreement check (`regex` is not a dev-dependency of
+    /// this crate, so there is no ERE engine to run here).
+    fn golden_sbpl_regex(pattern: &str) -> String {
+        match pattern {
             "**/.env" => r#"^.*/\.env(/.*)?$"#.to_string(),
             "**/*.jwk" => r#"^.*/[^/]*\.jwk(/.*)?$"#.to_string(),
             "**/*.key" => r#"^.*/[^/]*\.key(/.*)?$"#.to_string(),
             "**/[!a]*.key" => r#"^.*/[^a][^/]*\.key(/.*)?$"#.to_string(),
             "**/[]a]*.key" => r#"^.*/[]a][^/]*\.key(/.*)?$"#.to_string(),
-            // An anchored shape canonicalises its literal prefix, exactly as the
-            // subpath rules do.
+            // An anchored shape canonicalises its literal prefix, exactly as
+            // the subpath rules do.
             "/h/.gait-*/auth.json" => {
                 let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
                 format!(r#"^{}/\.gait-[^/]*/auth\.json(/.*)?$"#, canon.to_string_lossy())
             }
+            "/h/.structmux-*/**" => {
+                let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
+                format!(r#"^{}/\.structmux-[^/]*(/.*)?$"#, canon.to_string_lossy())
+            }
             other => panic!("no golden regex for {other:?}"),
-        };
-        for Row(pattern, path, expected) in rows {
+        }
+    }
+
+    #[test]
+    fn deny_glob_table_matches_expected_paths() {
+        use super::ceiling::compile_deny_glob;
+
+        for DenyRow(pattern, path, expected) in deny_glob_table() {
             let g = compile_deny_glob(pattern)
                 .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
             assert_eq!(
@@ -1511,9 +1532,36 @@ mod tests {
                 expected,
                 "pattern {pattern:?} vs path {path:?}"
             );
+            // pattern() keeps the original string, canonicalisation is
+            // internal to the compiled pattern only.
+            assert_eq!(g.pattern(), pattern);
+        }
+    }
+
+    #[test]
+    fn the_matcher_and_the_sbpl_regex_agree_on_a_table_of_paths() {
+        use super::ceiling::compile_deny_glob;
+        use super::sbpl::glob_to_sbpl_regex;
+
+        // The SBPL regex derived from the same pattern has to agree with
+        // `DenyGlob::matches` AND `DenyGlob::covers` (the file-tool subtree
+        // check), so every row pins all three.
+        for DenyRow(pattern, path, expected) in deny_glob_table() {
+            let g = compile_deny_glob(pattern)
+                .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
+            assert_eq!(
+                g.matches(Path::new(path)),
+                expected,
+                "matches: pattern {pattern:?} vs path {path:?}"
+            );
+            assert_eq!(
+                g.covers(Path::new(path)),
+                expected,
+                "covers: pattern {pattern:?} vs path {path:?}"
+            );
             let re = glob_to_sbpl_regex(&g)
                 .unwrap_or_else(|| panic!("pattern {pattern:?} must yield an SBPL regex"));
-            assert_eq!(re, expected_regex(pattern), "pattern {pattern:?}");
+            assert_eq!(re, golden_sbpl_regex(pattern), "pattern {pattern:?}");
         }
     }
 
@@ -2090,6 +2138,11 @@ pub mod ceiling {
     pub struct DenyGlob {
         pattern: String,
         compiled: glob::Pattern,
+        // The literal prefix before the first metacharacter, canonicalised and
+        // regex-escaped (empty for a leading `**/` pattern, which has no
+        // anchor). Anchored patterns match canonical paths, so a deny reached
+        // through a symlinked HOME or codebase still matches.
+        anchored_prefix: String,
         subtree: bool,
     }
 
@@ -2112,6 +2165,14 @@ pub mod ceiling {
         /// The original pattern string.
         pub fn pattern(&self) -> &str {
             &self.pattern
+        }
+
+        /// Does this deny glob match `path` or any of its ancestors? Used by
+        /// the file-tool check so a deny on a directory also denies everything
+        /// inside it, even when the pattern names the directory with a
+        /// wildcard or a trailing `/**`.
+        pub fn covers(&self, path: &Path) -> bool {
+            path.ancestors().any(|a| self.matches(a))
         }
     }
 
@@ -2156,10 +2217,36 @@ pub mod ceiling {
                 base = dir;
             }
         }
-        let compiled = glob::Pattern::new(base).ok()?;
+        // Canonicalise the literal prefix (the part before the first segment
+        // with a metacharacter) and regex-escape it, the same way the SBPL
+        // regex does. The Linux walk matches canonical paths, so
+        // `~/.gait-*/auth.json` must still match when HOME is a symlink.
+        let comps: Vec<&str> = base.split('/').collect();
+        let is_meta = |c: &str| c.contains(['*', '?', '[']);
+        let split = comps.iter().position(|c| is_meta(c)).unwrap_or(comps.len());
+        let anchored_prefix = if split == 0 {
+            String::new()
+        } else {
+            let prefix = comps[..split].join("/");
+            let prefix_path = Path::new(&prefix);
+            let canon =
+                std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
+            glob::Pattern::escape(&canon.to_string_lossy())
+        };
+        // Rebuild the compiled pattern from the canonicalised literal prefix
+        // plus the untouched wildcard remainder.
+        let effective = if split == 0 {
+            base.to_string()
+        } else if split == comps.len() {
+            anchored_prefix.clone()
+        } else {
+            format!("{}/{}", anchored_prefix, comps[split..].join("/"))
+        };
+        let compiled = glob::Pattern::new(&effective).ok()?;
         Some(DenyGlob {
             pattern: pattern.to_string(),
             compiled,
+            anchored_prefix,
             subtree,
         })
     }

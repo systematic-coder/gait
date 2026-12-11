@@ -850,7 +850,11 @@ fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
     }
     for pattern in &deny.globs {
         if let Some(compiled) = gait_sandbox::sandbox::ceiling::compile_deny_glob(pattern) {
-            if compiled.matches(target) || compiled.matches(&resolved) {
+            // `covers` includes the path's ancestors, so a deny on a
+            // directory (by name or with a trailing `/**`) denies everything
+            // inside it, matching the wholesale denial the Linux walk gives
+            // a matched directory.
+            if compiled.covers(target) || compiled.covers(&resolved) {
                 return Some(pattern.clone());
             }
         } else {
@@ -1355,6 +1359,74 @@ mod tests {
                 base.path().join("secrets").to_string_lossy().into_owned()
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_deny_covers_the_subtree_of_a_matched_directory_in_the_file_tool_check() {
+        let base = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(base.path().join("secretdir/inner")).unwrap();
+        std::fs::write(base.path().join("secretdir/inner/x"), "s").unwrap();
+        std::fs::write(base.path().join("secretdir/y"), "s").unwrap();
+        std::fs::write(base.path().join("open.txt"), "o").unwrap();
+
+        let deny_glob = DenyPolicy {
+            subpaths: vec![],
+            globs: vec!["**/secretdir".to_string()],
+        };
+
+        // The matched directory itself and everything beneath it are denied;
+        // an unrelated sibling is not.
+        assert!(
+            classify_denial_by_path(&base.path().join("secretdir"), &deny_glob).is_some(),
+            "the matched directory is denied"
+        );
+        assert!(
+            classify_denial_by_path(&base.path().join("secretdir/y"), &deny_glob).is_some(),
+            "a direct child of the matched directory is denied"
+        );
+        assert!(
+            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob).is_some(),
+            "a grandchild of the matched directory is denied"
+        );
+        assert!(
+            classify_denial_by_path(&base.path().join("open.txt"), &deny_glob).is_none(),
+            "an unrelated sibling stays readable"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_anchored_glob_matches_through_a_symlinked_home() {
+        let real_home = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(real_home.path().join(".gait-a")).unwrap();
+        std::fs::write(real_home.path().join(".gait-a/auth.json"), "s").unwrap();
+
+        let link_parent = tempfile::TempDir::new().unwrap();
+        let home_link = link_parent.path().join("home");
+        std::os::unix::fs::symlink(real_home.path(), &home_link).unwrap();
+
+        // The deny is configured with the symlinked spelling of HOME (as it
+        // would be if HOME or the codebase is reached through a symlink);
+        // the canonical literal prefix must still match the canonical path.
+        let deny_glob = DenyPolicy {
+            subpaths: vec![],
+            globs: vec![format!("{}/.gait-*/auth.json", home_link.display())],
+        };
+
+        assert!(
+            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob).is_some(),
+            "the symlinked spelling of the target is denied"
+        );
+        assert!(
+            classify_denial_by_path(
+                &real_home.path().join(".gait-a/auth.json"),
+                &deny_glob
+            )
+            .is_some(),
+            "the canonical spelling of the target is denied"
+        );
+        assert!(classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob).is_none());
     }
 
     #[test]
