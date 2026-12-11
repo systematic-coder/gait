@@ -20,6 +20,9 @@ struct Fixture {
     /// of a throwaway per-call tempdir (for `~`-anchored deny tests that need
     /// files to exist under HOME before the call).
     fixed_home: Option<PathBuf>,
+    /// The request scope's `local_bind` (default false). It comes from the
+    /// request scope, not gait.jsonc.
+    local_bind: bool,
 }
 
 impl Fixture {
@@ -28,6 +31,7 @@ impl Fixture {
             gait_dir: tempfile::tempdir().unwrap(),
             codebase: tempfile::tempdir().unwrap(),
             fixed_home: None,
+            local_bind: false,
         };
         std::fs::create_dir_all(fixture.codebase.path().join("out")).unwrap();
         std::fs::create_dir_all(fixture.gait_dir.path().join("spool")).unwrap();
@@ -38,8 +42,13 @@ impl Fixture {
     /// The full output of the last spooled `tool` call. A spooling hand returns
     /// only `[exit N] [cwd]` metadata in Feedback; stdout and stderr live here.
     fn spooled(&self, tool: &str) -> String {
-        std::fs::read_to_string(self.gait_dir.path().join("spool").join(format!("{tool}.out")))
-            .unwrap()
+        std::fs::read_to_string(
+            self.gait_dir
+                .path()
+                .join("spool")
+                .join(format!("{tool}.out")),
+        )
+        .unwrap()
     }
 
     fn config(&self, bytes: impl AsRef<[u8]>) {
@@ -61,7 +70,7 @@ impl Fixture {
                 mode: Mode::Deny as i32,
                 hosts: vec![],
             }),
-            local_bind: false,
+            local_bind: self.local_bind,
             read_deny: None,
             write_deny: None,
         }
@@ -227,7 +236,10 @@ fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
     );
     let text = feedback_text(&denied);
     let output = f.spooled("shell");
-    assert!(text.contains("[exit 1]"), "the denied cat must exit 1: {text}");
+    assert!(
+        text.contains("[exit 1]"),
+        "the denied cat must exit 1: {text}"
+    );
     assert!(
         !output.contains("MARKER-NESTED-SECRET"),
         "a nested .env leaked through the sealed shell: {output}"
@@ -242,10 +254,7 @@ fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
         serde_json::json!({"cmd": "cat a/b/c/ok.txt", "reason": "control", "cwd": "."}),
         true,
     );
-    assert!(
-        f.spooled("shell").contains("PLAIN-NESTED"),
-        "{allowed:?}"
-    );
+    assert!(f.spooled("shell").contains("PLAIN-NESTED"), "{allowed:?}");
 }
 
 #[test]
@@ -356,7 +365,10 @@ fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_t
     );
     let text = feedback_text(&second);
     let output = f.spooled("shell");
-    assert!(text.contains("[exit 1]"), "the denied cat must exit 1: {text}");
+    assert!(
+        text.contains("[exit 1]"),
+        "the denied cat must exit 1: {text}"
+    );
     assert!(
         !output.contains("MARKER-MIDCALL"),
         "the same secret must be denied in the next call: {output}"
@@ -682,4 +694,109 @@ fn a_config_broken_mid_turn_fails_the_next_tool_call_in_a_real_turn() {
     let logs = walk_logs(&run.gd);
     assert!(logs.iter().any(|l| l.contains("gait.config.invalid")));
     assert!(!logs.iter().any(|l| l.contains("MARKER-DENIED-CONTENT")));
+}
+
+/// The sandbox's denial record on a sealed shell feedback, when there is one.
+#[cfg(target_os = "linux")]
+fn sandbox_denied_of(outcome: &HandOutcome) -> Option<gait_proto::gait::log::v1::SandboxDenied> {
+    match outcome {
+        HandOutcome::Feedback(feedback) => feedback.sandbox_denied.clone(),
+        other => panic!("expected feedback, got {other:?}"),
+    }
+}
+
+/// A python3 bind call on loopback, the form the agent actually runs.
+#[cfg(target_os = "linux")]
+const PYTHON_BIND: &str = "python3 -c \"import socket;s=socket.socket();s.bind(('127.0.0.1',0))\"";
+
+#[cfg(target_os = "linux")]
+fn python3_present() -> bool {
+    Command::new("python3")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_shell_write_outside_the_roots_names_the_missing_root() {
+    let f = Fixture::new();
+    let outside = tempfile::tempdir().unwrap();
+    let target = outside.path().join("new-file");
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({
+            "cmd": format!("touch {}", target.display()),
+            "reason": "write outside the roots",
+            "cwd": "."
+        }),
+        true,
+    );
+    let denied = sandbox_denied_of(&outcome).unwrap_or_else(|| {
+        panic!("a write outside the roots must be a sandbox denial: {outcome:?}")
+    });
+    assert_eq!(denied.dimension, "write", "{denied:?}");
+    assert!(
+        denied.resource.contains(&target.display().to_string()),
+        "the resource must name the path: {denied:?}"
+    );
+    assert_eq!(
+        denied.matched_deny_pattern.as_deref(),
+        Some("outside the granted roots"),
+        "{denied:?}"
+    );
+    assert!(
+        denied
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("Only the user can change the sandbox config")),
+        "the hint must tell the agent only the user can change the config: {denied:?}"
+    );
+    assert!(!target.exists(), "the write must not have happened");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_shell_bind_without_local_bind_names_the_switch() {
+    if !python3_present() {
+        eprintln!("skipping: python3 is not installed");
+        return;
+    }
+    let f = Fixture::new();
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": PYTHON_BIND, "reason": "bind a local port", "cwd": "."}),
+        true,
+    );
+    let denied = sandbox_denied_of(&outcome)
+        .unwrap_or_else(|| panic!("a bind refusal must be a sandbox denial: {outcome:?}"));
+    assert_eq!(denied.dimension, "bind", "{denied:?}");
+    assert!(
+        denied
+            .hint
+            .as_deref()
+            .is_some_and(|h| h.contains("sandbox.tools.shell.local_bind")),
+        "the hint must name the switch: {denied:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_shell_bind_with_local_bind_succeeds() {
+    if !python3_present() {
+        eprintln!("skipping: python3 is not installed");
+        return;
+    }
+    let mut f = Fixture::new();
+    f.local_bind = true;
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": PYTHON_BIND, "reason": "bind a local port", "cwd": "."}),
+        true,
+    );
+    assert!(
+        sandbox_denied_of(&outcome).is_none(),
+        "with local_bind on, the bind must not be a sandbox denial: {outcome:?}"
+    );
+    assert!(format!("{outcome:?}").contains("[exit 0]"), "{outcome:?}");
 }
