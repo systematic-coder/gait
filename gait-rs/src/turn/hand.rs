@@ -1868,4 +1868,61 @@ mod tests {
             "cap hit must say what to do: {err}"
         );
     }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unlistable_directory_fails_the_call_loudly() {
+        if unsafe { libc::geteuid() } == 0 {
+            // Root can list a 000 directory; the failure cannot be reproduced.
+            return;
+        }
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("sealed")).unwrap();
+        std::fs::write(root.join("sealed/.env"), "x").unwrap();
+        let path = root.join("sealed");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o000);
+        std::fs::set_permissions(&path, perms.clone()).unwrap();
+        // Restore the mode before the tempdir drops: dropping a tempdir with
+        // a 000 directory inside would itself fail to clean up.
+        struct Restore<'a>(&'a Path, std::fs::Permissions);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(self.0, self.1.clone());
+            }
+        }
+        let _restore = Restore(&path, {
+            let mut p = std::fs::metadata(&path).unwrap().permissions();
+            p.set_mode(0o755);
+            p
+        });
+        let scope = SandboxScope {
+            readable: vec![root.clone()],
+            read_deny: DenyPolicy {
+                subpaths: vec![],
+                globs: vec!["**/.env".to_string()],
+            },
+            ..SandboxScope::default()
+        };
+        let err = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            ws.path(),
+            None,
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .expect_err("an unlistable directory must fail the call");
+        let err = String::from(err);
+        assert!(
+            err.contains("error[gait.sandbox.name_deny_walk_unreadable]"),
+            "an unlistable directory must carry the coded error: {err}"
+        );
+        assert!(
+            err.contains("sealed"),
+            "the error must name the unlistable directory: {err}"
+        );
+    }
 }
