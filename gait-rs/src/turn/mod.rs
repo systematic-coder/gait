@@ -51,6 +51,7 @@ pub(crate) mod capabilities;
 mod compaction;
 mod completion_poll;
 mod curate;
+mod denial_hint;
 mod exec;
 mod execute;
 mod finalize;

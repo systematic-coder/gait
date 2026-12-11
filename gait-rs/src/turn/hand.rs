@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 
 use prost::Message as _;
 
+use super::denial_hint::{denial_scan_text, first_denied_line_dimension};
 use crate::git::Repos;
 use crate::proto::gait::log::v1::SandboxUnlockItem;
 use crate::proto::Recorder;
@@ -388,23 +389,17 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // commands. Scan the combined output for POSIX error strings that indicate
     // EACCES or EPERM. Best-effort — false positives are low-harm in supervised
     // mode (the user sees an unlock prompt they can decline).
-    const FILESYSTEM_DENIAL_SIGNATURES: &[&str] = &["Permission denied", "Operation not permitted"];
-    // Network-denial signatures gated on network_denied (impulse.requested's
-    // NetworkScope.mode was DENY for this call) so a real network outage
-    // isn't misattributed to the sandbox.
-    const NETWORK_DENIAL_SIGNATURES: &[&str] = &[
-        "Failed host lookup",
-        "SocketException",
-        "CERTIFICATE_VERIFY_FAILED",
-        "Connection refused",
-    ];
+    //
+    // Output source: in production the shell tool runs in spool mode, so
+    // `result_json["output"]` is only the `[exit N] [cwd: ..]` line — stdout
+    // and stderr live in the spool file named by `config.output_spool`. When
+    // a spool is configured AND the exit code is non-zero, scan the LAST
+    // 16 KiB of the spool file instead; a failed read simply means no claim
+    // (the error is dropped, never stringified into the model text).
+    let scanned_output = denial_scan_text(&result_json, config.output_spool.as_deref());
+    let output_str = scanned_output.as_str();
 
-    let output_str = result_json
-        .get("output")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    let fs_signature = FILESYSTEM_DENIAL_SIGNATURES
+    let fs_signature = super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
         .iter()
         .find(|sig| output_str.contains(*sig));
     let denied: Option<SandboxUnlockItem> = if config.tool == "shell" && fs_signature.is_some() {
@@ -435,12 +430,22 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         })
         .unwrap_or_default();
     let network_signature = if network_denied {
-        NETWORK_DENIAL_SIGNATURES
+        super::denial_hint::NETWORK_DENIAL_SIGNATURES
             .iter()
             .find(|sig| output_str.contains(*sig))
     } else {
         None
     };
+    let shell_cwd = impulse
+        .args
+        .as_ref()
+        .and_then(|s| s.fields.get("cwd"))
+        .and_then(|v| match &v.kind {
+            Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.clone()),
+            _ => None,
+        })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config.codebase.clone());
     let sandbox_denied = if let Some(ref d) = proactive_denial {
         // read/write/apply_patch: this IS the deny policy firing (check-before-
         // serve, not react-after-fail) — matched_deny_pattern is always known
@@ -453,28 +458,53 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             hint: None,
             matched_deny_pattern: Some(d.pattern.clone()),
         })
-    } else if config.tool == "shell" {
-        fs_signature
-            .map(|sig| (sig, "write"))
-            .or_else(|| network_signature.map(|sig| (sig, "network")))
-            .map(|(sig, dimension)| {
-                let hint = if dimension == "network" {
-                    build_network_denial_hint(&shell_cmd, &impulse.shell_whitelist_patterns)
-                } else {
-                    None
-                };
-                crate::proto::gait::log::v1::SandboxDenied {
-                    tool_name: "shell".to_string(),
-                    resource: shell_cmd.clone(),
-                    dimension: dimension.to_string(),
-                    matched_signature: (*sig).to_string(),
-                    hint,
-                    // Best-effort path extraction from shell output is a
-                    // documented gap (see classify_proactive_denial's doc
-                    // comment) — shell commands aren't proactively gated.
-                    matched_deny_pattern: None,
-                }
+    } else if config.tool == "shell" && config.seal {
+        // Precedence: (1) a claimable path, (2) network (existing hint), (3)
+        // the old generic denial with no hint. Path claims need the outer
+        // (pre-seal-expansion) scope: classify_denial_by_path matches globs
+        // directly, which is the same mechanism the file tools use.
+        super::denial_hint::classify_shell_denial(
+            &super::denial_hint::denied_paths_in_output(output_str, &shell_cmd, &shell_cwd),
+            &seal_scope,
+            first_denied_line_dimension(output_str, &shell_cmd),
+        )
+        .map(|(path, rule)| {
+            let dimension = first_denied_line_dimension(output_str, &shell_cmd);
+            let hint = super::denial_hint::path_denial_hint(&path, dimension, &rule);
+            let signature = super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
+                .iter()
+                .find(|sig| output_str.contains(**sig))
+                .unwrap_or(&"Permission denied")
+                .to_string();
+            crate::proto::gait::log::v1::SandboxDenied {
+                tool_name: "shell".to_string(),
+                resource: path.to_string_lossy().into_owned(),
+                dimension: dimension.to_string(),
+                matched_signature: signature,
+                hint: Some(hint),
+                matched_deny_pattern: Some(rule),
+            }
+        })
+        .or_else(|| {
+            network_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
+                tool_name: "shell".to_string(),
+                resource: shell_cmd.clone(),
+                dimension: "network".to_string(),
+                matched_signature: (*sig).to_string(),
+                hint: build_network_denial_hint(&shell_cmd, &impulse.shell_whitelist_patterns),
+                matched_deny_pattern: None,
             })
+        })
+        .or_else(|| {
+            fs_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
+                tool_name: "shell".to_string(),
+                resource: shell_cmd.clone(),
+                dimension: "write".to_string(),
+                matched_signature: (*sig).to_string(),
+                hint: None,
+                matched_deny_pattern: None,
+            })
+        })
     } else {
         None
     };
@@ -768,7 +798,10 @@ fn expand_scope_name_denies_for_seal(
             );
         }
         sealed.read_deny.subpaths.extend(unlistable.iter().cloned());
-        sealed.write_deny.subpaths.extend(unlistable.iter().cloned());
+        sealed
+            .write_deny
+            .subpaths
+            .extend(unlistable.iter().cloned());
         Ok(sealed)
     }
     #[cfg(not(target_os = "linux"))]
@@ -872,7 +905,7 @@ fn classify_proactive_denial(
 /// available — the kernel doesn't report which rule fired even when it does
 /// enforce something, so gait must do this comparison itself using data it
 /// already has locally.
-fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
+pub(super) fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
     let resolved = crate::sandbox::resolve_links(target);
     if resolved.is_none() {
         return Some("unresolvable path".to_owned());
@@ -969,6 +1002,9 @@ pub fn build_scope_from_impulse(
 fn build_network_denial_hint(cmd: &str, shell_whitelist_patterns: &[String]) -> Option<String> {
     use gait_state::permissions::matching::{split_commands, wildcard_match};
 
+    // The network denial is coded: every hint starts with the
+    // `error[gait.sandbox.denied_network]: ` prefix.
+    let prefix = super::denial_hint::SandboxDenial::DeniedNetwork.prefix();
     let segments = split_commands(cmd);
     if segments.len() > 1 {
         if let Some(first) = segments.first() {
@@ -977,17 +1013,17 @@ fn build_network_denial_hint(cmd: &str, shell_whitelist_patterns: &[String]) -> 
                 .find(|p| wildcard_match(p, first))
             {
                 return Some(format!(
-                    "sandbox denied network for this command; pattern \"{pattern}\" would grant it, but shell_whitelist doesn't match compound commands (yours has {} segments: \"{cmd}\"). Try running \"{first}\" verbatim, or use the shell tool's cwd param instead of \"cd &&\".",
+                    "{prefix}sandbox denied network for this command; pattern \"{pattern}\" would grant it, but shell_whitelist doesn't match compound commands (yours has {} segments: \"{cmd}\"). Try running \"{first}\" verbatim, or use the shell tool's cwd param instead of \"cd &&\".",
                     segments.len(),
                 ));
             }
         }
         return Some(format!(
-            "sandbox denied network for this command; no shell_whitelist entry matches any segment of \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
+            "{prefix}sandbox denied network for this command; no shell_whitelist entry matches any segment of \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
         ));
     }
     Some(format!(
-        "sandbox denied network for this command; no shell_whitelist entry matches \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
+        "{prefix}sandbox denied network for this command; no shell_whitelist entry matches \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
     ))
 }
 
@@ -1786,6 +1822,10 @@ mod tests {
         assert!(
             hint.contains("flutter test *"),
             "hint should name the matching pattern: {hint}"
+        );
+        assert!(
+            hint.starts_with("error[gait.sandbox.denied_network]: "),
+            "the network hint must carry its coded prefix: {hint}"
         );
         assert!(
             hint.contains("cwd"),

@@ -306,7 +306,7 @@ pub(super) async fn execute_tool_call(
     // running under Seatbelt. The turn loop inspects it after execute_tool_call returns.
 
     let outer_started = std::time::Instant::now();
-    let (raw, duration, process, synapse_denied, full_output) = match tools
+    let (raw, duration, process, synapse_denied, sandbox_denied, full_output) = match tools
         .iter()
         .find(|t| t.name() == tc.tool_name)
     {
@@ -325,6 +325,7 @@ pub(super) async fn execute_tool_call(
                     let duration = outcome.duration;
                     let via_hand = outcome.via_hand;
                     let denied = outcome.denied;
+                    let sandbox_denied = outcome.sandbox_denied;
                     let (v, full_output) = if via_hand && relay.is_some() {
                         let full_output =
                             crate::tools::full_output_ref_from_value(&v, gait_dir, session_id)
@@ -369,6 +370,7 @@ pub(super) async fn execute_tool_call(
                             duration,
                             Some(pb::ProcessResult { exit_code }),
                             denied,
+                            sandbox_denied,
                             full_output,
                         )
                     } else if v.is_string() {
@@ -379,10 +381,18 @@ pub(super) async fn execute_tool_call(
                             duration,
                             None,
                             denied,
+                            sandbox_denied,
                             full_output,
                         )
                     } else {
-                        (v.to_string(), duration, None, denied, full_output)
+                        (
+                            v.to_string(),
+                            duration,
+                            None,
+                            denied,
+                            sandbox_denied,
+                            full_output,
+                        )
                     }
                 }
                 Err(e) => {
@@ -437,6 +447,7 @@ pub(super) async fn execute_tool_call(
                         duration,
                         None,
                         None,
+                        None,
                         full_output,
                     )
                 }
@@ -460,9 +471,17 @@ pub(super) async fn execute_tool_call(
                 None,
                 None,
                 None,
+                None,
                 full_output,
             )
         }
+    };
+    // A named sandbox denial reaches the model as a final line on the tool
+    // result text: the hint names the exact rule so the model stops retrying
+    // and asks the user instead.
+    let raw = match sandbox_denied.as_ref().and_then(|sd| sd.hint.clone()) {
+        Some(hint) => format!("{raw}\n[sandbox] {hint}"),
+        None => raw,
     };
     let output = match (approval_prefix, full_output.as_ref()) {
         (Some(prefix), Some(full_output)) => {
@@ -2288,5 +2307,153 @@ mod spine_routing_tests {
         for name in ["read", "shell", "structured_done", "clarify"] {
             assert!(!runs_in_spine(name), "{name} is not a spine-run tool");
         }
+    }
+}
+
+#[cfg(test)]
+mod sandbox_hint_tests {
+    use super::*;
+    use crate::types::{Tool, ToolAccess, ToolCall};
+    use tempfile::tempdir;
+
+    struct SandboxHintTool;
+    #[async_trait::async_trait]
+    impl Tool for SandboxHintTool {
+        fn name(&self) -> &str {
+            "sandbox_hint_shell"
+        }
+        fn description(&self) -> &str {
+            ""
+        }
+        fn parameters(&self) -> &serde_json::Value {
+            static P: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+            P.get_or_init(|| serde_json::json!({"type":"object"}))
+        }
+        async fn execute(
+            &self,
+            _args: serde_json::Value,
+            _rec: &dyn crate::types::Rec,
+        ) -> Result<serde_json::Value, crate::tools::ToolError> {
+            // Process-tool shape: shell results arrive as {"output": ..,
+            // "exit_code": ..} and are unwrapped to model-facing text.
+            Ok(serde_json::json!({
+                "output": "cat: /ws/.env: Permission denied",
+                "exit_code": 1,
+            }))
+        }
+        fn access(&self) -> ToolAccess {
+            ToolAccess {
+                reads: true,
+                ..Default::default()
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_sandbox_hint_reaches_the_model_text() {
+        use gait_proto::gait::sandbox::v1::{signal, Feedback};
+        use std::collections::HashMap;
+        // The spine must hand back a result whose "output" carries a valid
+        // full-output reference (the relayed path validates it), so archive
+        // the text first and point the marker at the archived file.
+        let dir = tempdir().unwrap();
+        let session_id = "ssand1";
+        std::fs::create_dir_all(
+            crate::session::live::log_path(dir.path(), session_id)
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        let archived = crate::tools::archive_text(
+            crate::session::live::outputs_dir(dir.path(), session_id)
+                .join("tools")
+                .join("test")
+                .join("sandbox_hint_shell.txt"),
+            "cat: /ws/.env: Permission denied\n",
+        )
+        .unwrap();
+        let output_with_marker = format!(
+            "cat: /ws/.env: Permission denied\n[full output: {} ({} bytes)]",
+            archived.path.display(),
+            archived.bytes
+        );
+        let (brain_read, spine_write_half) = tokio::io::duplex(4096);
+        let (spine_read_half, brain_write) = tokio::io::duplex(4096);
+        let (writer, _handle) = crate::turn::nerve::start_nerve(brain_read, brain_write);
+        let hint = "error[gait.sandbox.denied_path_read]: The sandbox denied read access to /ws/.env (**/.env). Only the user can change the sandbox config. Do not retry it; tell the user which rule blocked this call and ask.";
+        let canned_hint = hint.to_string();
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let sig = crate::turn::nerve::read_signal(&mut r).await.unwrap();
+            let mut fields = HashMap::new();
+            fields.insert(
+                "output".to_string(),
+                pbjson_types::Value {
+                    kind: Some(pbjson_types::value::Kind::StringValue(output_with_marker)),
+                },
+            );
+            fields.insert(
+                "exit_code".to_string(),
+                pbjson_types::Value {
+                    kind: Some(pbjson_types::value::Kind::NumberValue(1.0)),
+                },
+            );
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(Feedback {
+                    result: Some(pbjson_types::Value {
+                        kind: Some(pbjson_types::value::Kind::StructValue(
+                            pbjson_types::Struct { fields },
+                        )),
+                    }),
+                    events: vec![],
+                    denied: None,
+                    process: None,
+                    final_content: None,
+                    whitelist_match_items: vec![],
+                    sandbox_denied: Some(crate::proto::gait::log::v1::SandboxDenied {
+                        tool_name: "shell".into(),
+                        resource: "/ws/.env".into(),
+                        dimension: "read".into(),
+                        matched_signature: "Permission denied".into(),
+                        hint: Some(canned_hint),
+                        matched_deny_pattern: Some("**/.env".into()),
+                    }),
+                    is_error: None,
+                })),
+            };
+            crate::turn::nerve::write_signal(&mut w, &canned)
+                .await
+                .unwrap();
+        });
+
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rec = crate::proto::Recorder::for_session(dir.path(), session_id, tx);
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(SandboxHintTool)];
+        let tc = ToolCall {
+            tool_call_id: "c1".into(),
+            tool_name: "sandbox_hint_shell".into(),
+            args: serde_json::json!({}),
+        };
+        let out = super::execute_tool_call(
+            &tc,
+            &tools,
+            &rec,
+            None,
+            dir.path(),
+            dir.path(),
+            session_id,
+            true,
+            Some(&writer),
+        )
+        .await
+        .unwrap();
+        let result = out.result.result.as_str().unwrap();
+        assert!(
+            result.ends_with(&format!("\n[sandbox] {hint}")),
+            "the model text must end with the [sandbox] hint line: {result}"
+        );
+        assert!(result.starts_with("cat: /ws/.env: Permission denied"));
     }
 }
