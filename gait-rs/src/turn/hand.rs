@@ -486,6 +486,25 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             }
         })
         .or_else(|| {
+            // Bind refusal: after a path claim, before network. Only when the
+            // scope has local_bind false — with the switch on, the sandbox is
+            // not the explanation for the port refusal.
+            super::denial_hint::bind_denial_claim(output_str, seal_scope.local_bind).map(|line| {
+                crate::proto::gait::log::v1::SandboxDenied {
+                    tool_name: "shell".to_string(),
+                    resource: shell_cmd.clone(),
+                    dimension: "bind".to_string(),
+                    matched_signature: super::denial_hint::BIND_DENIAL_SIGNATURES
+                        .iter()
+                        .find(|sig| line.contains(**sig))
+                        .unwrap_or(&"Permission denied")
+                        .to_string(),
+                    hint: Some(super::denial_hint::bind_denial_hint()),
+                    matched_deny_pattern: None,
+                }
+            })
+        })
+        .or_else(|| {
             network_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
                 tool_name: "shell".to_string(),
                 resource: shell_cmd.clone(),

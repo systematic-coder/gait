@@ -41,9 +41,8 @@ pub(crate) enum SandboxDenial {
     #[error("sandbox denied a path write")]
     #[coded(code = "denied_path_write", class = Logical)]
     DeniedPathWrite,
-    /// Registered for the bind-denial code (`gait.sandbox.denied_bind`);
-    /// the hint that uses it is wired by a later task.
-    #[allow(dead_code)]
+    /// A `shell` command that tried to bind/listen on a local port while the
+    /// scope had `local_bind` false.
     #[error("sandbox denied a local bind")]
     #[coded(code = "denied_bind", class = Logical)]
     DeniedBind,
@@ -318,6 +317,48 @@ pub(crate) fn path_denial_hint(path: &Path, dimension: &str, rule: &str) -> Stri
     )
 }
 
+/// Bind-denial signatures: a line is a bind refusal when it carries a
+/// `Permission denied` / `Operation not permitted` signature AND the whole
+/// word `bind` or `listen` (or the Python socket form `server_bind`). A
+/// line that merely contains `Address` alone is NOT a bind refusal.
+pub(crate) const BIND_DENIAL_SIGNATURES: &[&str] =
+    &["Permission denied", "Operation not permitted"];
+
+/// Whether one output line is a bind/listen refusal per
+/// [`BIND_DENIAL_SIGNATURES`].
+fn line_is_bind_denial(line: &str) -> bool {
+    // Word separators are whitespace and shell punctuation only — NOT `/`
+    // or `.`, so `listen` inside a path (`/var/listen/config`) is not a
+    // whole word and does not claim a bind denial.
+    let has_word = |word: &str| {
+        line.split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '\'' | '"' | '(' | ')'))
+            .any(|t| t == word)
+    };
+    BIND_DENIAL_SIGNATURES.iter().any(|sig| line.contains(sig))
+        && (has_word("bind") || has_word("listen") || line.contains("server_bind"))
+}
+
+/// The first output line that is a bind refusal, when the call's scope has
+/// `local_bind` false — the sandbox is then the only plausible explanation
+/// for the port refusal. `None` otherwise.
+pub(crate) fn bind_denial_claim(output: &str, local_bind: bool) -> Option<&str> {
+    if local_bind {
+        return None;
+    }
+    output.lines().find(|line| line_is_bind_denial(line))
+}
+
+/// The one-sentence model hint for a bind refusal: it names the exact switch
+/// that would allow the bind and the fixed do-not-retry tail.
+pub(crate) fn bind_denial_hint() -> String {
+    format!(
+        "{}sandbox denied binding a local port for this command; the switch is \
+         sandbox.tools.shell.local_bind. Only the user can change the sandbox \
+         config. Do not retry it; tell the user and ask.",
+        SandboxDenial::DeniedBind.prefix()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,5 +600,58 @@ mod tests {
         // A failed read yields no text — and never an error string.
         let missing = dir.path().join("absent.spool");
         assert_eq!(denial_scan_text(&result, Some(&missing)), "");
+    }
+
+    #[test]
+    fn a_bind_refusal_names_the_local_bind_switch() {
+        let output = concat!(
+            "Traceback (most recent call last):\n",
+            "OSError: [Errno 13] Permission denied while attempting to bind on port 8080\n",
+        );
+        let line = bind_denial_claim(output, false).expect("a bind refusal must be claimed");
+        assert!(line.contains("bind"), "{line}");
+        let hint = bind_denial_hint();
+        assert!(hint.contains("sandbox.tools.shell.local_bind"), "{hint}");
+        assert!(
+            hint.contains("Only the user can change the sandbox config. Do not retry it; tell the user and ask."),
+            "{hint}"
+        );
+        // The Python error form claims too.
+        assert!(bind_denial_claim(
+            "PermissionError: [Errno 13] Permission denied: server_bind()",
+            false
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn a_bind_refusal_is_ignored_when_local_bind_is_on() {
+        let output =
+            "OSError: [Errno 13] Permission denied while attempting to bind on port 8080\n";
+        assert!(
+            bind_denial_claim(output, true).is_none(),
+            "local_bind=true means the sandbox is not the explanation"
+        );
+        assert!(bind_denial_claim(output, false).is_some());
+    }
+
+    #[test]
+    fn a_listen_word_in_an_unrelated_permission_error_is_not_a_bind_claim() {
+        // `listen` embedded in another word is not a bind refusal; neither is
+        // a bare `Address` in a permission line.
+        let output = concat!(
+            "cat: /var/listen/config: Permission denied\n",
+            "ls: cannot open '/srv/Address': Permission denied\n",
+        );
+        assert!(bind_denial_claim(output, false).is_none());
+    }
+
+    #[test]
+    fn a_bind_hint_starts_with_its_coded_prefix() {
+        let hint = bind_denial_hint();
+        assert!(
+            hint.starts_with("error[gait.sandbox.denied_bind]: "),
+            "{hint}"
+        );
     }
 }
