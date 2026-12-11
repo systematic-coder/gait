@@ -883,10 +883,10 @@ mod tests {
         );
         assert_eq!(glob_to_sbpl_regex(&g), Some(expected));
 
-        // A leading-`*` shape has no literal path to anchor on, so no rule is
-        // emitted (a rule anchored at nothing would deny too much).
-        let g = compile_deny_glob("*/.env").unwrap();
-        assert_eq!(glob_to_sbpl_regex(&g), None);
+        // A leading-`*` shape has no literal path to anchor on: it no longer
+        // compiles (reported by `unsupported_deny_globs`), so no rule is
+        // emitted at all (a rule anchored at nothing would deny too much).
+        assert!(compile_deny_glob("*/.env").is_none());
     }
 
     #[test]
@@ -1530,6 +1530,37 @@ mod tests {
     }
 
     #[test]
+    fn a_trailing_double_star_deny_is_supported() {
+        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
+        // The spec shape `~/.structmux-*/**`: a trailing `/**` is supported and
+        // means the base directory itself plus everything beneath it — the
+        // same subtree semantics the plain-subpath form gets.
+        let g = compile_deny_glob("/h/.structmux-*/**")
+            .unwrap_or_else(|| panic!("trailing /** must compile"));
+        assert!(g.matches(Path::new("/h/.structmux-a")));
+        assert!(g.matches(Path::new("/h/.structmux-a/x")));
+        assert!(g.matches(Path::new("/h/.structmux-a/x/y/z")));
+        assert!(!g.matches(Path::new("/h/other/x")));
+        assert!(!g.matches(Path::new("/h/otherstructmux/x")));
+        // A trailing `/**` is a supported shape, so it is not reported.
+        let globs = vec!["/h/.structmux-*/**".to_string(), "/a/**/b".to_string()];
+        assert_eq!(unsupported_deny_globs(&globs), vec!["/a/**/b".to_string()]);
+    }
+
+    #[test]
+    fn a_glob_with_no_literal_first_segment_is_reported_unsupported() {
+        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
+        let globs = vec!["*/.env".to_string(), "/a/**/b".to_string()];
+        // Loud: reported as unsupported, not silently dropped.
+        assert_eq!(
+            unsupported_deny_globs(&globs),
+            vec!["*/.env".to_string(), "/a/**/b".to_string()]
+        );
+        // And rejected by the compiler, so the file-tool fallback applies.
+        assert!(compile_deny_glob("*/.env").is_none());
+    }
+
+    #[test]
     fn split_deny_patterns_with_home_expands_tilde_and_codebase() {
         let patterns = vec![
             "~/.ssh/**".to_string(),
@@ -2059,12 +2090,23 @@ pub mod ceiling {
     pub struct DenyGlob {
         pattern: String,
         compiled: glob::Pattern,
+        subtree: bool,
     }
 
     impl DenyGlob {
         /// The only matcher: does this deny glob match `path`?
         pub fn matches(&self, path: &Path) -> bool {
-            self.compiled.matches_path_with(path, DENY_GLOB_OPTIONS)
+            if self.subtree {
+                // Trailing `/**`: the base directory itself plus everything
+                // beneath it. The `glob` crate's `a/**` does not match `a`
+                // itself, so match the stripped base against the path or any
+                // of its ancestors (component-wise `starts_with` cannot be
+                // used: the base may contain wildcard segments).
+                path.ancestors()
+                    .any(|a| self.compiled.matches_path_with(a, DENY_GLOB_OPTIONS))
+            } else {
+                self.compiled.matches_path_with(path, DENY_GLOB_OPTIONS)
+            }
         }
 
         /// The original pattern string.
@@ -2079,39 +2121,68 @@ pub mod ceiling {
         case_sensitive: true,
     };
 
-    /// A `**` component is supported only as the leading `**/`; anywhere else
-    /// the shape is unsupported (reported by [`unsupported_deny_globs`],
-    /// rejected by [`compile_deny_glob`]).
+    /// A `**` component is supported as the leading `**/` and as a trailing
+    /// `/**` (subtree semantics: the base directory itself plus everything
+    /// beneath it). Anywhere else the shape is unsupported (reported by
+    /// [`unsupported_deny_globs`], rejected by [`compile_deny_glob`]).
     fn unsupported_deny_glob(pattern: &str) -> bool {
         let components: Vec<&str> = pattern.split('/').collect();
+        let trailing = components.len() > 1 && components.last() == Some(&"**");
         components.iter().enumerate().any(|(i, c)| {
-            *c == "**" && !(i == 0 && components.len() > 1)
+            *c == "**"
+                && !(i == 0 && components.len() > 1)
+                && !(trailing && i == components.len() - 1)
         })
     }
 
     /// Compile one deny glob. Returns `None` for an unsupported shape (a `**`
-    /// anywhere except as the leading `**/` component) or a pattern that does
-    /// not compile.
+    /// anywhere except as the leading `**/` or trailing `/**` component) or a
+    /// pattern that does not compile.
     pub fn compile_deny_glob(pattern: &str) -> Option<DenyGlob> {
         if unsupported_deny_glob(pattern) {
             return None;
         }
-        let compiled = glob::Pattern::new(pattern).ok()?;
+        if !has_literal_first_segment(pattern) {
+            return None;
+        }
+        // A trailing `/**` is supported, but the `glob` crate's `a/**` does not
+        // match `a` itself. Strip it and match the remainder with subtree
+        // semantics instead.
+        let mut subtree = false;
+        let mut base = pattern;
+        if let Some(dir) = base.strip_suffix("/**") {
+            if !dir.is_empty() {
+                subtree = true;
+                base = dir;
+            }
+        }
+        let compiled = glob::Pattern::new(base).ok()?;
         Some(DenyGlob {
             pattern: pattern.to_string(),
             compiled,
+            subtree,
         })
     }
 
-    /// The deny globs whose shape is unsupported (a `**` anywhere except as
-    /// the leading `**/` component). The caller logs these; they would
-    /// otherwise be silently dropped.
+    /// The deny globs whose shape is unsupported: a `**` anywhere except as the
+    /// leading `**/` or trailing `/**` component, and a glob whose first
+    /// segment has no literal path to anchor on (e.g. `*/.env`) — the SBPL
+    /// layer cannot express it. The caller logs these; they would otherwise be
+    /// silently dropped.
     pub fn unsupported_deny_globs(globs: &[String]) -> Vec<String> {
         globs
             .iter()
-            .filter(|g| unsupported_deny_glob(g))
+            .filter(|g| unsupported_deny_glob(g) || !has_literal_first_segment(g))
             .cloned()
             .collect()
+    }
+
+    /// Does the glob have a literal first `/`-separated segment to anchor on?
+    /// A leading `**/` is its own anchor (any depth), so only a first segment
+    /// with a single-star/`?`/`[` metacharacter counts as unanchorable.
+    fn has_literal_first_segment(pattern: &str) -> bool {
+        let first = pattern.split('/').next().unwrap_or("");
+        first == "**" || !first.contains(['*', '?', '['])
     }
 
     #[derive(Debug, thiserror::Error, coded_error::CodedError)]

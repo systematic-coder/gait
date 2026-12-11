@@ -659,7 +659,7 @@ fn expand_scope_name_denies_for_seal(
 ) -> Result<crate::sandbox::SandboxScope, String> {
     #[cfg(target_os = "linux")]
     {
-        use gait_sandbox::glob_walk::{WalkLimits, expand_name_denies};
+        use gait_sandbox::glob_walk::expand_name_denies;
         use gait_sandbox::sandbox::ceiling::{compile_deny_glob, unsupported_deny_globs};
 
         // The file tools match globs directly (classify_denial_by_path); a
@@ -853,6 +853,17 @@ fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
             if compiled.matches(target) || compiled.matches(&resolved) {
                 return Some(pattern.clone());
             }
+        } else {
+            // Fallback for shapes the new matcher rejects (no literal first
+            // segment, a mid-pattern `**`): the old plain `glob::Pattern`
+            // behaviour, so the file-tool check is never weaker than before.
+            if let Ok(compiled) = glob::Pattern::new(pattern) {
+                if compiled.matches_path_with(target, glob::MatchOptions::new())
+                    || compiled.matches_path_with(&resolved, glob::MatchOptions::new())
+                {
+                    return Some(pattern.clone());
+                }
+            }
         }
     }
     None
@@ -1033,6 +1044,37 @@ mod tests {
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/.ssh/id_rsa"), &deny),
             Some("/ws/repo/.ssh".to_string())
+        );
+        assert_eq!(
+            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unsupported_glob_falls_back_to_the_old_matcher_in_the_file_tool_check() {
+        // A trailing `/**` compiles under the new matcher; a pattern with no
+        // literal first segment does not. The file-tool check must still deny
+        // with the old plain `glob::Pattern` behaviour — never weaker than main.
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec![
+                "/ws/.structmux-*/**".to_string(),
+                "*/.env".to_string(),
+                "/a/**/b".to_string(),
+            ],
+        };
+        assert_eq!(
+            classify_denial_by_path(Path::new("/ws/.structmux-a"), &deny),
+            Some("/ws/.structmux-*/**".to_string())
+        );
+        assert_eq!(
+            classify_denial_by_path(Path::new("/ws/.structmux-a/x"), &deny),
+            Some("/ws/.structmux-*/**".to_string())
+        );
+        assert_eq!(
+            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny),
+            Some("*/.env".to_string())
         );
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
