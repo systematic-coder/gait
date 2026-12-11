@@ -80,18 +80,29 @@ async fn rg_search(
     cmd.stdout(std::process::Stdio::from(output_file))
         .stderr(std::process::Stdio::piped());
 
-    let output = match tokio::time::timeout(
+    // `output()` would replace the stdout file with a pipe, so the matches
+    // written before a timeout would be lost; spawn and read stderr ourselves.
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    let mut stderr_pipe = child.stderr.take();
+    let status = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
-        cmd.output(),
+        child.wait(),
     )
     .await
     {
-        Ok(Ok(output)) => output,
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(Ok(status)) => status,
         Ok(Err(error)) => return Err(error.into()),
         Err(_) => anyhow::bail!("ripgrep search timed out after {timeout_secs}s"),
     };
-    match output.status.code() {
+    let mut stderr = Vec::new();
+    if let Some(pipe) = stderr_pipe.as_mut() {
+        tokio::io::AsyncReadExt::read_to_end(pipe, &mut stderr).await?;
+    }
+    match status.code() {
         Some(0) => Ok(Some(true)),
         Some(1) => Ok(Some(false)),
         // rg exits 2 when any file it met was unreadable (a name-denied file
@@ -100,8 +111,8 @@ async fn rg_search(
         _ if output_path_has_content(output_path) => Ok(Some(true)),
         _ => anyhow::bail!(
             "ripgrep failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            status,
+            String::from_utf8_lossy(&stderr).trim()
         ),
     }
 }
