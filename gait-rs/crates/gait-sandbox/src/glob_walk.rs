@@ -5,6 +5,10 @@
 //! match; the matches are then carved out like any exact deny. The walk never
 //! follows symlinks and skips directories that are known to be large and free
 //! of the secret shapes these globs target.
+//!
+//! Anchored globs (an absolute literal prefix, no `**`) never cause a tree
+//! walk: they are expanded segment by segment from the prefix directory,
+//! listing only as deep as the pattern has segments.
 
 use std::error::Error;
 use std::fmt;
@@ -61,28 +65,30 @@ impl fmt::Display for WalkCapHit {
 
 impl Error for WalkCapHit {}
 
-/// Why one walk failed. Both variants are loud: the call fails before any
-/// command runs; there is never a silent skip.
+/// Why one expansion failed. Both variants are loud: the call fails before
+/// any command runs; there is never a silent skip.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WalkError {
     /// The walk of one root hit its entry or time cap.
     Capped(WalkCapHit),
-    /// A directory could not be listed (e.g. permission denied). This fails
-    /// the walk: skipping it would be fail-open (a 0300 directory's files
-    /// can still be opened by name, so they must be found another way —
-    /// here, by refusing to run at all). Only NotFound (a race) is skipped.
-    Unreadable { dir: PathBuf },
+    /// A directory the walk could not list equals or contains a walk root
+    /// (the codebase, the gait dir or a granted readable/writable entry).
+    /// Denying it wholesale would take the grant away and break the shell,
+    /// so instead of silently narrowing the policy the call fails loudly,
+    /// naming the directory.
+    UnlistableRoot { dir: PathBuf },
 }
 
 impl fmt::Display for WalkError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             WalkError::Capped(hit) => hit.fmt(f),
-            WalkError::Unreadable { dir } => write!(
+            WalkError::UnlistableRoot { dir } => write!(
                 f,
-                "name-deny walk could not list directory {}: \
-                 narrow the scope's readable/writable roots or drop the deny glob",
-                dir.display()
+                "name-deny walk could not list directory {dir}, which contains a \
+                 granted root; denying it would take the grant away — narrow the \
+                 scope's readable/writable roots or drop the deny glob",
+                dir = dir.display()
             ),
         }
     }
@@ -93,6 +99,22 @@ impl Error for WalkError {}
 impl From<WalkCapHit> for WalkError {
     fn from(hit: WalkCapHit) -> Self {
         WalkError::Capped(hit)
+    }
+}
+
+/// What one expansion produced. `denied` holds exact paths to carve out;
+/// `unlistable` holds directories the walk could not list, which are denied
+/// wholesale (nothing inside them is reachable by name, so denying the
+/// directory itself is fail-closed) — this does not fail the call.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Expansion {
+    pub denied: Vec<PathBuf>,
+    pub unlistable: Vec<PathBuf>,
+}
+
+impl Expansion {
+    fn push_denied(&mut self, path: PathBuf) {
+        self.denied.push(path);
     }
 }
 
@@ -128,40 +150,117 @@ fn is_skipped(path: &Path, home_skips: &[PathBuf]) -> bool {
     home_skips.iter().any(|s| path == s)
 }
 
+/// An anchored glob: it has a literal absolute first segment (not `**/`).
+/// Such a glob is expanded from its literal prefix directory, never by
+/// walking the trees.
+fn is_anchored(pattern: &str) -> bool {
+    !pattern.starts_with("**/")
+}
+
+fn has_meta(segment: &str) -> bool {
+    segment.contains(['*', '?', '['])
+}
+
+/// The literal prefix of an anchored pattern: the `/`-separated segments
+/// before the first one containing a metacharacter, with a trailing `/**`
+/// stripped first. The caller canonicalises it.
+fn anchored_prefix(pattern: &str) -> PathBuf {
+    let base = match pattern.strip_suffix("/**") {
+        Some(dir) if !dir.is_empty() => dir,
+        _ => pattern,
+    };
+    let comps: Vec<&str> = base.split('/').collect();
+    let split = comps
+        .iter()
+        .position(|c| has_meta(c))
+        .unwrap_or(comps.len());
+    PathBuf::from(comps[..split].join("/"))
+}
+
+/// Fail closed when an unlistable directory would take a grant away: if it
+/// equals or contains any walk root, denying it wholesale would remove the
+/// codebase, the gait dir or a granted tree from the seal and break the
+/// shell. In that case the whole call fails loudly instead.
+fn check_unlistable(unlistable: &[PathBuf], roots: &[PathBuf]) -> Result<(), WalkError> {
+    for dir in unlistable {
+        let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
+        for root in roots {
+            if root == &canon || root.starts_with(&canon) {
+                return Err(WalkError::UnlistableRoot {
+                    dir: dir.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Expand deny globs into exact paths by walking each root depth-first.
 ///
-/// Symlinks are never followed. The skip-list directories are not descended
-/// into. A matched path (file or directory) is returned and a matched
-/// directory is not walked further. Every root is walked (a root nested in
-/// another is not skipped: the outer walk may pass it by through a skipped
-/// symlink). The result is sorted and deduplicated.
+/// Only `**/`-prefixed globs are handled here (the tree walk is what gives
+/// them their any-depth reach). Anchored globs are expanded by
+/// [`expand_anchored`] instead. Symlinks are never followed. The skip-list
+/// directories are not descended into. A matched path (file or directory) is
+/// returned and a matched directory is not walked further. A directory that
+/// cannot be listed (any `read_dir` error except NotFound) is returned in
+/// `Expansion::unlistable` and denied wholesale by the caller — it does not
+/// fail the walk, unless it contains a walk root (see
+/// [`check_unlistable`]). Every root is walked (a root nested in another is
+/// not skipped: the outer walk may pass it by through a skipped symlink).
+/// The result is sorted and deduplicated.
 pub fn expand_name_denies(
     globs: &[DenyGlob],
     roots: &[PathBuf],
     limits: &WalkLimits,
-) -> Result<Vec<PathBuf>, WalkError> {
+) -> Result<Expansion, WalkError> {
+    let walk_globs: Vec<&DenyGlob> = globs
+        .iter()
+        .filter(|g| !is_anchored(g.pattern()))
+        .collect();
+    if walk_globs.is_empty() {
+        return Ok(Expansion::default());
+    }
     let home_skips = home_skip_paths();
     // Canonicalize where possible so "inside another root" is robust; keep the
     // original path when the root does not exist.
     let mut sorted: Vec<PathBuf> = roots.to_vec();
     sorted.sort();
     sorted.dedup();
-    let mut out: Vec<PathBuf> = Vec::new();
+    let mut out = Expansion::default();
     for root in sorted {
         let canon = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
-        walk_root(&canon, globs, &home_skips, limits, &mut out)?;
+        walk_root(&canon, &walk_globs, &home_skips, limits, &mut out)?;
     }
-    out.sort();
-    out.dedup();
+    out.denied.sort();
+    out.denied.dedup();
+    out.unlistable.sort();
+    out.unlistable.dedup();
+    check_unlistable(&out.unlistable, roots)?;
     Ok(out)
+}
+
+fn cap_check(
+    root: &Path,
+    entries: usize,
+    start: &Instant,
+    limits: &WalkLimits,
+) -> Result<(), WalkError> {
+    if entries > limits.max_entries || start.elapsed().as_millis() as u64 > limits.max_millis {
+        return Err(WalkError::Capped(WalkCapHit {
+            root: root.to_path_buf(),
+            entries,
+            millis: start.elapsed().as_millis() as u64,
+        }));
+    }
+    Ok(())
 }
 
 fn walk_root(
     root: &Path,
-    globs: &[DenyGlob],
+    globs: &[&DenyGlob],
     home_skips: &[PathBuf],
     limits: &WalkLimits,
-    out: &mut Vec<PathBuf>,
+    out: &mut Expansion,
 ) -> Result<(), WalkError> {
     // A readable/writable grant can be a single file, not a directory:
     // read_dir on it fails with NotADirectory, which must be skipped (the
@@ -181,10 +280,12 @@ fn walk_root(
                 // A race with deletion: the directory is gone, nothing to walk.
                 continue;
             }
+            // Fail closed without failing the call: nothing inside an
+            // unlistable directory is reachable by name, so denying the
+            // directory itself covers everything beneath it.
             Err(_) => {
-                return Err(WalkError::Unreadable {
-                    dir: dir.to_path_buf(),
-                })
+                out.unlistable.push(dir.clone());
+                continue;
             }
         };
         let mut children: Vec<PathBuf> = Vec::new();
@@ -193,32 +294,19 @@ fn walk_root(
                 Ok(e) => children.push(e.path()),
                 // A per-entry race with deletion: the entry is gone, skip it.
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
-                // Any other per-entry failure fails the walk loudly; there
-                // is no silent skip.
+                // Any other per-entry failure is the same fail-closed story:
+                // deny the directory wholesale.
                 Err(_) => {
-                    return Err(WalkError::Unreadable {
-                        dir: dir.to_path_buf(),
-                    })
+                    out.unlistable.push(dir.clone());
+                    children.clear();
+                    break;
                 }
             }
         }
         children.sort();
         for child in children {
             entries += 1;
-            if entries > limits.max_entries {
-                return Err(WalkError::Capped(WalkCapHit {
-                    root: root.to_path_buf(),
-                    entries,
-                    millis: start.elapsed().as_millis() as u64,
-                }));
-            }
-            if start.elapsed().as_millis() as u64 > limits.max_millis {
-                return Err(WalkError::Capped(WalkCapHit {
-                    root: root.to_path_buf(),
-                    entries,
-                    millis: start.elapsed().as_millis() as u64,
-                }));
-            }
+            cap_check(root, entries, &start, limits)?;
             let Ok(meta) = std::fs::symlink_metadata(&child) else {
                 continue;
             };
@@ -230,7 +318,7 @@ fn walk_root(
                 // silently skipped just because its target could contain
                 // anything. Other symlinks stay skipped.
                 if globs.iter().any(|g| g.matches(&child)) {
-                    out.push(child);
+                    out.push_denied(child);
                 }
                 continue;
             }
@@ -238,7 +326,7 @@ fn walk_root(
                 continue;
             }
             if globs.iter().any(|g| g.matches(&child)) {
-                out.push(child);
+                out.push_denied(child);
                 // A matched directory is denied wholesale: do not walk it.
                 continue;
             }
@@ -248,6 +336,125 @@ fn walk_root(
         }
     }
     Ok(())
+}
+
+/// Expand anchored deny globs (an absolute literal prefix, no `**`) without
+/// walking the trees. The pattern's literal prefix is derived from
+/// `DenyGlob::pattern()` (split on `/`, strip a trailing `/**`, take the
+/// segments before the first one containing a metacharacter), canonicalised,
+/// and every candidate is CONFIRMED with `DenyGlob::matches`, so this
+/// expansion can never disagree with the matcher. A glob with no wildcard at
+/// all is handled by checking existence. A prefix that does not exist yields
+/// nothing. A prefix (or any listed directory) that cannot be listed is
+/// added to `Expansion::unlistable` and denied wholesale; if such a
+/// directory contains a walk root the call fails (see [`check_unlistable`]).
+pub fn expand_anchored(
+    globs: &[DenyGlob],
+    roots: &[PathBuf],
+    limits: &WalkLimits,
+) -> Result<Expansion, WalkError> {
+    let anchored: Vec<&DenyGlob> = globs
+        .iter()
+        .filter(|g| is_anchored(g.pattern()))
+        .collect();
+    if anchored.is_empty() {
+        return Ok(Expansion::default());
+    }
+    let start = Instant::now();
+    let mut entries: usize = 0;
+    let mut out = Expansion::default();
+    for g in anchored {
+        let pattern = g.pattern();
+        if !pattern.contains(['*', '?', '[']) {
+            // No wildcard at all: existence check only.
+            let p = PathBuf::from(pattern);
+            if let Ok(canon) = std::fs::canonicalize(&p) {
+                if g.matches(&canon) {
+                    out.push_denied(canon);
+                }
+            }
+            continue;
+        }
+        let prefix = anchored_prefix(pattern);
+        let Some(base) = std::fs::canonicalize(&prefix).ok() else {
+            // A prefix that does not exist yields nothing.
+            continue;
+        };
+        let stripped = match pattern.strip_suffix("/**") {
+            Some(dir) if !dir.is_empty() => dir,
+            _ => pattern,
+        };
+        let comps: Vec<&str> = stripped.split('/').collect();
+        let split = comps
+            .iter()
+            .position(|c| has_meta(c))
+            .unwrap_or(comps.len());
+        // Expand segment by segment from the canonicalised prefix. `current`
+        // holds the candidate paths at the depth reached so far; non-meta
+        // segments are joined without listing, meta segments list their
+        // parent directories only one level deep.
+        let mut current: Vec<PathBuf> = vec![base];
+        for seg in &comps[split..] {
+            let mut next: Vec<PathBuf> = Vec::new();
+            if has_meta(seg) {
+                let seg_pattern = glob::Pattern::new(seg);
+                for dir in &current {
+                    let rd = match std::fs::read_dir(dir) {
+                        Ok(rd) => rd,
+                        Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                        // Fail closed without failing the call: deny the
+                        // unlistable directory wholesale.
+                        Err(_) => {
+                            out.unlistable.push(dir.clone());
+                            continue;
+                        }
+                    };
+                    for entry in rd {
+                        let Ok(entry) = entry else {
+                            continue;
+                        };
+                        let name = entry.file_name();
+                        let matched = match &seg_pattern {
+                            Ok(p) => p.matches_path_with(
+                                Path::new(&name),
+                                glob::MatchOptions {
+                                    require_literal_separator: true,
+                                    require_literal_leading_dot: false,
+                                    case_sensitive: true,
+                                },
+                            ),
+                            Err(_) => false,
+                        };
+                        if matched {
+                            entries += 1;
+                            cap_check(&prefix, entries, &start, limits)?;
+                            next.push(dir.join(name));
+                        }
+                    }
+                }
+            } else {
+                for dir in &current {
+                    next.push(dir.join(seg));
+                }
+            }
+            current = next;
+        }
+        // Confirm every candidate with the matcher itself: the expansion
+        // cannot disagree with `DenyGlob::matches`. A candidate that does
+        // not exist on disk is dropped: nothing can open it by name, so
+        // denying it adds nothing.
+        for candidate in current {
+            if std::fs::symlink_metadata(&candidate).is_ok() && g.matches(&candidate) {
+                out.push_denied(candidate);
+            }
+        }
+    }
+    out.denied.sort();
+    out.denied.dedup();
+    out.unlistable.sort();
+    out.unlistable.dedup();
+    check_unlistable(&out.unlistable, roots)?;
+    Ok(out)
 }
 
 #[cfg(all(test, unix))]
@@ -283,7 +490,7 @@ mod tests {
             &WalkLimits::default(),
         )
         .unwrap();
-        assert_eq!(found, vec![r.join("a/b/c/.env"), r.join("x.jwk")]);
+        assert_eq!(found.denied, vec![r.join("a/b/c/.env"), r.join("x.jwk")]);
     }
 
     #[test]
@@ -304,7 +511,7 @@ mod tests {
         fs::write(r.join("keep/.env"), "x").unwrap();
         let found =
             expand_name_denies(&globs(&["**/.env"]), &[r.clone()], &WalkLimits::default()).unwrap();
-        assert_eq!(found, vec![r.join("keep/.env")]);
+        assert_eq!(found.denied, vec![r.join("keep/.env")]);
     }
 
     #[test]
@@ -317,7 +524,7 @@ mod tests {
         let found =
             expand_name_denies(&globs(&["**/secret"]), &[r.clone()], &WalkLimits::default())
                 .unwrap();
-        assert_eq!(found, vec![r.join("secret")]);
+        assert_eq!(found.denied, vec![r.join("secret")]);
     }
 
     #[test]
@@ -333,7 +540,7 @@ mod tests {
             &WalkLimits::default(),
         )
         .unwrap();
-        assert_eq!(found, vec![r.join(".env")]);
+        assert_eq!(found.denied, vec![r.join(".env")]);
     }
 
     #[test]
@@ -358,14 +565,14 @@ mod tests {
                 let msg = cap.to_string();
                 assert!(msg.contains("readable"), "{msg}");
             }
-            WalkError::Unreadable { dir } => {
-                panic!("expected a cap hit, got Unreadable {{ dir: {dir:?} }}")
+            WalkError::UnlistableRoot { dir } => {
+                panic!("expected a cap hit, got UnlistableRoot {{ dir: {dir:?} }}")
             }
         }
     }
 
     #[test]
-    fn an_unlistable_directory_fails_the_walk_loudly() {
+    fn an_unlistable_directory_is_denied_whole_and_does_not_fail_the_walk() {
         if unsafe { libc::geteuid() } == 0 {
             // Root can list a 000 directory; the failure cannot be reproduced.
             return;
@@ -391,15 +598,170 @@ mod tests {
             p.set_mode(0o755);
             p
         });
-        let err = expand_name_denies(&globs(&["**/.env"]), &[r.clone()], &WalkLimits::default())
-            .unwrap_err();
-        assert_eq!(
-            err,
-            WalkError::Unreadable { dir: path.clone() },
-            "an unlistable directory must fail the walk, naming it: {err}"
+        let res = expand_name_denies(&globs(&["**/.env"]), &[r.clone()], &WalkLimits::default())
+            .expect("an unlistable directory must not fail the walk");
+        assert_eq!(res.unlistable, vec![path.clone()]);
+        assert!(
+            !res.denied.contains(&path.join(".env")),
+            "nothing inside an unlistable dir can be named; the dir itself is denied: {:?}",
+            res.denied
         );
-        let msg = err.to_string();
-        assert!(msg.contains("sealed"), "the error must name the dir: {msg}");
+        // The caller denies the directory itself wholesale (fail-closed).
+        assert!(
+            res.unlistable.iter().any(|u| u == &path),
+            "the unlistable directory must be reported so it can be denied whole"
+        );
+    }
+
+    #[test]
+    fn an_unlistable_dir_that_contains_a_walk_root_fails_the_call() {
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let (_d, r) = tmp();
+        // An unlistable WALK ROOT itself: denying it whole would take the
+        // grant away (the codebase, the gait dir or a granted tree
+        // disappears from the seal and the shell breaks), so instead of
+        // narrowing the policy the call fails loudly. 0111 is traversable
+        // but not listable.
+        let parent = r.join("parent");
+        fs::create_dir_all(parent.join("cb")).unwrap();
+        fs::write(parent.join("cb/data"), "x").unwrap();
+        let root = parent.join("cb");
+        let mut perms = fs::metadata(&root).unwrap().permissions();
+        use std::os::unix::fs::PermissionsExt;
+        perms.set_mode(0o111);
+        fs::set_permissions(&root, perms.clone()).unwrap();
+        struct Restore<'a>(&'a Path, std::fs::Permissions);
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, self.1.clone());
+            }
+        }
+        let _restore = Restore(&root, {
+            let mut p = fs::metadata(&root).unwrap().permissions();
+            p.set_mode(0o755);
+            p
+        });
+        let err =
+            expand_name_denies(&globs(&["**/.env"]), &[root.clone()], &WalkLimits::default())
+                .unwrap_err();
+        match err {
+            WalkError::UnlistableRoot { ref dir } => {
+                assert_eq!(dir, &root);
+                let msg = err.to_string();
+                assert!(msg.contains("parent"), "{msg}");
+            }
+            other => panic!("expected UnlistableRoot, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn an_anchored_glob_expands_without_walking_the_tree() {
+        let (_d, home) = tmp();
+        // 10,000 files beside the prefix: a tree walk over this home would
+        // count them; the anchored expansion must stay far below the cap.
+        for i in 0..10_000 {
+            fs::write(home.join(format!("noise-{i}")), "x").unwrap();
+        }
+        fs::create_dir_all(home.join(".gait-secret")).unwrap();
+        fs::write(home.join(".gait-secret/auth.json"), "x").unwrap();
+        // max_entries=99: if the expansion counted more than 100 entries it
+        // would hit the cap and fail; instead it must succeed and deny the
+        // one matching file.
+        let res = expand_anchored(
+            &globs(&[
+                format!("{}/.gait-*/auth.json", home.display()).as_str(),
+            ]),
+            &[],
+            &WalkLimits {
+                max_entries: 99,
+                max_millis: 30_000,
+            },
+        )
+        .expect("an anchored glob must not walk the tree");
+        assert_eq!(res.denied, vec![home.join(".gait-secret/auth.json")]);
+    }
+
+    #[test]
+    fn a_trailing_double_star_anchored_glob_denies_the_matched_directory() {
+        let (_d, home) = tmp();
+        fs::create_dir_all(home.join(".structmux-a/cache")).unwrap();
+        fs::write(home.join(".structmux-a/cache/x"), "x").unwrap();
+        fs::create_dir_all(home.join(".structmux-b")).unwrap();
+        let res = expand_anchored(
+            &globs(&[format!("{}/.structmux-*/**", home.display()).as_str()]),
+            &[],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            res.denied,
+            vec![home.join(".structmux-a"), home.join(".structmux-b")]
+        );
+    }
+
+    #[test]
+    fn a_missing_anchored_prefix_yields_nothing() {
+        let (_d, home) = tmp();
+        let res = expand_anchored(
+            &globs(&[format!("{}/.does-not-exist-*/auth.json", home.display()).as_str()]),
+            &[],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(res, Expansion::default());
+    }
+
+    #[test]
+    fn an_anchored_glob_confirms_with_the_matcher() {
+        let (_d, home) = tmp();
+        fs::create_dir_all(home.join(".gait-a")).unwrap();
+        fs::write(home.join(".gait-a/other.json"), "x").unwrap();
+        let res = expand_anchored(
+            &globs(&[format!("{}/.gait-*/auth.json", home.display()).as_str()]),
+            &[],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        // `other.json` is expanded as a candidate inside the matched
+        // directory but does not match the pattern, so nothing is denied.
+        assert_eq!(res.denied, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn a_literal_anchored_glob_is_denied_when_it_exists() {
+        let (_d, home) = tmp();
+        fs::create_dir_all(home.join(".ssh")).unwrap();
+        let res = expand_anchored(
+            &globs(&[format!("{}/.ssh", home.display()).as_str()]),
+            &[],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(res.denied, vec![home.join(".ssh")]);
+    }
+
+    #[test]
+    fn home_is_not_a_walk_root_unless_the_scope_grants_it() {
+        let (_d, home) = tmp();
+        fs::write(home.join(".env"), "x").unwrap();
+        // The scope's roots are elsewhere; the home directory is NOT a walk
+        // root (it was removed from `expand_scope_name_denies_for_seal`), so
+        // a `**/.env` under it is not denied by the tree walk. Only anchored
+        // `~/...` globs reach into the home, via `expand_anchored`.
+        let granted = tmp().1;
+        let res = expand_name_denies(
+            &globs(&["**/.env"]),
+            &[granted],
+            &WalkLimits::default(),
+        )
+        .unwrap();
+        assert!(
+            !res.denied.contains(&home.join(".env")),
+            "the home tree must not be walked when it is not a granted root: {:?}",
+            res.denied
+        );
     }
 
     #[test]
@@ -434,7 +796,7 @@ mod tests {
             expand_name_denies(&globs(&["**/.env"]), &[r.clone()], &WalkLimits::default()).unwrap();
         // The link is denied by its own name, and the walk never followed it.
         assert_eq!(
-            found,
+            found.denied,
             vec![r.join(".env"), r.join("keep/.env")],
             "the named symlink is denied; its target's contents are not walked"
         );

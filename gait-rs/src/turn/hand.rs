@@ -268,9 +268,6 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             &seal_scope,
             &config.codebase,
             &config.gait_dir,
-            gait_sandbox::sandbox::ceiling::native_home()
-                .ok()
-                .as_deref(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         ) {
             Ok(expanded) => expanded,
@@ -628,14 +625,16 @@ enum NameDenyWalkCapped {
     #[error("{0}")]
     #[coded(code = "name_deny_walk_capped", class = Logical)]
     Capped(gait_sandbox::glob_walk::WalkCapHit),
-    /// A directory could not be listed (e.g. permission denied): skipping it
-    /// would be fail-open (a 0300 directory's files can still be opened by
-    /// name), so the call fails loudly instead of running unsealed.
+    /// An unlistable directory that equals or contains a walk root (e.g. a
+    /// 0711 parent of the codebase): denying it wholesale would take the
+    /// grant away and break the shell, so the call fails loudly instead,
+    /// naming the directory.
     #[error(
-        "name-deny walk could not list directory {dir}; narrow the scope or drop the deny glob"
+        "name-deny walk could not list directory {dir}, which contains a granted \
+         root; narrow the scope or drop the deny glob"
     )]
-    #[coded(code = "name_deny_walk_unreadable", class = Logical)]
-    Unreadable { dir: PathBuf },
+    #[coded(code = "name_deny_unlistable_root", class = Logical)]
+    UnlistableRoot { dir: PathBuf },
 }
 
 impl From<NameDenyWalkCapped> for String {
@@ -653,8 +652,8 @@ impl From<gait_sandbox::glob_walk::WalkError> for NameDenyWalkCapped {
     fn from(err: gait_sandbox::glob_walk::WalkError) -> Self {
         match err {
             gait_sandbox::glob_walk::WalkError::Capped(hit) => NameDenyWalkCapped::Capped(hit),
-            gait_sandbox::glob_walk::WalkError::Unreadable { dir } => {
-                NameDenyWalkCapped::Unreadable { dir }
+            gait_sandbox::glob_walk::WalkError::UnlistableRoot { dir } => {
+                NameDenyWalkCapped::UnlistableRoot { dir }
             }
         }
     }
@@ -676,12 +675,11 @@ fn expand_scope_name_denies_for_seal(
     scope: &crate::sandbox::SandboxScope,
     codebase: &Path,
     gait_dir: &Path,
-    home: Option<&Path>,
     limits: &gait_sandbox::glob_walk::WalkLimits,
 ) -> Result<crate::sandbox::SandboxScope, NameDenyWalkCapped> {
     #[cfg(target_os = "linux")]
     {
-        use gait_sandbox::glob_walk::expand_name_denies;
+        use gait_sandbox::glob_walk::{expand_anchored, expand_name_denies};
         use gait_sandbox::sandbox::ceiling::{compile_deny_glob, unsupported_deny_globs};
 
         // The file tools match globs directly (classify_denial_by_path); a
@@ -719,10 +717,13 @@ fn expand_scope_name_denies_for_seal(
             return Ok(scope.clone());
         }
 
-        // The walk roots: the granted trees plus the codebase, the gait dir
-        // and `$HOME` (the orchestrator's secret locations). A bare `/` (the
-        // `read_all` grant) is not walked — a secret outside these roots is
-        // not covered by name, as documented.
+        // The walk roots: the granted readable/writable trees plus the
+        // codebase and the gait dir. `$HOME` is NOT a walk root: a bare `/`
+        // (the `read_all` grant) must not turn into a whole-home walk. A
+        // granted root that IS the home dir (or contains it) is walked
+        // normally — the user chose it, and the entry cap still fails loudly.
+        // A bare `/` (the `read_all` grant) is not walked — a secret outside
+        // these roots is not covered by name, as documented.
         let mut roots: Vec<PathBuf> = scope
             .readable
             .iter()
@@ -732,29 +733,47 @@ fn expand_scope_name_denies_for_seal(
             .collect();
         roots.push(codebase.to_path_buf());
         roots.push(gait_dir.to_path_buf());
-        if let Some(home) = home {
-            roots.push(home.to_path_buf());
-        }
         roots.retain(|p| p != Path::new("/"));
 
         let mut sealed = scope.clone();
+        // A directory the walk could not list is denied wholesale: read and
+        // write deny subpaths BOTH take it (nothing inside it is reachable
+        // by name, so denying the dir itself is fail-closed). The read and
+        // write walks both run, so the union is deduplicated first and one
+        // warning line is printed per DISTINCT unlistable directory.
+        let mut unlistable: Vec<PathBuf> = Vec::new();
         if !read_globs.is_empty() {
-            match expand_name_denies(&read_globs, &roots, limits) {
-                Ok(matches) => sealed.read_deny.subpaths.extend(matches),
-                Err(err) => return Err(err.into()),
-            }
+            let mut read_exp = expand_name_denies(&read_globs, &roots, limits)?;
+            let anchored = expand_anchored(&read_globs, &roots, limits)?;
+            read_exp.denied.extend(anchored.denied);
+            read_exp.unlistable.extend(anchored.unlistable);
+            sealed.read_deny.subpaths.extend(read_exp.denied);
+            unlistable.extend(read_exp.unlistable);
         }
         if walk_write && !write_globs.is_empty() {
-            match expand_name_denies(&write_globs, &roots, limits) {
-                Ok(matches) => sealed.write_deny.subpaths.extend(matches),
-                Err(err) => return Err(err.into()),
-            }
+            let mut write_exp = expand_name_denies(&write_globs, &roots, limits)?;
+            let anchored = expand_anchored(&write_globs, &roots, limits)?;
+            write_exp.denied.extend(anchored.denied);
+            write_exp.unlistable.extend(anchored.unlistable);
+            sealed.write_deny.subpaths.extend(write_exp.denied);
+            unlistable.extend(write_exp.unlistable);
         }
+        unlistable.sort();
+        unlistable.dedup();
+        for dir in &unlistable {
+            crate::err_line!(
+                "[hand] warning: gait.sandbox.name_deny_dir_unlistable: could not list \
+                 directory {}; denying it whole",
+                dir.display()
+            );
+        }
+        sealed.read_deny.subpaths.extend(unlistable.iter().cloned());
+        sealed.write_deny.subpaths.extend(unlistable.iter().cloned());
         Ok(sealed)
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (tool, codebase, gait_dir, home, limits);
+        let _ = (tool, codebase, gait_dir, limits);
         Ok(scope.clone())
     }
 }
@@ -1818,10 +1837,6 @@ mod tests {
             &scope,
             &root,
             ws.path(),
-            // Test-only: no real `$HOME` root (the machine's home tree is far
-            // larger than any test budget); the walk roots under test are the
-            // granted tree, the codebase and the gait dir.
-            None,
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("a small tempdir walk must not hit any cap");
@@ -1855,7 +1870,6 @@ mod tests {
             &scope,
             &root,
             ws.path(),
-            None,
             &gait_sandbox::glob_walk::WalkLimits {
                 max_entries: 1,
                 max_millis: 5_000,
@@ -1875,7 +1889,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn an_unlistable_directory_fails_the_call_loudly() {
+    fn an_unlistable_directory_is_denied_whole_and_does_not_fail_the_call() {
         if unsafe { libc::geteuid() } == 0 {
             // Root can list a 000 directory; the failure cannot be reproduced.
             return;
@@ -1910,23 +1924,23 @@ mod tests {
             },
             ..SandboxScope::default()
         };
-        let err = expand_scope_name_denies_for_seal(
+        let sealed = expand_scope_name_denies_for_seal(
             "shell",
             &scope,
             &root,
             ws.path(),
-            None,
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
-        .expect_err("an unlistable directory must fail the call");
-        let err = String::from(err);
+        .expect("an unlistable directory must not fail the call");
         assert!(
-            err.contains("error[gait.sandbox.name_deny_walk_unreadable]"),
-            "an unlistable directory must carry the coded error: {err}"
+            sealed.read_deny.subpaths.contains(&path),
+            "the unlistable directory must be denied whole (read side): {:?}",
+            sealed.read_deny.subpaths
         );
         assert!(
-            err.contains("sealed"),
-            "the error must name the unlistable directory: {err}"
+            sealed.write_deny.subpaths.contains(&path),
+            "the unlistable directory must be denied whole (write side): {:?}",
+            sealed.write_deny.subpaths
         );
     }
 }
