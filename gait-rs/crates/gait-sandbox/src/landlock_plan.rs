@@ -3,12 +3,15 @@
 //!
 //! Landlock is allow-only and a rule on a directory covers its whole subtree.
 //! A deny inside an allowed tree is therefore expressed by walking the denied
-//! path's ancestors: each ancestor directory gets no rule and each of its other
-//! children gets the full right (masked to file rights for non-directories).
+//! path's ancestors: each ancestor directory gets a list-only rule (`ReadDir`,
+//! so its names are visible and nothing else) and each of its other children
+//! gets the full right (masked to file rights for non-directories).
 //!
 //! Known limits:
-//! - Ancestors of a denied path cannot be listed (their other children stay
-//!   reachable by path).
+//! - The names of a denied subtree are visible, since the list-only rule on its
+//!   parent covers it recursively. Content stays denied (no file rule).
+//! - A carved directory has no create/remove right, so nothing new can be made
+//!   directly inside one.
 //! - `stat` and traversal are not controlled by Landlock, so a denied path is
 //!   indistinguishable from a missing one (unlike macOS).
 //! - Files created in an ancestor after apply are not readable.
@@ -25,6 +28,9 @@ use crate::sandbox::{NetworkPolicy, SandboxScope};
 pub(crate) enum Rights {
     Read,
     ReadWrite,
+    /// List-only: `ReadDir` for a carved directory that has a deny beneath
+    /// it. Carries no read or write of file contents.
+    List,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -87,8 +93,15 @@ fn carve(path: &Path, denies: &BTreeSet<PathBuf>, rights: Rights, out: &mut Vec<
         });
         return;
     }
-    // A deny lies strictly beneath this directory: no rule for it, full right
-    // for each child that is not (an ancestor of) a denied path.
+    // A deny lies strictly beneath this directory: a list-only rule for it
+    // (its names, including the denied subtree's names, become visible;
+    // content stays denied), and the full right for each child that is not
+    // (an ancestor of) a denied path.
+    out.push(PathRule {
+        path: path.to_path_buf(),
+        rights: Rights::List,
+        is_dir: true,
+    });
     let Ok(rd) = std::fs::read_dir(path) else {
         return;
     };
@@ -223,8 +236,16 @@ mod tests {
     }
 
     /// True when some rule covers `p` (rule path is `p` or an ancestor of it).
+    /// A list-only rule does not count unless `including_list`: it grants no
+    /// access to the path's content.
     fn covered(rules: &[PathRule], p: &Path) -> bool {
-        rules.iter().any(|r| p.starts_with(&r.path))
+        covered_opt(rules, p, false)
+    }
+
+    fn covered_opt(rules: &[PathRule], p: &Path, including_list: bool) -> bool {
+        rules
+            .iter()
+            .any(|r| p.starts_with(&r.path) && (including_list || r.rights != Rights::List))
     }
 
     fn deny(p: &Path) -> DenyPolicy {
@@ -282,15 +303,17 @@ mod tests {
             ..Default::default()
         };
         let p = plan(&scope);
-        // Ancestors of the denied path get no rule.
+        // Ancestors of the denied path get no non-List rule of their own
+        // (only a list-only rule, so their names are visible but the denied
+        // content is not).
         for anc in [r.clone(), r.join("home"), r.join("home/me")] {
             assert!(
-                !paths(&p.read).contains(&anc),
-                "ancestor {anc:?} has a read rule"
+                !covered(&p.read, &anc),
+                "ancestor {anc:?} has a non-List read rule"
             );
             assert!(
-                !paths(&p.write).contains(&anc),
-                "ancestor {anc:?} has a write rule"
+                !covered(&p.write, &anc),
+                "ancestor {anc:?} has a non-List write rule"
             );
         }
         // Siblings along the way get the full right.
@@ -303,7 +326,9 @@ mod tests {
             assert_eq!(rule.rights, Rights::Read);
             assert!(rule.is_dir);
         }
-        // Denied subtree appears in no rule, read or write.
+        // The denied subtree gets no non-List rule and no list-only rule of
+        // its own: its content is not granted back (its NAMES show up in the
+        // carved parent's ReadDir, which is intended).
         assert!(!covered(&p.read, &denied));
         assert!(!covered(&p.write, &denied));
         assert!(!covered(&p.read, &denied.join("key")));
@@ -323,8 +348,10 @@ mod tests {
             ..Default::default()
         };
         let p = plan(&scope);
-        assert_eq!(paths(&p.write), vec![r.join("w/keep")]);
-        assert_eq!(p.write[0].rights, Rights::ReadWrite);
+        assert_eq!(p.write[0].path, r.join("w"));
+        assert_eq!(p.write[0].rights, Rights::List);
+        assert_eq!(paths(&p.write)[1..], [r.join("w/keep")]);
+        assert_eq!(p.write[1].rights, Rights::ReadWrite);
         // Reads are unaffected by a write deny.
         assert_eq!(paths(&p.read), vec![r.join("w")]);
     }
@@ -345,8 +372,10 @@ mod tests {
         let p = plan(&scope);
         assert!(p.skipped_globs.is_empty());
         assert!(!covered(&p.write, &r.join("home/.config/git/config")));
-        // The denied dir's parent gets no rule of its own, so nothing new can be made beside it.
-        assert!(!paths(&p.write).contains(&r.join("home")));
+        // The denied dir's parent gets only a list-only rule, so nothing new
+        // can be made beside it (no Make right).
+        let home = p.write.iter().find(|x| x.path == r.join("home")).unwrap();
+        assert_eq!(home.rights, Rights::List);
         assert!(covered(&p.write, &r.join("home/work/f")));
     }
 
@@ -363,13 +392,66 @@ mod tests {
             ..Default::default()
         };
         let p = plan(&scope);
-        // The codebase root has no rule, so `touch <code>/new` fails: documented cost.
-        assert!(!paths(&p.write).contains(&code));
+        // The codebase root gets only a list-only rule: `touch <code>/new`
+        // fails (no Make right), but `ls <code>` works.
+        assert!(paths(&p.write).contains(&code));
         assert_eq!(
-            paths(&p.write),
-            vec![code.join("src"), code.join("top.txt")]
+            p.write.iter().find(|x| x.path == code).unwrap().rights,
+            Rights::List
+        );
+        assert_eq!(
+            paths(&p.write)[1..],
+            [code.join("src"), code.join("top.txt")]
         );
         assert!(!covered(&p.write, &code.join("new")));
+        assert!(p
+            .write
+            .iter()
+            .all(|x| x.path == code || x.rights == Rights::ReadWrite));
+        assert!(!covered(&p.write, &code.join(".git/HEAD")));
+    }
+
+    #[test]
+    fn a_carved_directory_gets_a_list_only_rule() {
+        let (_d, r) = tmp();
+        mk(&r.join("d/sub/f"), true);
+        mk(&r.join("d/keep"), true);
+        let scope = SandboxScope {
+            readable: vec![r.join("d")],
+            read_deny: deny(&r.join("d/sub")),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        let rule = p
+            .read
+            .iter()
+            .find(|x| x.path == r.join("d"))
+            .expect("the carved parent must have a rule");
+        assert_eq!(rule.rights, Rights::List);
+        assert!(rule.is_dir);
+    }
+
+    #[test]
+    fn a_write_carved_directory_gets_no_write_right() {
+        let (_d, r) = tmp();
+        mk(&r.join("d/sub/f"), true);
+        mk(&r.join("d/keep/f"), true);
+        let scope = SandboxScope {
+            writable: vec![r.join("d")],
+            write_deny: deny(&r.join("d/sub")),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        let rule = p
+            .write
+            .iter()
+            .find(|x| x.path == r.join("d"))
+            .expect("the carved write parent must have a rule");
+        assert_eq!(rule.rights, Rights::List);
+        assert!(rule.is_dir);
+        // Nothing else in the write plan carries a List right besides carved dirs.
+        let keep = p.write.iter().find(|x| x.path == r.join("d/keep")).unwrap();
+        assert_eq!(keep.rights, Rights::ReadWrite);
     }
 
     #[test]
@@ -431,7 +513,15 @@ mod tests {
         };
         let p = plan(&scope);
         assert!(!covered(&p.read, &missing));
-        assert!(!paths(&p.read).contains(&r.join("d")));
+        assert!(!covered(&p.read, &r.join("d")));
+        assert_eq!(
+            p.read
+                .iter()
+                .find(|x| x.path == r.join("d"))
+                .unwrap()
+                .rights,
+            Rights::List
+        );
         assert!(paths(&p.read).contains(&r.join("d/real")));
     }
 
@@ -582,8 +672,10 @@ mod tests {
         assert!(covered(&p.write, &r.join("w/c")));
         // The `w/b/locked/deep/x` deny is subsumed by the `w/b/locked` deny.
         assert!(!paths(&p.read).contains(&r.join("w/b/locked/deep")));
-        // `w/a` is list-only: it has no rule of its own but its kept child does.
-        assert!(!paths(&p.write).contains(&r.join("w/a")));
+        // `w/a` is list-only (a deny lies beneath it); its kept child is fully
+        // granted.
+        let wa = p.write.iter().find(|x| x.path == r.join("w/a")).unwrap();
+        assert_eq!(wa.rights, Rights::List);
         assert!(paths(&p.write).contains(&r.join("w/a/keep")));
     }
 }
