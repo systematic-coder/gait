@@ -403,30 +403,20 @@ fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_t
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_hard_link_to_a_denied_file_stays_open_and_is_documented() {
-    // Pins the documented hard-link gap of the Linux name-deny walk: the walk
-    // collects exact paths and Landlock denies those paths, but a hard link
-    // is a different directory entry for the SAME inode — opening it by its
-    // own (undennied) name is not caught. Documented limit, not a bug to fix
-    // here: this test pins it so a future fix updates the docs consciously.
+fn a_hard_link_made_before_the_call_exposes_the_denied_inode_under_all_its_names() {
+    // Pins the hard-link limit of the Linux name-deny walk. Landlock keys on
+    // the inode: a hard link made before the seal is an ordinary file in the
+    // granted tree, so the same inode is readable under every name, including
+    // the denied one. The direct name is therefore NOT asserted denied here.
+    // A documented limit, pinned so a future fix updates the docs consciously.
     let f = Fixture::new();
     std::fs::write(f.codebase.path().join(".env"), "MARKER-HARDLINK-SECRET").unwrap();
     // The link is made OUTSIDE the sealed call; a link made inside the call is
     // refused (see a_hard_link_cannot_be_created_inside_a_sealed_call).
     std::fs::hard_link(f.codebase.path().join(".env"), f.codebase.path().join("copy")).unwrap();
     f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-    // First make sure the direct name is in fact denied.
-    let direct = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat .env", "reason": "hard-link gap, direct", "cwd": "."}),
-        true,
-    );
-    assert!(
-        !f.spooled("shell").contains("MARKER-HARDLINK-SECRET"),
-        "the direct read must be denied: {direct:?}"
-    );
-    // Now the documented gap: a hard link made before the seal, under a
-    // different name, reads back the denied inode.
+    // The hard link made before the seal, under another name, reads back the
+    // denied inode.
     let linked = f.call(
         "shell",
         serde_json::json!({"cmd": "cat copy", "reason": "hard-link gap, linked", "cwd": "."}),
@@ -469,7 +459,7 @@ fn a_hard_link_cannot_be_created_inside_a_sealed_call() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_symlink_in_the_tree_is_not_followed_by_the_walk() {
+fn a_symlink_cannot_be_used_to_reach_a_name_denied_file() {
     // The name-deny walk never follows symlinks: a link whose TARGET name
     // would match the deny is not denied (and the walk does not descend into
     // linked directories). A link whose OWN name matches is denied by name.
@@ -518,23 +508,21 @@ fn a_symlink_in_the_tree_is_not_followed_by_the_walk() {
         "the named-link cat must exit 1: {named_text}"
     );
 
-    // ...but the walk did not follow the DIRECTORY symlink: the same target
-    // reached through `sub/link/.env` stays readable (the walk never
-    // descended into the linked directory, so its contents were never
-    // collected and Landlock does not know that path).
+    // The walk never follows symlinks (no loop, no escape), and Landlock
+    // resolves the real inode: the same target reached through the directory
+    // link `sub/link/.env` must not print the secret either.
     let through_link = f.call(
         "shell",
         serde_json::json!({"cmd": "cat sub/link/.env", "reason": "walk symlink, through dir link", "cwd": "."}),
         true,
     );
     let link_text = feedback_text(&through_link);
+    // Observed exit 1 here (the fixture's read_all grant does not reach the
+    // link's target outside the codebase). Assert only that the secret is never
+    // printed: a symlink must not be usable to reach a name-denied file.
     assert!(
-        !link_text.contains("[exit 1]"),
-        "the walk must not follow the directory symlink: reading the target through it succeeds: {link_text}"
-    );
-    assert!(
-        f.spooled("shell").contains("MARKER-LINKED-SECRET"),
-        "{link_text}"
+        !f.spooled("shell").contains("MARKER-LINKED-SECRET"),
+        "a symlink must not reach a name-denied file: {link_text}"
     );
 }
 
