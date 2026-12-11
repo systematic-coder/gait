@@ -182,6 +182,12 @@ pub(crate) fn first_denied_line_dimension(output: &str, cmd: &str) -> &'static s
 /// the model text. Lossy UTF-8: denial lines are prose, not binary payloads.
 pub(crate) fn read_spool_tail(spool: &Path) -> String {
     const TAIL_BYTES: u64 = 16 * 1024;
+    // Only a regular file is read: opening a FIFO (a spool path swapped for
+    // one) blocks until a writer appears, which would hang the hand.
+    match std::fs::metadata(spool) {
+        Ok(meta) if meta.is_file() => {}
+        _ => return String::new(),
+    }
     let Ok(file) = std::fs::File::open(spool) else {
         return String::new();
     };
@@ -324,28 +330,45 @@ pub(crate) fn path_denial_hint(path: &Path, dimension: &str, rule: &str) -> Stri
 pub(crate) const BIND_DENIAL_SIGNATURES: &[&str] =
     &["Permission denied", "Operation not permitted"];
 
-/// Whether one output line is a bind/listen refusal per
-/// [`BIND_DENIAL_SIGNATURES`].
-fn line_is_bind_denial(line: &str) -> bool {
-    // Word separators are whitespace and shell punctuation only — NOT `/`
-    // or `.`, so `listen` inside a path (`/var/listen/config`) is not a
-    // whole word and does not claim a bind denial.
-    let has_word = |word: &str| {
-        line.split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '\'' | '"' | '(' | ')'))
-            .any(|t| t == word)
-    };
+/// Whether `word` is a whole word in `text`. Word separators are whitespace
+/// and shell punctuation only — NOT `/` or `.`, so `listen` inside a path
+/// (`/var/listen/config`) is not a whole word.
+fn has_word(text: &str, word: &str) -> bool {
+    text.split(|c: char| c.is_whitespace() || matches!(c, ':' | ',' | '\'' | '"' | '(' | ')'))
+        .any(|t| t == word)
+}
+
+/// Whether the command itself binds or listens (`bind`/`listen` as a word, or
+/// the Python method call `.bind(` / `.listen(`). Python's socket error line
+/// (`Permission denied`) names neither, so the command is the evidence there.
+fn command_binds(cmd: &str) -> bool {
+    has_word(cmd, "bind")
+        || has_word(cmd, "listen")
+        || cmd.contains(".bind(")
+        || cmd.contains(".listen(")
+}
+
+/// Whether one output line is a bind/listen refusal, for a command `cmd`.
+fn line_is_bind_denial(line: &str, cmd: &str) -> bool {
     BIND_DENIAL_SIGNATURES.iter().any(|sig| line.contains(sig))
-        && (has_word("bind") || has_word("listen") || line.contains("server_bind"))
+        && (has_word(line, "bind")
+            || has_word(line, "listen")
+            || line.contains("server_bind")
+            || command_binds(cmd))
 }
 
 /// The first output line that is a bind refusal, when the call's scope has
 /// `local_bind` false — the sandbox is then the only plausible explanation
 /// for the port refusal. `None` otherwise.
-pub(crate) fn bind_denial_claim(output: &str, local_bind: bool) -> Option<&str> {
+pub(crate) fn bind_denial_claim<'a>(
+    output: &'a str,
+    cmd: &str,
+    local_bind: bool,
+) -> Option<&'a str> {
     if local_bind {
         return None;
     }
-    output.lines().find(|line| line_is_bind_denial(line))
+    output.lines().find(|line| line_is_bind_denial(line, cmd))
 }
 
 /// The one-sentence model hint for a bind refusal: it names the exact switch
@@ -608,7 +631,7 @@ mod tests {
             "Traceback (most recent call last):\n",
             "OSError: [Errno 13] Permission denied while attempting to bind on port 8080\n",
         );
-        let line = bind_denial_claim(output, false).expect("a bind refusal must be claimed");
+        let line = bind_denial_claim(output, "", false).expect("a bind refusal must be claimed");
         assert!(line.contains("bind"), "{line}");
         let hint = bind_denial_hint();
         assert!(hint.contains("sandbox.tools.shell.local_bind"), "{hint}");
@@ -619,6 +642,15 @@ mod tests {
         // The Python error form claims too.
         assert!(bind_denial_claim(
             "PermissionError: [Errno 13] Permission denied: server_bind()",
+            "",
+            false
+        )
+        .is_some());
+        // Python's socket error names neither bind nor listen; the command
+        // does (`s.bind(`), and that is the evidence.
+        assert!(bind_denial_claim(
+            "PermissionError: [Errno 13] Permission denied",
+            "python3 -c \"s.bind(('127.0.0.1',0))\"",
             false
         )
         .is_some());
@@ -629,10 +661,10 @@ mod tests {
         let output =
             "OSError: [Errno 13] Permission denied while attempting to bind on port 8080\n";
         assert!(
-            bind_denial_claim(output, true).is_none(),
+            bind_denial_claim(output, "", true).is_none(),
             "local_bind=true means the sandbox is not the explanation"
         );
-        assert!(bind_denial_claim(output, false).is_some());
+        assert!(bind_denial_claim(output, "", false).is_some());
     }
 
     #[test]
@@ -643,7 +675,7 @@ mod tests {
             "cat: /var/listen/config: Permission denied\n",
             "ls: cannot open '/srv/Address': Permission denied\n",
         );
-        assert!(bind_denial_claim(output, false).is_none());
+        assert!(bind_denial_claim(output, "cat /var/listen/config", false).is_none());
     }
 
     #[test]
