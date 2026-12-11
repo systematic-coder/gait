@@ -366,6 +366,175 @@ fn a_sealed_grep_cannot_read_a_name_denied_file() {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn a_sealed_shell_can_list_a_directory_that_holds_a_denied_file() {
+    // A carved directory gets a list-only rule (ReadDir): `ls` of the root
+    // shows the denied name among the entries, but its CONTENT stays denied
+    // (cat fails), and the same holds for a denied directory.
+    let f = Fixture::new();
+    let locked = f.codebase.path().join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::write(f.codebase.path().join(".env"), "MARKER-LIST-SECRET").unwrap();
+    std::fs::write(locked.join("inner"), "MARKER-INNER-SECRET").unwrap();
+    std::fs::write(f.codebase.path().join("out/keep"), "PLAIN").unwrap();
+    // Two denies: the `**/.env` name deny (a FILE beneath the root) and the
+    // `locked` DIRECTORY, so both carve shapes are covered.
+    f.config(
+        r#"{"sandbox":{"deny":{"read":["**/.env", "$CODEBASE/locked"], "write":["**/.env"]}}}"#,
+    );
+    // `ls -a` at the root lists names including .env and the denied dir.
+    let listing = f.call(
+        "shell",
+        serde_json::json!({"cmd": "ls -a .", "reason": "list carved root", "cwd": "."}),
+        true,
+    );
+    assert!(format!("{listing:?}").contains("[exit 0]"), "{listing:?}");
+    let output = f.spooled("shell");
+    assert!(
+        output.contains(".env") && output.contains("locked"),
+        "ls must show the denied names: {output}"
+    );
+    // Reading the denied file's content is still refused.
+    let denied = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat .env", "reason": "denied content", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&denied);
+    assert!(
+        text.contains("[exit 1]"),
+        "cat of the denied file must fail: {text}"
+    );
+    assert!(
+        !f.spooled("shell").contains("MARKER-LIST-SECRET"),
+        "the denied file's content must not surface: {text}"
+    );
+    // Listing the denied DIRECTORY works (the carved root's ReadDir covers it
+    // recursively); cat of a file inside it fails.
+    let dir_list = f.call(
+        "shell",
+        serde_json::json!({"cmd": "ls locked", "reason": "list denied dir", "cwd": "."}),
+        true,
+    );
+    assert!(format!("{dir_list:?}").contains("[exit 0]"), "{dir_list:?}");
+    assert!(
+        f.spooled("shell").contains("inner"),
+        "ls of the denied dir must list its names: {}",
+        f.spooled("shell")
+    );
+    let dir_read = f.call(
+        "shell",
+        serde_json::json!({"cmd": "cat locked/inner", "reason": "denied dir content", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&dir_read);
+    assert!(
+        text.contains("[exit 1]"),
+        "cat inside the denied dir must fail: {text}"
+    );
+    assert!(
+        !f.spooled("shell").contains("MARKER-INNER-SECRET"),
+        "the denied dir file's content must not surface: {text}"
+    );
+    // Writing an existing uncovered sibling still works through its own file rule.
+    let write_ok = f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf X > out/keep", "reason": "sibling write", "cwd": "."}),
+        true,
+    );
+    assert!(format!("{write_ok:?}").contains("[exit 0]"), "{write_ok:?}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_shell_cannot_create_a_file_in_a_directory_that_holds_a_denied_file() {
+    // Pins the documented cost of the carve: the carved root gets a List-only
+    // rule, so it holds NO Make right and a create there is refused. OBSERVED
+    // on a Landlock kernel: `touch newfile` exits 1 with
+    // "touch: cannot touch 'newfile': Permission denied" (EACCES from
+    // Landlock, MAKE_REG not granted); rename, unlink and an editor's
+    // temp-file save in that directory are refused the same way, while
+    // writing an existing uncovered sibling works through its own file rule.
+    let f = Fixture::new();
+    std::fs::write(f.codebase.path().join(".env"), "MARKER-SECRET").unwrap();
+    std::fs::write(f.codebase.path().join("sibling.txt"), "PLAIN").unwrap();
+    std::fs::create_dir_all(f.codebase.path().join("out")).unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"], "write":["**/.env"]}}}"#);
+    // touch at the root fails.
+    let touch = f.call(
+        "shell",
+        serde_json::json!({"cmd": "touch newfile", "reason": "create in carved root", "cwd": "."}),
+        true,
+    );
+    let text = feedback_text(&touch);
+    assert!(text.contains("[exit 1]"), "touch must fail: {text}");
+    assert!(
+        f.spooled("shell").contains("Permission denied")
+            || f.spooled("shell").contains("Operation not permitted"),
+        "touch should surface a filesystem error: {}",
+        f.spooled("shell")
+    );
+    assert!(
+        !f.codebase.path().join("newfile").exists(),
+        "no file must have been created: {text}"
+    );
+    // A rename into the root fails too.
+    std::fs::write(f.codebase.path().join("out/movable"), "X").unwrap();
+    let mv = f.call(
+        "shell",
+        serde_json::json!({"cmd": "mv out/movable moved", "reason": "rename into carved root", "cwd": "."}),
+        true,
+    );
+    assert!(
+        feedback_text(&mv).contains("[exit 1]"),
+        "the rename must fail: {}",
+        feedback_text(&mv)
+    );
+    assert!(!f.codebase.path().join("moved").exists());
+    // An unlink in the root fails.
+    let rm = f.call(
+        "shell",
+        serde_json::json!({"cmd": "rm sibling.txt", "reason": "unlink in carved root", "cwd": "."}),
+        true,
+    );
+    assert!(
+        feedback_text(&rm).contains("[exit 1]"),
+        "the unlink must fail: {}",
+        feedback_text(&rm)
+    );
+    assert!(f.codebase.path().join("sibling.txt").exists());
+    // An editor-style temp-file save (write temp, rename over target) fails:
+    // OBSERVED exit 2 — the `> sibling.tmp` redirection itself is refused
+    // (make-regular not granted), so the `mv` never even runs.
+    let ed = f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf NEW > sibling.tmp && mv sibling.tmp sibling.txt", "reason": "editor save in carved root", "cwd": "."}),
+        true,
+    );
+    assert!(
+        !feedback_text(&ed).contains("[exit 0]"),
+        "the editor save must be refused: {}",
+        feedback_text(&ed)
+    );
+    assert_eq!(
+        std::fs::read(f.codebase.path().join("sibling.txt")).unwrap(),
+        b"PLAIN",
+        "the editor save must not have changed the sibling"
+    );
+    // Writing the existing uncovered sibling works.
+    let ok = f.call(
+        "shell",
+        serde_json::json!({"cmd": "printf UPDATED > sibling.txt", "reason": "sibling write", "cwd": "."}),
+        true,
+    );
+    assert!(
+        feedback_text(&ok).contains("[exit 0]"),
+        "the sibling write must succeed: {}",
+        feedback_text(&ok)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_the_next() {
     // Pins the documented limit: the Linux name-deny walk runs at seal time,
     // before the command, so a file created mid-call is read in that call

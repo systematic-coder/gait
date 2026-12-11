@@ -216,6 +216,11 @@ pub(crate) fn apply_with_probe(
         let mut access = match rule.rights {
             crate::landlock_plan::Rights::Read => read_rights,
             crate::landlock_plan::Rights::ReadWrite => handled,
+            // List-only for a carved directory: ReadDir only. It is always a
+            // directory, so the `from_file` mask below is a no-op.
+            crate::landlock_plan::Rights::List => {
+                landlock::BitFlags::from(landlock::AccessFs::ReadDir)
+            }
         };
         if !rule.is_dir {
             access &= AccessFs::from_file(abi);
