@@ -32,10 +32,12 @@ impl GrepTool {
     }
 }
 
-/// Returns None if rg is unavailable or errored (caller should fall back to regex_search).
+/// Returns None if rg is not installed (caller falls back to regex_search).
 /// Returns Some(matches) — possibly empty — when rg ran and produced an authoritative result.
-/// rg exit codes: 0 = matches found, 1 = no matches, 2 = error.
+/// rg exit codes: 0 = matches found, 1 = no matches; any other code is an error
+/// carrying rg's stderr, never an empty result.
 async fn rg_search(
+    program: &std::path::Path,
     pattern: &str,
     search_path: &std::path::Path,
     include: Option<&str>,
@@ -48,7 +50,7 @@ async fn rg_search(
         return Ok(Some(false));
     }
 
-    let mut cmd = tokio::process::Command::new("rg");
+    let mut cmd = tokio::process::Command::new(program);
     cmd.args([
         "-nH",
         "--hidden",
@@ -76,18 +78,36 @@ async fn rg_search(
     cmd.kill_on_drop(true);
     let output_file = std::fs::File::create(output_path)?;
     cmd.stdout(std::process::Stdio::from(output_file))
-        .stderr(std::process::Stdio::null());
+        .stderr(std::process::Stdio::piped());
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), cmd.status()).await {
-        Ok(Ok(status)) => match status.code() {
-            Some(0) => Ok(Some(true)),
-            Some(1) => Ok(Some(false)),
-            _ => Ok(None),
-        },
-        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Ok(Err(error)) => Err(error.into()),
+    let output = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        cmd.output(),
+    )
+    .await
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Ok(Err(error)) => return Err(error.into()),
         Err(_) => anyhow::bail!("ripgrep search timed out after {timeout_secs}s"),
+    };
+    match output.status.code() {
+        Some(0) => Ok(Some(true)),
+        Some(1) => Ok(Some(false)),
+        // rg exits 2 when any file it met was unreadable (a name-denied file
+        // under the seal), even when it still wrote matches. Matches it did
+        // write are a usable answer; only a failure with nothing found is an error.
+        _ if output_path_has_content(output_path) => Ok(Some(true)),
+        _ => anyhow::bail!(
+            "ripgrep failed ({}): {}",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        ),
     }
+}
+
+fn output_path_has_content(output_path: &std::path::Path) -> bool {
+    std::fs::metadata(output_path).is_ok_and(|m| m.len() > 0)
 }
 
 fn rg_exclusion_glob(
@@ -183,7 +203,10 @@ fn regex_search(
     let files = walkdir::WalkDir::new(search_path)
         .into_iter()
         .filter_entry(|entry| !entry.path().starts_with(excluded_root));
-    for entry in files.filter_map(|entry| entry.ok()) {
+    for entry in files {
+        // A walk or read failure is a failed search, not "no match": it must
+        // surface as an error. Binary (non-UTF-8) files are not text to search.
+        let entry = entry.map_err(|error| anyhow::anyhow!("grep walk failed: {error}"))?;
         if !entry.file_type().is_file() {
             continue;
         }
@@ -191,8 +214,21 @@ fn regex_search(
         if !included(&include, path, search_root) {
             continue;
         }
-        let Ok(content) = std::fs::read_to_string(path) else {
-            continue;
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            // Binary files are not text; a permission-denied file is one the
+            // sandbox withholds by name, and is skipped as the design intends.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::InvalidData | std::io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                continue
+            }
+            Err(error) => {
+                anyhow::bail!("grep could not read {}: {error}", path.display())
+            }
         };
         for (i, line) in content.lines().enumerate() {
             if re.is_match(line) {
@@ -273,6 +309,7 @@ impl Tool for GrepTool {
         let excluded_root =
             crate::session::live::outputs_dir(&self.ctx.gait_dir, &self.ctx.session_id);
         let rg_result = rg_search(
+            std::path::Path::new("rg"),
             &params.pattern,
             &resolved,
             params.include.as_deref(),
@@ -473,6 +510,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
         let result = rg_search(
+            std::path::Path::new("rg"),
             "needle",
             dir.path(),
             None,
@@ -485,6 +523,37 @@ mod tests {
         assert!(
             result.unwrap_err().to_string().contains("timed out"),
             "error should mention timeout"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn grep_reports_an_rg_failure_instead_of_no_files_found() {
+        // A fake rg that fails the way a sealed rg does: exit 2 with a message.
+        // The search must come back as an error carrying that message, never as
+        // "No files found".
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
+        let fake_rg = dir.path().join("fake-rg");
+        std::fs::write(&fake_rg, "#!/bin/sh\necho 'fake rg: boom' >&2\nexit 2\n").unwrap();
+        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let output_path = dir.path().join("grep-output.txt");
+        let excluded = dir.path().join("excluded");
+        let result = rg_search(
+            &fake_rg,
+            "needle",
+            dir.path(),
+            None,
+            30,
+            &output_path,
+            &excluded,
+        )
+        .await;
+        let error = result.expect_err("an rg exit 2 must be an error, not an empty result");
+        assert!(
+            error.to_string().contains("fake rg: boom"),
+            "the error must carry rg's stderr: {error}"
         );
     }
 
