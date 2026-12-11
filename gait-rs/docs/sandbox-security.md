@@ -151,6 +151,48 @@ not permitted" bubbling up from the tool.
 }
 ```
 
+## When a call is blocked
+
+A sealed `shell` call that the kernel or the deny policy refuses gives the
+agent a coded hint in the tool text, and the transcript gets a `SandboxDenied`
+record with the same content. The hint names:
+
+- the **dimension**: `read`, `write`, `bind` or `network`;
+- the **path** (for read and write denials), as the agent typed it or as the
+  command printed it;
+- the **rule** that blocked it: a `deny` pattern that matched, or
+  `outside the granted roots` when the path is not under any granted root;
+- for a bind refusal, the **switch** `sandbox.tools.shell.local_bind`.
+
+Every hint starts with its coded prefix (`error[gait.sandbox.denied_path_read]`,
+`denied_path_write`, `denied_bind` or `denied_network`) and ends with the same
+tail: only the user can change the sandbox config, do not retry, tell the user
+which rule blocked the call and ask. The agent cannot edit `gait.jsonc` or the
+request scope, so the hint never tells it to.
+
+**Bind is a separate switch from network.** Landlock's network rules cover TCP
+by port in two directions: `connect` and `bind`. The sealed shell is denied
+`bind` by default, so a command that listens on a local port fails even when
+the network is allowed for outgoing connections. `sandbox.tools.shell.local_bind`
+grants only the bind direction; it does not open `connect` to any host. The
+network setting governs the connect direction, so turning `local_bind` on never
+widens what the agent can reach outside the machine.
+
+**Known gaps.** The claim is made from the command's error output, and only for
+paths the agent could have meant:
+
+- A path the command prints relative (`cat: .env: Permission denied`) or in a
+  format the extractor does not match is not claimed. The call then gets the
+  generic write denial with no path and no rule.
+- Only absolute paths the agent typed in the command, or paths under the shell's
+  cwd, are claimed. A path from a listing (for example `ls -R` output) that the
+  agent never wrote is not named.
+- The dimension follows the operation named on the error line, or the command
+  when the line names none. A read verb (`cat`, `head`, `tail`, `less`, `more`,
+  `grep`, `rg`, `stat`, `wc`, `diff`) at the front of a pipeline or `&&` segment
+  is a read. Any other command whose error line names no operation is reported
+  as `write`, so a read-only rule is not matched for it.
+
 ## End state of the seals
 
 ```rust
