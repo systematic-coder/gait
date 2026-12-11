@@ -152,6 +152,7 @@ pub(crate) fn denial_dimension(line: &str, cmd: &str) -> &'static str {
         .any(|m| lower_line.contains(m) || lower_cmd.contains(m))
         || is_ls_invocation(&lower_line)
         || is_ls_invocation(&lower_cmd)
+        || runs_read_verb(&lower_cmd)
     {
         return "read";
     }
@@ -232,6 +233,24 @@ pub(crate) fn denial_scan_text(result_json: &serde_json::Value, spool: Option<&P
             .unwrap_or("")
             .to_string(),
     }
+}
+
+/// Commands whose only job is to read their file arguments. A bare
+/// `cat: ...: Permission denied` names no operation, so the verb is the
+/// evidence that the denied access was a read.
+const READ_VERBS: &[&str] = &[
+    "cat", "head", "tail", "less", "more", "grep", "rg", "stat", "wc", "diff",
+];
+
+/// Whether some pipeline or `&&`/`;` segment of `cmd` starts with a read verb
+/// (`cd x && cat f`, `cat f | wc -l`). `cmd` is lowercased by the caller.
+fn runs_read_verb(cmd: &str) -> bool {
+    cmd.split(['|', ';', '&']).any(|segment| {
+        segment
+            .split_whitespace()
+            .next()
+            .is_some_and(|word| READ_VERBS.contains(&word))
+    })
 }
 
 /// A standalone `ls` invocation (`ls`, `ls:`, `ls `, preceded by whitespace
@@ -552,13 +571,43 @@ mod tests {
     }
 
     #[test]
-    fn the_dimension_follows_the_operation_in_the_line() {
-        // The read markers are `cannot open|read|access` and `ls`; a bare
-        // `cat: ...: Permission denied` line carries none, so it falls to the
-        // write default per the spec.
+    fn a_read_verb_command_is_classed_as_a_read() {
+        // A read verb at the front of the command is a read denial, whatever
+        // the error line says (a bare `Permission denied` names no operation).
+        for cmd in [
+            "cat /ws/notes",
+            "head -n 5 /ws/notes",
+            "tail /ws/notes",
+            "grep TODO /ws/notes",
+            "less /ws/notes",
+            "rg TODO /ws/notes",
+        ] {
+            assert_eq!(
+                denial_dimension("/ws/notes: Permission denied", cmd),
+                "read",
+                "{cmd}"
+            );
+        }
+        // A write in the command still wins over the read verb.
         assert_eq!(
-            denial_dimension("cat: /ws/.env: Permission denied", "cat /ws/.env"),
+            denial_dimension("/ws/notes: Permission denied", "cat /ws/notes > /ws/out"),
             "write"
+        );
+        // A verb that is only a substring of another word is not a read verb.
+        assert_eq!(
+            denial_dimension("/ws/x: Permission denied", "scatter /ws/x"),
+            "write"
+        );
+    }
+
+    #[test]
+    fn the_dimension_follows_the_operation_in_the_line() {
+        // The read markers are `cannot open|read|access`, `ls` and a read
+        // verb (`cat`, `head`, ...) at the front of the command: a bare
+        // `cat: ...: Permission denied` line is a read.
+        assert_eq!(
+            denial_dimension("cat: /ws/notes: Permission denied", "cat /ws/notes"),
+            "read"
         );
         assert_eq!(
             denial_dimension(

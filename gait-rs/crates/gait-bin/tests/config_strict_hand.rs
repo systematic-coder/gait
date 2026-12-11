@@ -1176,3 +1176,34 @@ fn a_sealed_shell_bind_with_local_bind_succeeds() {
     );
     assert!(format!("{outcome:?}").contains("[exit 0]"), "{outcome:?}");
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_shell_read_of_a_name_denied_file_names_the_pattern() {
+    let f = Fixture::new();
+    // The absolute path: a relative path in the output is not claimed.
+    let secret = f.codebase.path().join(".env");
+    std::fs::write(&secret, "MARKER-NAMED-SECRET").unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({
+            "cmd": format!("cat {}", secret.display()),
+            "reason": "read a denied name",
+            "cwd": "."
+        }),
+        true,
+    );
+    assert!(
+        !f.spooled("shell").contains("MARKER-NAMED-SECRET"),
+        "the secret must not be printed: {outcome:?}"
+    );
+    let denied = sandbox_denied_of(&outcome)
+        .unwrap_or_else(|| panic!("a name-denied read must be a sandbox denial: {outcome:?}"));
+    assert_eq!(denied.dimension, "read", "{denied:?}");
+    assert_eq!(
+        denied.matched_deny_pattern.as_deref(),
+        Some("**/.env"),
+        "{denied:?}"
+    );
+}

@@ -187,10 +187,11 @@ paths the agent could have meant:
 - Only absolute paths the agent typed in the command, or paths under the shell's
   cwd, are claimed. A path from a listing (for example `ls -R` output) that the
   agent never wrote is not named.
-- The dimension follows the operation named on the error line. A plain
-  `cat: ...: Permission denied` names no operation, so it is reported as `write`
-  even when the path was read; a rule that only applies to reads is then not
-  matched.
+- The dimension follows the operation named on the error line, or the command
+  when the line names none. A read verb (`cat`, `head`, `tail`, `less`, `more`,
+  `grep`, `rg`, `stat`, `wc`, `diff`) at the front of a pipeline or `&&` segment
+  is a read. Any other command whose error line names no operation is reported
+  as `write`, so a read-only rule is not matched for it.
 
 ## End state of the seals
 
