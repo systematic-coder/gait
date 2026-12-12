@@ -287,6 +287,26 @@ pub async fn run_tool_as_spine(
     fs_delegate: Option<std::sync::Arc<dyn crate::embed::FsDelegate>>,
 ) -> Feedback {
     use tokio::io::AsyncWriteExt;
+    let t0 = std::time::Instant::now();
+    let timing = std::env::var("GAIT_TOOL_TIMING").is_ok();
+    let wall_ms = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0)
+    };
+    macro_rules! tmark {
+        ($what:expr) => {
+            if timing {
+                crate::err_line!(
+                    "[timing] spine {} {} ms t={}",
+                    $what,
+                    t0.elapsed().as_millis(),
+                    wall_ms()
+                );
+            }
+        };
+    }
     let caller = crate::turn::tool_failure::caller_of(impulse.output_presentation);
 
     let diag = crate::turn::DiagnosticSink::new(gait_dir, session_id);
@@ -352,6 +372,7 @@ pub async fn run_tool_as_spine(
         Ok(scope) => scope,
         Err(error) => return error_feedback(&error.to_string(), caller),
     };
+    tmark!("scope_built");
 
     let session_outputs =
         match grant_session_runtime_paths(&mut scope, gait_dir, session_id, &impulse.tool) {
@@ -412,6 +433,7 @@ pub async fn run_tool_as_spine(
     } else {
         None
     };
+    tmark!("session_dirs");
 
     // Shell scope is built from config alone above, but once/session unlock
     // grants the user made earlier in this run (or session) must widen it —
@@ -448,6 +470,7 @@ pub async fn run_tool_as_spine(
             }
         }
     }
+    tmark!("unlock_state_read");
 
     let requested = scope_to_proto(&scope);
 
@@ -547,6 +570,7 @@ pub async fn run_tool_as_spine(
         output_presentation: impulse.output_presentation,
     };
     let bytes = impulse_with_scope.encode_to_vec();
+    tmark!("impulse_encoded");
 
     // NOTE: in the degraded (non-cgroup) pgid mode a fresh containment may have
     // no leader yet (pgid == 0). `configure_enrolled` below handles that case
@@ -628,6 +652,7 @@ pub async fn run_tool_as_spine(
             }
         }
     };
+    tmark!("hand_spawned");
 
     {
         let mut stdin = match child.stdin.take() {
@@ -649,6 +674,7 @@ pub async fn run_tool_as_spine(
             return error_feedback(&format!("write impulse failed: {e}; hand {died}"), caller);
         }
     }
+    tmark!("impulse_written");
 
     let out = match child.wait_with_output().await {
         Ok(o) => o,
@@ -657,6 +683,16 @@ pub async fn run_tool_as_spine(
             return error_feedback(&format!("wait_with_output failed: {e}"), caller);
         }
     };
+    tmark!("hand_waited");
+    // The hand's own phase timing goes to its stderr, which the spine captures;
+    // re-emit just those lines so one run yields the whole table.
+    if timing {
+        for line in String::from_utf8_lossy(&out.stderr).lines() {
+            if line.starts_with("[timing]") {
+                crate::err_line!("{line}");
+            }
+        }
+    }
     let exit_detail = format!(
         "hand_exited tool={} status={} stdout_bytes={} stderr_bytes={}",
         impulse.tool,
