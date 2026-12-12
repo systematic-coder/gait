@@ -118,6 +118,44 @@ impl Expansion {
     }
 }
 
+/// The patterns among `globs` that [`expand_name_denies`] walks the tree for
+/// (the non-anchored ones), sorted. Two glob lists with the same result here
+/// give the same tree walk, so a caller can walk once for both.
+pub fn tree_walk_patterns(globs: &[DenyGlob]) -> Vec<String> {
+    let mut v: Vec<String> = globs
+        .iter()
+        .filter(|g| !is_anchored(g.pattern()))
+        .map(|g| g.pattern().to_string())
+        .collect();
+    v.sort();
+    v
+}
+
+/// Drop every walk root that is the home directory or contains it.
+///
+/// A deny glob such as `**/.env*` can only be turned into exact paths by
+/// walking, and a walk of the home directory (millions of entries on a
+/// build host) costs tens of seconds on every sealed call. Roots strictly
+/// inside the home (the codebase, the gait dir, a project the user granted)
+/// are still walked. A secret that sits outside the walked roots is covered
+/// only by the anchored globs (`~/.ssh/**` and the like), which are expanded
+/// without a tree walk.
+pub fn without_home_roots(roots: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    match NativePlatform.home_dir() {
+        Some(home) => without_home_roots_for(&home, roots),
+        None => (roots, Vec::new()),
+    }
+}
+
+/// Returns `(kept, dropped)`; the caller names every dropped root in a warning.
+fn without_home_roots_for(home: &Path, roots: Vec<PathBuf>) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let home = home.canonicalize().unwrap_or_else(|_| home.to_path_buf());
+    roots.into_iter().partition(|root| {
+        let canon = root.canonicalize().unwrap_or_else(|_| root.clone());
+        !home.starts_with(&canon)
+    })
+}
+
 /// Directory names that are never descended into.
 const SKIP_DIR_NAMES: [&str; 3] = [".git", "target", "node_modules"];
 
@@ -288,10 +326,15 @@ fn walk_root(
                 continue;
             }
         };
-        let mut children: Vec<PathBuf> = Vec::new();
+        // The file type comes from the directory entry itself (no stat per
+        // entry); a type that cannot be read is retried with `symlink_metadata`.
+        let mut children: Vec<(PathBuf, Option<std::fs::FileType>)> = Vec::new();
         for entry in rd {
             match entry {
-                Ok(e) => children.push(e.path()),
+                Ok(e) => {
+                    let ft = e.file_type().ok();
+                    children.push((e.path(), ft));
+                }
                 // A per-entry race with deletion: the entry is gone, skip it.
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
                 // Any other per-entry failure is the same fail-closed story:
@@ -303,14 +346,18 @@ fn walk_root(
                 }
             }
         }
-        children.sort();
-        for child in children {
+        // No sort: the result is sorted and deduplicated by the caller.
+        for (child, ft) in children {
             entries += 1;
             cap_check(root, entries, &start, limits)?;
-            let Ok(meta) = std::fs::symlink_metadata(&child) else {
-                continue;
+            let ft = match ft {
+                Some(ft) => ft,
+                None => match std::fs::symlink_metadata(&child) {
+                    Ok(meta) => meta.file_type(),
+                    Err(_) => continue,
+                },
             };
-            if meta.file_type().is_symlink() {
+            if ft.is_symlink() {
                 // A symlink is never followed. But a link whose own NAME
                 // matches a deny glob (a link literally called `.env`) is
                 // denied by name — the target path itself is what a Landlock
@@ -330,7 +377,7 @@ fn walk_root(
                 // A matched directory is denied wholesale: do not walk it.
                 continue;
             }
-            if meta.is_dir() {
+            if ft.is_dir() {
                 stack.push(child);
             }
         }
@@ -467,6 +514,50 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().canonicalize().unwrap();
         (d, p)
+    }
+
+    #[test]
+    fn a_root_that_is_home_or_contains_it_is_not_walked() {
+        let (_d, base) = tmp();
+        let home = base.join("h");
+        let project = home.join("proj");
+        let other = base.join("other");
+        fs::create_dir_all(&project).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        let kept = without_home_roots_for(
+            &home,
+            vec![base.clone(), home.clone(), project.clone(), other.clone()],
+        );
+        assert_eq!(kept.0, vec![project, other]);
+        assert_eq!(kept.1, vec![base.clone(), home.clone()]);
+    }
+
+    #[test]
+    fn the_pre_seal_walk_skips_a_huge_home_and_stays_fast() {
+        let (_d, base) = tmp();
+        let home = base.join("h");
+        let project = home.join("proj");
+        fs::create_dir_all(&project).unwrap();
+        fs::write(project.join(".env"), "s").unwrap();
+        // A large home tree: 400 dirs of 200 files, a secret deep inside.
+        for d in 0..400 {
+            let dir = home.join(format!("big/d{d}"));
+            fs::create_dir_all(&dir).unwrap();
+            for f in 0..200 {
+                fs::write(dir.join(format!("f{f}")), "").unwrap();
+            }
+        }
+        fs::write(home.join("big/d7/.env"), "s").unwrap();
+        let g = globs(&["**/.env"]);
+        let (roots, _) = without_home_roots_for(&home, vec![home.clone(), project.clone()]);
+        let t = Instant::now();
+        let out = expand_name_denies(&g, &roots, &WalkLimits::default()).unwrap();
+        let took = t.elapsed();
+        assert_eq!(out.denied, vec![project.join(".env")]);
+        assert!(
+            took < std::time::Duration::from_millis(200),
+            "walking the kept roots took {took:?}"
+        );
     }
 
     fn globs(patterns: &[&str]) -> Vec<DenyGlob> {
