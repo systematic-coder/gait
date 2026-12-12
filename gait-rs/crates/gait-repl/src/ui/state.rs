@@ -284,7 +284,8 @@ impl ReplState {
                     .map(|t| format!(" {}", t))
                     .unwrap_or_default();
                 let display = format!("{}{}", tc.name, target);
-                self.pending_tools.push((tc.call_id.clone(), display.clone()));
+                self.pending_tools
+                    .push((tc.call_id.clone(), display.clone()));
                 // Show the tool name in the status line — no separate spinner line.
                 if let Some(t) = &self.timer {
                     t.set_activity(&display);

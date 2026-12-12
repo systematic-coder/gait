@@ -209,9 +209,10 @@ impl ReplSource {
                 "2" => width = gait_ops::permission::Width::Parent,
                 "3" => width = gait_ops::permission::Width::Grandparent,
                 _ => {
-                    self.shared.borrow_mut().builder.write_raw(
-                        "[gait] usage: /unlock [once|session|global|agent] [1|2|3]\r\n",
-                    );
+                    self.shared
+                        .borrow_mut()
+                        .builder
+                        .write_raw("[gait] usage: /unlock [once|session|global|agent] [1|2|3]\r\n");
                     return Ok(false);
                 }
             }
