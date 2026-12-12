@@ -2206,6 +2206,53 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
 }
 
 #[test]
+fn a_directory_grant_covers_a_child_path() {
+    let make = |dimension: &str| pb::SandboxUnlockItem {
+        id: "dir1".to_string(),
+        tool_name: "write".to_string(),
+        resource: "/opt/data".to_string(),
+        dimension: dimension.to_string(),
+        preview: None,
+    };
+    let unlock_item = make("write");
+    let reply_item = pb::SandboxUnlockReplyItem {
+        id: "dir1".to_string(),
+        decision: pb::Decision::Allow as i32,
+        scope: pb::Scope::Session as i32,
+    };
+    let evs = mint_events(vec![
+        events::sandbox_unlock(&[unlock_item]),
+        events::sandbox_unlock_reply(&[reply_item]),
+    ]);
+
+    let result = active_unlock_state(&evs);
+    // A directory grant covers children, in both dimensions.
+    assert!(
+        result.grants(
+            std::path::Path::new("/opt/data/sub/file.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a directory write grant must cover a child path"
+    );
+    assert!(
+        result.grants(
+            std::path::Path::new("/opt/data/sub/file.txt"),
+            gait_types::types::Dimension::Read
+        ),
+        "a directory write grant must admit reading a child path"
+    );
+    // A sibling sharing a string prefix is NOT covered: /opt/data2 is not
+    // under /opt/data.
+    assert!(
+        !result.grants(
+            std::path::Path::new("/opt/data2/x"),
+            gait_types::types::Dimension::Write
+        ),
+        "a sibling-prefix path (/opt/data2 under a /opt/data grant) must not be covered"
+    );
+}
+
+#[test]
 fn process_update_renders_as_user_message() {
     // The ActiveMessages projection folds a ProcessUpdate event into a user
     // message formatted as "[process:<name>] <status> — exit <code> — log: <path>".

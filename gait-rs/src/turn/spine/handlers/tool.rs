@@ -413,6 +413,42 @@ pub async fn run_tool_as_spine(
         None
     };
 
+    // Shell scope is built from config alone above, but once/session unlock
+    // grants the user made earlier in this run (or session) must widen it —
+    // otherwise a granted path stays sealed and the model retries into the same
+    // block forever. Only `shell` gets this expansion here; the file tools get
+    // their own pre-check / delegated check via `active_unlock_state.grants`.
+    // We do NOT filter by the wire's deny list here: the hand rebuilds
+    // `read_deny`/`write_deny` from its own config and ignores the wire, so its
+    // local deny floor already wins over any unlock grant.
+    // Existing semantics: once grants are cleared at `RunComplete`, which is
+    // written only when the run is Done, so a once grant survives a pause and
+    // lasts for all retries in the run; session grants persist.
+    if impulse.tool == "shell" && sandbox_on {
+        let events =
+            crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))
+                .unwrap_or_default();
+        let unlock_state = crate::session::retrace::active_unlock_state(&events);
+        for (granted_path, dimension) in unlock_state.granted() {
+            // Skip paths that do not exist: Landlock `carve` silently drops a
+            // missing path, so adding it to the scope would do nothing (and a
+            // new-file block should grant the parent directory instead).
+            if !granted_path.exists() {
+                continue;
+            }
+            match dimension {
+                crate::types::Dimension::Write => {
+                    // A write grant admits reads too (write implies read).
+                    scope.writable.push(granted_path.to_path_buf());
+                    scope.readable.push(granted_path.to_path_buf());
+                }
+                crate::types::Dimension::Read => {
+                    scope.readable.push(granted_path.to_path_buf());
+                }
+            }
+        }
+    }
+
     let requested = scope_to_proto(&scope);
 
     // ── fs-delegation: scope-check the path, then pre-read the editor buffer ──
@@ -1159,6 +1195,234 @@ mod tests {
             delegated_target("write", &Some(esc), cb),
             Some(Path::new("/etc/passwd").to_path_buf())
         );
+    }
+
+    /// The `gait` binary the spine spawns as the hand. The lib test binary sits
+    /// beside it under `target/<profile>/deps/`; `None` skips the test.
+    #[cfg(target_os = "linux")]
+    fn shell_hand_exe() -> Option<std::path::PathBuf> {
+        let exe = std::env::current_exe().ok()?;
+        let bin = exe.parent()?.parent()?.join("gait");
+        bin.exists().then_some(bin)
+    }
+
+    /// Seed `session`'s log with a `SandboxUnlock` for `resource` and the
+    /// user's `scope` reply, as the REPL writes them after a shell block.
+    #[cfg(target_os = "linux")]
+    fn seed_shell_unlock(
+        ws: &Path,
+        session: &str,
+        resource: &Path,
+        dimension: &str,
+        scope: crate::proto::gait::log::v1::Scope,
+    ) {
+        use crate::proto::gait::log::v1 as pb;
+        let log_path = crate::session::live::log_path(ws, session);
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        crate::proto::wire::append(
+            &log_path,
+            crate::proto::events::sandbox_unlock(&[pb::SandboxUnlockItem {
+                id: "u1".to_string(),
+                tool_name: "shell".to_string(),
+                resource: resource.to_string_lossy().into_owned(),
+                dimension: dimension.to_string(),
+                preview: None,
+            }]),
+        )
+        .unwrap();
+        crate::session::log::write_unlock_reply(
+            &log_path,
+            "user",
+            vec![pb::SandboxUnlockReplyItem {
+                id: "u1".to_string(),
+                decision: pb::Decision::Allow as i32,
+                scope: scope as i32,
+            }],
+        )
+        .unwrap();
+    }
+
+    /// Run `shell` through the spine (sandbox on) to write `target`, echoing
+    /// `done` only if the write landed.
+    #[cfg(target_os = "linux")]
+    async fn shell_write_via_spine(
+        ws: &Path,
+        session: &str,
+        exe: &Path,
+        target: &Path,
+        sandbox_cfg: &crate::config::SandboxConfig,
+    ) -> Feedback {
+        let cmd = format!("printf X > '{}' && echo done", target.display());
+        let mut s = pbjson_types::Struct::default();
+        for (key, value) in [("cmd", cmd.as_str()), ("reason", "write"), ("cwd", ".")] {
+            s.fields.insert(
+                key.into(),
+                pbjson_types::Value {
+                    kind: Some(pbjson_types::value::Kind::StringValue(value.into())),
+                },
+            );
+        }
+        let impulse = gait_proto::gait::sandbox::v1::Impulse {
+            tool: "shell".into(),
+            args: Some(s),
+            requested: None,
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: ProtoOutputCaptureMode::Spool as i32,
+            output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                as i32,
+        };
+        run_tool_as_spine(
+            impulse,
+            sandbox_cfg,
+            ws,
+            ws,
+            session,
+            true,
+            exe,
+            crate::process::establish(None),
+            None,
+        )
+        .await
+    }
+
+    /// The shell's exit code from its feedback (non-zero when the write was
+    /// refused by the seal).
+    #[cfg(target_os = "linux")]
+    fn shell_exit_code(feedback: &Feedback) -> f64 {
+        let Some(pbjson_types::value::Kind::StructValue(s)) =
+            feedback.result.as_ref().and_then(|v| v.kind.as_ref())
+        else {
+            panic!("shell feedback has no structured result: {feedback:?}");
+        };
+        match s.fields.get("exit_code").and_then(|v| v.kind.as_ref()) {
+            Some(pbjson_types::value::Kind::NumberValue(n)) => *n,
+            other => panic!("expected a numeric exit_code, got {other:?}"),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_session_unlock_lets_a_shell_write_outside_the_sandbox_scope() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            eprintln!("skipping: the gait binary is not built");
+            return;
+        };
+        let ws = tempfile::TempDir::new().unwrap();
+        let session = "sess-shell-session-unlock";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let target = outside.path().join("granted.txt");
+        let cfg = crate::config::SandboxConfig::default();
+
+        let refused = shell_write_via_spine(ws.path(), session, &exe, &target, &cfg).await;
+        assert_ne!(
+            shell_exit_code(&refused),
+            0.0,
+            "the write outside the roots must be refused first: {refused:?}"
+        );
+        assert!(!target.exists(), "the refused write must not happen");
+
+        seed_shell_unlock(
+            ws.path(),
+            session,
+            outside.path(),
+            "write",
+            UnlockScope::Session,
+        );
+        let retried = shell_write_via_spine(ws.path(), session, &exe, &target, &cfg).await;
+        assert_eq!(
+            shell_exit_code(&retried),
+            0.0,
+            "the retry must succeed under the session grant: {retried:?}"
+        );
+        assert!(target.exists(), "the retry must write under the grant");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_once_unlock_widens_one_run_then_is_cleared() {
+        use crate::proto::gait::log::v1::{self as pb, Scope as UnlockScope};
+        let Some(exe) = shell_hand_exe() else {
+            eprintln!("skipping: the gait binary is not built");
+            return;
+        };
+        let ws = tempfile::TempDir::new().unwrap();
+        let session = "sess-shell-once-unlock";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let cfg = crate::config::SandboxConfig::default();
+        seed_shell_unlock(
+            ws.path(),
+            session,
+            outside.path(),
+            "write",
+            UnlockScope::Once,
+        );
+
+        // Within the run the once grant admits every retry (a pause does not
+        // clear it: only RunComplete does).
+        let first = outside.path().join("first.txt");
+        let second = outside.path().join("second.txt");
+        let a = shell_write_via_spine(ws.path(), session, &exe, &first, &cfg).await;
+        assert_eq!(shell_exit_code(&a), 0.0, "{a:?}");
+        assert!(first.exists(), "a once grant must admit the write");
+        let b = shell_write_via_spine(ws.path(), session, &exe, &second, &cfg).await;
+        assert_eq!(shell_exit_code(&b), 0.0, "{b:?}");
+        assert!(second.exists(), "a once grant must admit a later retry");
+
+        // RunComplete clears the once grant.
+        let log_path = crate::session::live::log_path(ws.path(), session);
+        crate::proto::wire::append(
+            &log_path,
+            crate::proto::events::run_complete(pb::RunComplete::default()),
+        )
+        .unwrap();
+        let third = outside.path().join("third.txt");
+        let after = shell_write_via_spine(ws.path(), session, &exe, &third, &cfg).await;
+        assert_ne!(
+            shell_exit_code(&after),
+            0.0,
+            "the cleared once grant must no longer admit the write: {after:?}"
+        );
+        assert!(
+            !third.exists(),
+            "the write after RunComplete must not happen"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_unlock_never_overrides_a_policy_deny() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            eprintln!("skipping: the gait binary is not built");
+            return;
+        };
+        let ws = tempfile::TempDir::new().unwrap();
+        let session = "sess-shell-deny-unlock";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        // The hand rebuilds its deny floor from its own gait.jsonc, not the wire.
+        std::fs::write(
+            ws.path().join("gait.jsonc"),
+            r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked/**"]}}}"#,
+        )
+        .unwrap();
+        let locked = ws.path().join("locked");
+        std::fs::create_dir_all(&locked).unwrap();
+        // A session grant on the denied tree itself must not lift the deny.
+        seed_shell_unlock(ws.path(), session, &locked, "write", UnlockScope::Session);
+
+        let target = locked.join("f");
+        let cfg = crate::config::SandboxConfig::default();
+        let outcome = shell_write_via_spine(ws.path(), session, &exe, &target, &cfg).await;
+        assert_ne!(
+            shell_exit_code(&outcome),
+            0.0,
+            "an unlock grant must never override a policy deny: {outcome:?}"
+        );
+        assert!(!target.exists(), "the denied tree took a write");
     }
 
     #[tokio::test]

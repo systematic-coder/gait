@@ -1377,22 +1377,34 @@ impl ActiveUnlockState {
     /// grant. A `Write` grant on the same path also admits a `Read` request
     /// (write implies read); a `Read` grant never implies `Write`.
     pub fn grants(&self, path: &std::path::Path, dimension: gait_types::types::Dimension) -> bool {
-        let key = |d| (path.to_path_buf(), d);
+        // A grant on a directory covers every path under it, matched
+        // component-wise (so `/opt/data` covers `/opt/data/sub/x` but not the
+        // sibling `/opt/data2/x`).
+        let covered = |granted: &std::path::Path| path.starts_with(granted);
+        let once_hit = |d| self.once.iter().any(|(p, g)| *g == d && covered(p));
+        let session_hit = |d| self.session.iter().any(|(p, g)| *g == d && covered(p));
         match dimension {
             gait_types::types::Dimension::Read => {
-                self.once.contains(&key(dimension))
-                    || self.session.contains(&key(dimension))
-                    || self
-                        .once
-                        .contains(&key(gait_types::types::Dimension::Write))
-                    || self
-                        .session
-                        .contains(&key(gait_types::types::Dimension::Write))
+                once_hit(dimension)
+                    || session_hit(dimension)
+                    || once_hit(gait_types::types::Dimension::Write)
+                    || session_hit(gait_types::types::Dimension::Write)
             }
-            gait_types::types::Dimension::Write => {
-                self.once.contains(&key(dimension)) || self.session.contains(&key(dimension))
-            }
+            gait_types::types::Dimension::Write => once_hit(dimension) || session_hit(dimension),
         }
+    }
+
+    /// Iterate every active (once or session) grant as `(path, dimension)`.
+    /// Once grants are cleared at `RunComplete`, which is only written when the
+    /// run is Done — so a once grant survives a pause and lasts for all retries
+    /// within the run; session grants persist for the session.
+    pub fn granted(
+        &self,
+    ) -> impl Iterator<Item = (&std::path::Path, gait_types::types::Dimension)> {
+        self.once
+            .iter()
+            .chain(self.session.iter())
+            .map(|(p, d)| (p.as_path(), *d))
     }
 }
 
