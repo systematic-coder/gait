@@ -653,11 +653,17 @@ fn local_deny_policy_with(
 /// detached shell writes its log there). A failure is ignored: the tool reports
 /// its own.
 fn precreate_write_allows(gait_dir: &Path, session: &str, tool: &str) {
+    let mut dirs = Vec::new();
     if gait_state::session::live::worktree_dir(gait_dir, session).is_dir() {
-        let _ = std::fs::create_dir_all(gait_state::session::live::outputs_dir(gait_dir, session));
+        dirs.push(gait_state::session::live::outputs_dir(gait_dir, session));
     }
     if tool == "shell" {
-        let _ = std::fs::create_dir_all(gait_dir.join("processes").join(session));
+        dirs.push(gait_dir.join("processes").join(session));
+    }
+    for dir in dirs {
+        if std::fs::create_dir_all(&dir).is_err() {
+            // The tool's own create_dir_all reports the failure.
+        }
     }
 }
 
