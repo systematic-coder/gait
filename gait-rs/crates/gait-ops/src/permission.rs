@@ -1017,6 +1017,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         }
     }
 
@@ -1694,6 +1695,7 @@ mod telemetry_tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
+                    resources: vec![],
             }]),
         )
         .unwrap();

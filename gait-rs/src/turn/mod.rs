@@ -321,6 +321,7 @@ pub async fn run_turn(
         &mut state,
         &agent_whitelist,
     )?;
+    let home_dir = gait_platform::Platform::home_dir(&gait_platform::NativePlatform);
     let env = state::TurnEnv {
         session,
         emitter,
@@ -353,6 +354,7 @@ pub async fn run_turn(
         mcp_clients: &mcp_clients,
         plugin_registry: &plugin_registry,
         result_schema: &result_schema,
+        home: home_dir.as_deref(),
     };
 
     let mut step_index = 0usize;
@@ -799,6 +801,7 @@ fn check_own_tool_scope(
                 preview: None,
                 config_key: None,
                 config_value: None,
+                    resources: vec![],
             });
         }
     }

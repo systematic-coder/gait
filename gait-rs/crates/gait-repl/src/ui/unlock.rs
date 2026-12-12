@@ -108,6 +108,7 @@ mod tests {
             preview: None,
             config_key: Some("sandbox.writable".into()),
             config_value: Some("/opt/data/out.bin".into()),
+                resources: vec![],
         }
     }
 

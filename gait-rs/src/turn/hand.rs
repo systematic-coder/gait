@@ -455,6 +455,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
                 preview: None,
                 config_key: Some(target.config_key.to_string()),
                 config_value: Some(target.resource.to_string_lossy().into_owned()),
+                    resources: vec![],
             }),
             None => Some(SandboxUnlockItem {
                 id: uuid::Uuid::new_v4().to_string(),
@@ -464,6 +465,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
                 preview: None,
                 config_key: None,
                 config_value: None,
+                    resources: vec![],
             }),
         }
     } else {

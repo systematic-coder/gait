@@ -1302,6 +1302,7 @@ mod classify_gate_tests {
 
     struct Fixture {
         _ws: tempfile::TempDir,
+        home: Option<std::path::PathBuf>,
         session: Session,
         emitter: crate::Recorder,
         ingestor: Ingestor,
@@ -1336,6 +1337,7 @@ mod classify_gate_tests {
             assigned_by: None,
             repos,
         };
+        let home = ws.path().join("fixture-home");
         Fixture {
             _ws: ws,
             session,
@@ -1355,6 +1357,7 @@ mod classify_gate_tests {
             mcp_clients: Default::default(),
             plugin_registry: vec![],
             result_schema: None,
+            home: Some(home),
         }
     }
 
@@ -1395,6 +1398,7 @@ mod classify_gate_tests {
             mcp_clients: &fx.mcp_clients,
             plugin_registry: &fx.plugin_registry,
             result_schema: &fx.result_schema,
+            home: fx.home.as_deref(),
         }
     }
 

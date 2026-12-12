@@ -17,6 +17,7 @@
 use crate::git::{build_trace_message, TraceTrailers};
 use crate::proto::events;
 use crate::proto::gait::log::v1 as pb;
+use gait_state::permissions::unlock_resources;
 use crate::types::HookContext;
 
 use super::persist::Persistence;
@@ -147,7 +148,7 @@ pub(crate) async fn finalize(
             Ok(TurnResult::Inform { items })
         }
 
-        StepOutcome::Pause(PauseKind::SandboxUnlock(items)) => {
+        StepOutcome::Pause(PauseKind::SandboxUnlock(mut items)) => {
             #[cfg(feature = "telemetry")]
             {
                 let (_, turn_id) = crate::trace::brain_ids();
@@ -157,6 +158,10 @@ pub(crate) async fn finalize(
                     turn_id,
                     item_count: items.len() as u32,
                 });
+            }
+            for item in &mut items {
+                item.resources =
+                    unlock_resources(&item.resource, &item.dimension, env.home);
             }
             env.emitter.record(events::sandbox_unlock(&items))?;
             persist.commit(&build_trace_message(
@@ -387,6 +392,7 @@ mod tests {
     /// Everything a `finalize()` test needs, alive for the whole test body.
     struct Fixture {
         _ws: tempfile::TempDir,
+        home: Option<std::path::PathBuf>,
         session: Session,
         emitter: crate::Recorder,
         ingestor: Ingestor,
@@ -426,8 +432,10 @@ mod tests {
         };
         let spy_hook = Arc::new(SpyHook::new());
         let hooks: Vec<Box<dyn Hook>> = vec![Box::new(SpyHookHandle(spy_hook.clone()))];
+        let home = ws.path().join("fixture-home");
         Fixture {
             _ws: ws,
+            home: Some(home),
             session,
             emitter: crate::Recorder::buffering(),
             ingestor: Ingestor::from_shared(Arc::new(Mutex::new(Vec::new()))),
@@ -493,6 +501,7 @@ mod tests {
             mcp_clients: &fx.mcp_clients,
             plugin_registry: &fx.plugin_registry,
             result_schema: &fx.result_schema,
+            home: fx.home.as_deref(),
         }
     }
 
@@ -672,6 +681,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         }];
 
         let result = finalize(
@@ -692,6 +702,64 @@ mod tests {
             )]
         );
         assert_eq!(fx.emitter.take_buffer().len(), 1, "unlock event recorded");
+    }
+
+    #[tokio::test]
+    async fn a_recorded_unlock_item_carries_its_resources() {
+        let fx = fixture();
+        let env = env_from(&fx);
+        let persist = unsealed(&fx);
+        let mut state = TurnState::new(&crate::profile::ResolvedProfile::for_test(
+            fx.provider.clone(),
+            vec![],
+            vec![],
+            vec![],
+        ));
+        // The emitter leaves `resources` empty; finalize fills it once, and
+        // the same vector goes to both the recorded event and the result.
+        let items = vec![pb::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "write".into(),
+            resource: format!("{}/proj/src/main.rs", fx.session.codebase_path.display()),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+            resources: vec![],
+        }];
+        let resource = items[0].resource.clone();
+
+        let result = finalize(
+            &env,
+            &mut state,
+            &persist,
+            StepOutcome::Pause(PauseKind::SandboxUnlock(items)),
+        )
+        .await
+        .unwrap();
+        let TurnResult::SandboxUnlock { items } = result else {
+            panic!("expected SandboxUnlock");
+        };
+        let home = fx.home.as_deref().unwrap();
+        let expected = vec![
+            format!("{}/proj", home.parent().unwrap().display()),
+            format!("{}/proj/src", home.parent().unwrap().display()),
+            resource,
+        ];
+        assert_eq!(items[0].resources, expected);
+        let recorded = fx.emitter.take_buffer();
+        assert_eq!(recorded.len(), 1);
+        let payload = match recorded[0].body.as_ref() {
+            Some(pb::event::Body::Payload(p)) => p,
+            other => panic!("expected payload, got {other:?}"),
+        };
+        match payload.kind.as_ref() {
+            // Same resources on the recorded event as on the result.
+            Some(pb::payload::Kind::SandboxUnlock(u)) => {
+                assert_eq!(u.items[0].resources, expected)
+            }
+            other => panic!("expected sandbox_unlock event, got {other:?}"),
+        }
     }
 
     #[tokio::test]

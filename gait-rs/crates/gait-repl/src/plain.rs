@@ -1225,6 +1225,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         };
         wire::append(&log, events::sandbox_unlock(&[item])).unwrap();
         assert!(

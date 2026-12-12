@@ -1118,6 +1118,7 @@ mod tests {
             preview: Some("--- old\n+++ new".into()),
             config_key: None,
             config_value: None,
+                resources: vec![],
         }];
         wire::append(&path, super::sandbox_unlock(&items)).expect("append unlock");
 
@@ -1160,6 +1161,7 @@ mod tests {
                 preview: None,
                 config_key: Some("sandbox.writable".into()),
                 config_value: Some("/opt/data".into()),
+                    resources: vec![],
             },
             pb::SandboxUnlockItem {
                 id: "unnamed".into(),
@@ -1169,6 +1171,7 @@ mod tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
+                    resources: vec![],
             },
         ];
         wire::append(&path, super::sandbox_unlock(&items)).expect("append unlock");

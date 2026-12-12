@@ -72,8 +72,8 @@ pub mod persist;
 // below.
 pub use matching::{
     command_patterns, find_matched_allow_pattern, find_matched_deny_pattern, is_request_approved,
-    is_request_denied, mcp_permission, path_patterns, split_commands, wildcard_match, AllowParams,
-    AllowScope, PermissionChoice,
+    is_request_denied, item_resources, mcp_permission, path_patterns, split_commands,
+    unlock_resources, wildcard_match, AllowParams, AllowScope, PermissionChoice,
 };
 pub use persist::{compute_allow_decisions, save_choice};
 

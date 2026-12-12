@@ -1987,6 +1987,7 @@ fn active_unlock_folds_once_grants_and_clears_on_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u1".to_string(),
@@ -2020,6 +2021,7 @@ fn active_unlock_session_grant_survives_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u2".to_string(),
@@ -2056,6 +2058,7 @@ fn active_unlock_read_grant_admits_read_but_not_write() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "r1".to_string(),
@@ -2095,6 +2098,7 @@ fn active_unlock_write_once_grant_admits_read_and_clears_on_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "w1".to_string(),
@@ -2155,6 +2159,7 @@ fn active_unlock_deny_grants_nothing() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "d1".to_string(),
@@ -2194,6 +2199,7 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "b1".to_string(),
@@ -2233,6 +2239,7 @@ fn a_directory_grant_covers_a_child_path() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let unlock_item = make("write");
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2286,6 +2293,7 @@ fn a_session_choice_with_parent_width_grants_the_directory_as_a_subpath() {
         preview: None,
         config_key: None,
         config_value: None,
+            resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "w1".to_string(),
@@ -2921,4 +2929,41 @@ fn owner_from_the_log_renders_owner_true_for_that_author_only() {
     let text =
         rendered_incoming(named_incoming(None, Some("not-a-principal"), 2), &author).unwrap();
     assert!(!text.contains("owner="), "{text}");
+}
+
+#[test]
+fn an_old_log_without_resources_replays_with_the_exact_resource() {
+    // Characterization: an unlock event written before the `resources` field
+    // existed (empty list) must replay with the item's `resource` itself —
+    // the old-log rule lives in `permissions::item_resources`, and the replay
+    // fold keeps trusting the reply's `resource` (absent = the item's).
+    let unlock_item = pb::SandboxUnlockItem {
+        id: "old1".to_string(),
+        tool_name: "write".to_string(),
+        resource: "/fixtures/outside/file.txt".to_string(),
+        dimension: "write".to_string(),
+        preview: None,
+        config_key: None,
+        config_value: None,
+        resources: vec![],
+    };
+    let reply_item = pb::SandboxUnlockReplyItem {
+        id: "old1".to_string(),
+        decision: pb::Decision::Allow as i32,
+        scope: pb::Scope::Once as i32,
+        resource: None,
+    };
+    let evs = mint_events(vec![
+        events::sandbox_unlock(&[unlock_item]),
+        events::sandbox_unlock_reply(&[reply_item]),
+    ]);
+
+    let result = active_unlock_state(&evs);
+    assert!(
+        result.grants(
+            std::path::Path::new("/fixtures/outside/file.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "an old log without `resources` must replay with the item's exact resource"
+    );
 }

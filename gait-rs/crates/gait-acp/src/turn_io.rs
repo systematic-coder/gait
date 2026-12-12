@@ -1496,6 +1496,7 @@ mod tests {
                     preview: None,
                     config_key: None,
                     config_value: None,
+                        resources: vec![],
                 },
             ]),
         )
@@ -1711,6 +1712,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         }];
         let choice = source.resume_sandbox_unlock(&items).await;
         assert_eq!(
@@ -1734,6 +1736,7 @@ mod tests {
             preview: None,
             config_key: config_key.map(Into::into),
             config_value: None,
+                resources: vec![],
         }
     }
 

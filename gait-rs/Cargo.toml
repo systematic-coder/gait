@@ -82,6 +82,7 @@ gait-auth       = { path = "crates/gait-auth" }
 gait-sandbox    = { path = "crates/gait-sandbox" }
 gait-proto      = { path = "crates/gait-proto" }
 gait-identity   = { path = "crates/gait-identity" }
+gait-platform   = { path = "crates/gait-platform" }
 gait-state      = { path = "crates/gait-state" }
 gait-ops        = { path = "crates/gait-ops" }
 gait-events     = { path = "crates/gait-events", optional = true }

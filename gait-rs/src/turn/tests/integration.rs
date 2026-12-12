@@ -2225,6 +2225,7 @@ async fn run_unlocked_write(
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         }]),
     )
     .unwrap();
@@ -2641,10 +2642,18 @@ async fn supervised_read_outside_ceiling_pauses_with_unlock() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
 
-    // Create a real file outside the codebase tree.
-    let oos_path =
-        std::path::PathBuf::from(format!("/tmp/gait-test-oos-read-{}", std::process::id()));
+    // Create a real file outside the codebase tree: a sibling of the TempDir
+    // under the system temp dir (honours TMPDIR, unlike a hardcoded /tmp).
+    let oos_path = std::env::temp_dir()
+        .join(format!("gait-test-oos-read-{}-{}", std::process::id(), line!()));
     std::fs::write(&oos_path, "secret content\n").expect("failed to write oos sentinel file");
+    struct Cleanup<'a>(&'a std::path::Path);
+    impl Drop for Cleanup<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(self.0);
+        }
+    }
+    let _cleanup = Cleanup(&oos_path);
 
     let provider = Arc::new(MockProvider {
         responses: Arc::new(vec![vec![
