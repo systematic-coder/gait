@@ -451,6 +451,24 @@ pub async fn run_tool_as_spine(
             crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))
                 .unwrap_or_default();
         let unlock_state = crate::session::retrace::active_unlock_state(&events);
+        // Record every existing write grant for the walk cache BEFORE the hand
+        // runs: from then on no tool's hand serves a tree holding or inside it
+        // from the cache (the shell can create files there at any time, a
+        // detached one even after this call).
+        let write_grants: Vec<std::path::PathBuf> = unlock_state
+            .granted()
+            .filter(|(p, d)| matches!(d, crate::types::Dimension::Write) && p.exists())
+            .map(|(p, _)| p.to_path_buf())
+            .collect();
+        if !gait_sandbox::glob_walk::record_write_guards(
+            &gait_dir.join(".active").join(session_id),
+            &write_grants,
+        ) {
+            crate::err_line!(
+                "[spine] warning: gait.sandbox.walk_guards_unrecorded: could not record the \
+                 session's write grants for the walk cache"
+            );
+        }
         for (granted_path, dimension) in unlock_state.granted() {
             // Skip paths that do not exist: Landlock `carve` silently drops a
             // missing path, so adding it to the scope would do nothing (and a

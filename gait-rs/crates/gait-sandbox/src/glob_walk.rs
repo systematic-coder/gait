@@ -232,8 +232,7 @@ pub fn walk_cache_key(
     writes.sort();
     writes.dedup();
     format!(
-        "v{}.1|{}\u{1e}{}\u{1e}{}|{}/{}",
-        env!("CARGO_PKG_VERSION"),
+        "walk-v1|{}\u{1e}{}\u{1e}{}|{}/{}",
         roots.join("\u{1f}"),
         reads.join("\u{1f}"),
         writes.join("\u{1f}"),
@@ -267,21 +266,67 @@ fn unix_secs() -> u64 {
         .unwrap_or(0)
 }
 
-/// Remove every walk-cache file in a session dir. Called when a call writes
-/// into a tree that is otherwise stable (an unlock grant): the cache built
-/// before that write is stale. A missing dir or an undeletable file is not an
-/// error; the age limit still bounds staleness.
-pub fn clear_walk_cache(session_dir: &Path) {
-    let Ok(entries) = std::fs::read_dir(session_dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        if name.starts_with("walk-cache-") && std::fs::remove_file(entry.path()).is_err() {
-            // Left in place; it expires by age.
+/// The file in a session dir that lists the write grants the user made
+/// there (one JSON path per line, append only, never shrinks).
+pub const WALK_GUARDS_FILE: &str = "walk-guards.json";
+
+/// Record `paths` (directories a sealed shell may now write into through an
+/// unlock grant) so that EVERY tool's hand treats any tree holding or inside
+/// them as fresh for the rest of the session, and no cache entry that still
+/// includes them is used. Append only: the list never shrinks, because a
+/// detached process can keep writing after its grant ends. Returns false when
+/// the file could not be written.
+pub fn record_write_guards(session_dir: &Path, paths: &[PathBuf]) -> bool {
+    use std::io::Write;
+    if paths.is_empty() {
+        return true;
+    }
+    if std::fs::create_dir_all(session_dir).is_err() {
+        return false;
+    }
+    let known = read_write_guards(session_dir).unwrap_or_default();
+    let mut text = String::new();
+    for p in paths {
+        if !known.contains(p) {
+            match serde_json::to_string(p) {
+                Ok(line) => {
+                    text.push_str(&line);
+                    text.push('\n');
+                }
+                Err(_) => return false,
+            }
         }
     }
+    if text.is_empty() {
+        return true;
+    }
+    match std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(session_dir.join(WALK_GUARDS_FILE))
+    {
+        Ok(mut f) => f.write_all(text.as_bytes()).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// The recorded write guards of a session. A missing file is no guards; a
+/// file that cannot be read or parsed is an error, and the caller must treat
+/// every root as fresh (fail closed).
+pub fn read_write_guards(session_dir: &Path) -> Result<Vec<PathBuf>, ()> {
+    let text = match std::fs::read_to_string(session_dir.join(WALK_GUARDS_FILE)) {
+        Ok(text) => text,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(()),
+    };
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        match serde_json::from_str::<PathBuf>(line) {
+            Ok(p) => out.push(p),
+            Err(_) => return Err(()),
+        }
+    }
+    Ok(out)
 }
 
 /// What one [`load_or_build`] call did: `Built` on a miss (with the build
@@ -318,8 +363,11 @@ pub fn load_or_build_aged(
 ) -> Result<(WalkResult, CacheOutcome), WalkError> {
     if let Ok(text) = std::fs::read_to_string(cache_path) {
         if let Ok(cached) = serde_json::from_str::<CachedWalk>(&text) {
+            // A build stamp in the future (the clock moved back) is a miss.
+            let now = unix_secs();
             if cached.key == key
-                && unix_secs().saturating_sub(cached.built_unix_secs) < max_age_secs
+                && cached.built_unix_secs <= now
+                && now - cached.built_unix_secs < max_age_secs
             {
                 return Ok((
                     cached.result,
@@ -1328,16 +1376,39 @@ mod tests {
     }
 
     #[test]
-    fn clearing_the_walk_cache_removes_only_cache_files() {
+    fn recorded_write_guards_accumulate_and_a_bad_file_is_an_error() {
         let (_d, base) = tmp();
-        fs::write(base.join("walk-cache-a.json"), "x").unwrap();
-        fs::write(base.join("walk-cache-b.json"), "x").unwrap();
-        fs::write(base.join("keep.json"), "x").unwrap();
-        clear_walk_cache(&base);
-        assert!(!base.join("walk-cache-a.json").exists());
-        assert!(!base.join("walk-cache-b.json").exists());
-        assert!(base.join("keep.json").exists());
-        clear_walk_cache(&base.join("missing"));
+        let dir = base.join("session");
+        assert_eq!(read_write_guards(&dir), Ok(vec![]));
+        assert!(record_write_guards(&dir, &[PathBuf::from("/srv/a")]));
+        assert!(record_write_guards(
+            &dir,
+            &[PathBuf::from("/srv/a"), PathBuf::from("/srv/b")]
+        ));
+        assert_eq!(
+            read_write_guards(&dir),
+            Ok(vec![PathBuf::from("/srv/a"), PathBuf::from("/srv/b")])
+        );
+        fs::write(dir.join(WALK_GUARDS_FILE), "not json\n").unwrap();
+        assert_eq!(read_write_guards(&dir), Err(()));
+    }
+
+    #[test]
+    fn a_cache_entry_stamped_in_the_future_is_rebuilt() {
+        let (_d, base) = tmp();
+        let cache = base.join("c/walk-cache-y.json");
+        let (_a, first) = load_or_build(&cache, "k", 1, || Ok(WalkResult::default())).unwrap();
+        assert!(matches!(first, CacheOutcome::Built { .. }));
+        let text = fs::read_to_string(&cache).unwrap();
+        let stamped = text.replacen(
+            &format!("\"built_unix_secs\":{}", unix_secs()),
+            &format!("\"built_unix_secs\":{}", unix_secs() + 100_000),
+            1,
+        );
+        assert_ne!(text, stamped, "the stamp must be in the file");
+        fs::write(&cache, stamped).unwrap();
+        let (_b, second) = load_or_build(&cache, "k", 1, || Ok(WalkResult::default())).unwrap();
+        assert!(matches!(second, CacheOutcome::Built { .. }), "{second:?}");
     }
 
     #[test]
