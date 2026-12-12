@@ -903,18 +903,12 @@ fn classify_proactive_denial(
                 pattern,
             })
         }
-        "write" => {
-            classify_denial_by_path(
-                &target,
-                &scope.write_deny,
-                &scope.write_allow_in_deny,
-            )
+        "write" => classify_denial_by_path(&target, &scope.write_deny, &scope.write_allow_in_deny)
             .map(|pattern| ProactiveDenial {
                 dimension: "write",
                 target,
                 pattern,
-            })
-        }
+            }),
         "apply_patch" => {
             // apply_patch both reads existing content (to build the diff
             // context) and writes the result — check both dimensions,
@@ -1353,11 +1347,7 @@ mod tests {
         let allow = gait_dir.path().join("sessions/s1/outputs");
 
         // A symlink INSIDE the allowed directory pointing at the config file.
-        std::os::unix::fs::symlink(
-            gait_dir.path().join("gait.jsonc"),
-            allow.join("ln"),
-        )
-        .unwrap();
+        std::os::unix::fs::symlink(gait_dir.path().join("gait.jsonc"), allow.join("ln")).unwrap();
 
         let deny = DenyPolicy {
             subpaths: vec![gait_dir.path().to_path_buf()],
@@ -1785,6 +1775,155 @@ mod tests {
         )
         .unwrap();
         assert_eq!(with_request.write_allow_in_deny, expected);
+    }
+
+    fn top_level_names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n != ".gitignore" && n != ".git")
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn the_sealed_hand_cannot_write_control_or_audit_paths_in_the_gait_dir() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let (_read, write) =
+            local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
+        let allow = gait_dir_write_allow(dir.path(), "s1");
+        let g = dir.path();
+        for p in [
+            g.join("gait.jsonc"),
+            g.join("agents/x"),
+            g.join("skills/x"),
+            g.join("inferences/x"),
+            g.join("workflows/x"),
+            g.join("scripts/x"),
+            g.join("USER.md"),
+            g.join("log.jsonl"),
+            g.join("session.json"),
+            g.join(".active/other/outputs/x"),
+        ] {
+            assert!(
+                classify_denial_by_path(&p, &write, &allow).is_some(),
+                "{} must be write-denied",
+                p.display()
+            );
+        }
+    }
+
+    #[test]
+    fn the_sealed_hand_may_write_its_own_outputs_and_process_logs() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let (_read, write) =
+            local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
+        let allow = gait_dir_write_allow(dir.path(), "s1");
+        let g = dir.path();
+        let own = [
+            gait_state::session::live::outputs_dir(g, "s1").join("tools/c1/shell.txt"),
+            g.join("processes/s1/n.log"),
+        ];
+        for p in &own {
+            assert!(
+                classify_denial_by_path(p, &write, &allow).is_none(),
+                "{} must stay writable",
+                p.display()
+            );
+        }
+        let others = [g.join("processes/s2/n.log"), g.join(".active/s2/outputs/x")];
+        for p in &others {
+            assert!(
+                classify_denial_by_path(p, &write, &allow).is_some(),
+                "{} must be write-denied",
+                p.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_top_level_entry_in_the_gait_dir_is_denied_by_default() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let (_read, write) =
+            local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
+        let allow = gait_dir_write_allow(dir.path(), "s1");
+        assert!(
+            classify_denial_by_path(&dir.path().join("brand-new-thing/x"), &write, &allow)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn the_floor_follows_a_moved_or_symlinked_gait_dir() {
+        let real = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(real.path()).unwrap();
+        let elsewhere = tempfile::TempDir::new().unwrap();
+        let link = elsewhere.path().join("gd-link");
+        std::os::unix::fs::symlink(real.path(), &link).unwrap();
+        let (_read, write) =
+            local_deny_policy(&loaded(&link), &link, Path::new("/codebase")).unwrap();
+        for spelling in [real.path().to_path_buf(), link.clone()] {
+            let allow = gait_dir_write_allow(&spelling, "s1");
+            for p in [spelling.join("gait.jsonc"), spelling.join("agents/x")] {
+                assert!(
+                    classify_denial_by_path(&p, &write, &allow).is_some(),
+                    "{} must be write-denied",
+                    p.display()
+                );
+            }
+            for p in [
+                gait_state::session::live::outputs_dir(&spelling, "s1").join("tools/c1/shell.txt"),
+                spelling.join("processes/s1/n.log"),
+            ] {
+                assert!(
+                    classify_denial_by_path(&p, &write, &allow).is_none(),
+                    "{} must stay writable",
+                    p.display()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_gait_dir_layout_has_no_unclassified_top_level_entry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let g = dir.path();
+        gait_ops::workspace::run_init(g).unwrap();
+        assert_eq!(
+            top_level_names(g),
+            vec![".active", "USER.md", "agents", "gait.jsonc", "inferences", "skills"],
+            "run_init creates a new top-level entry: add it to the hand's allow set or leave it denied on purpose"
+        );
+        std::fs::create_dir_all(gait_state::session::live::outputs_dir(g, "s1")).unwrap();
+        std::fs::create_dir_all(g.join("processes/s1")).unwrap();
+        let (_read, write) = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
+        let allow = gait_dir_write_allow(g, "s1");
+        for name in top_level_names(g) {
+            let entry = g.join(&name);
+            let ancestor = allow.iter().any(|a| a.starts_with(&entry));
+            assert!(
+                ancestor || classify_denial_by_path(&entry, &write, &allow).is_some(),
+                "top-level entry {name} is neither write-denied nor an ancestor of an allow path: add it to the hand's allow set or leave it denied on purpose"
+            );
+        }
+    }
+
+    #[test]
+    fn identity_dirs_stay_read_denied() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let g = dir.path();
+        let (read, _write) = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
+        assert!(read.subpaths.contains(&g.join("identity")));
+        assert!(read.subpaths.contains(&g.join("identity-root")));
+        assert!(classify_denial_by_path(&g.join("identity/device.jwk.json"), &read, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&g.join("identity-root/root.jwk.json"), &read, &[]).is_some()
+        );
     }
 
     #[test]
