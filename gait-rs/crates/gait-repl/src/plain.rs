@@ -84,6 +84,7 @@ enum Pending {
     Clarify(Vec<pb::ClarifyItem>),
     Inform(Vec<pb::InformItem>),
     Permission(Vec<pb::PermissionItem>),
+    SandboxUnlock(Vec<pb::SandboxUnlockItem>),
 }
 
 /// Stateless proxy onto the real process stdout — cheap to construct fresh
@@ -442,6 +443,9 @@ impl PlainSink {
             Some(payload::Kind::Permissions(pm)) => {
                 self.shared.borrow_mut().pending = Pending::Permission(pm.items.clone());
             }
+            Some(payload::Kind::SandboxUnlock(u)) => {
+                self.shared.borrow_mut().pending = Pending::SandboxUnlock(u.items.clone());
+            }
             Some(payload::Kind::Clarify(c)) => {
                 self.shared.borrow_mut().pending = Pending::Clarify(c.items.clone());
             }
@@ -507,6 +511,13 @@ impl PlainSource {
         let pending = std::mem::replace(&mut self.shared.borrow_mut().pending, Pending::None);
         match pending {
             Pending::None => None,
+            Pending::SandboxUnlock(items) => {
+                self.eprintln(&format!(
+                    "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode)",
+                    items.len()
+                ));
+                None
+            }
             Pending::Clarify(items) => {
                 let mut replies = Vec::new();
                 for item in &items {

@@ -76,11 +76,6 @@ impl TurnSink for ReplSink {
                     "\r\n{}sandbox: {} item(s) need unlock{}\r\n",
                     warning_fg, 1, RESET
                 ));
-                let muted = self.shared.borrow().builder.theme().muted.fg();
-                self.shared.borrow_mut().builder.write_raw(&format!(
-                    "  {}run: /unlock [once|session|global|agent]{}\r\n",
-                    muted, RESET
-                ));
             }
             _ => {}
         }
@@ -158,6 +153,72 @@ fn with_undo_note(note: Option<String>, line: String) -> String {
 }
 
 impl ReplSource {
+    /// Shared `/unlock` and unlock-prompt answer path: drive
+    /// `gait_ops::permission::unlock` in-process for the current session.
+    /// `op_scope`/`width` come from the `/unlock` argument or from the
+    /// prompt's answer. On Ok the reply is already appended, so the caller
+    /// should resume (`TurnStart::Resume`); `Ok(false)` means nothing was
+    /// answered (the op failed) and the REPL keeps reading lines.
+    fn run_unlock_op(
+        &mut self,
+        op_scope: gait_ops::permission::GrantScope,
+        width: gait_ops::permission::Width,
+    ) -> anyhow::Result<bool> {
+        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+            gait_dir: self.gait_dir.clone(),
+            session_id: self.session_id.clone(),
+            scope: op_scope,
+            agent: None,
+            width,
+        }) {
+            Ok(outcome) => {
+                for w in &outcome.warnings {
+                    self.shared
+                        .borrow_mut()
+                        .builder
+                        .write_raw(&format!("[gait] unlock: {w}\r\n"));
+                }
+                Ok(true)
+            }
+            Err(e) => {
+                self.shared.borrow_mut().builder.write_raw(&format!(
+                    "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}\r\n",
+                    self.session_id,
+                    self.gait_dir.display()
+                ));
+                Ok(false)
+            }
+        }
+    }
+
+    /// `/unlock [scope]` for a block the prompt declined earlier: resolves the
+    /// scope argument (default `once`, or a width number like `2` on a scope)
+    /// and ends with a resume on Ok so the appended reply folds.
+    fn run_unlock_command(&mut self, args: &str) -> anyhow::Result<bool> {
+        // `/unlock` = once at exact width; `/unlock [once|session|global|agent]
+        // [1|2|3]` in any order, where 1/2/3 is the width (exact/parent/grand).
+        let mut op_scope = gait_ops::permission::GrantScope::Once;
+        let mut width = gait_ops::permission::Width::Exact;
+        for tok in args.split_whitespace() {
+            match tok {
+                "once" => op_scope = gait_ops::permission::GrantScope::Once,
+                "session" => op_scope = gait_ops::permission::GrantScope::Session,
+                "global" => op_scope = gait_ops::permission::GrantScope::Global,
+                "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
+                "1" => width = gait_ops::permission::Width::Exact,
+                "2" => width = gait_ops::permission::Width::Parent,
+                "3" => width = gait_ops::permission::Width::Grandparent,
+                _ => {
+                    self.shared.borrow_mut().builder.write_raw(
+                        "[gait] usage: /unlock [once|session|global|agent] [1|2|3]\r\n",
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+        self.run_unlock_op(op_scope, width)
+    }
+
     fn log_path(&self) -> PathBuf {
         gait_core::session::live::log_path(&self.gait_dir, &self.session_id)
     }
@@ -795,48 +856,17 @@ impl TurnSource for ReplSource {
                 args: scope,
             }) = parsed_command
             {
-                let scope = if scope.is_empty() { "once" } else { scope };
-                match scope {
-                    "once" | "session" | "global" | "agent" => {
-                        let op_scope = match scope {
-                            "once" => gait_ops::permission::GrantScope::Once,
-                            "session" => gait_ops::permission::GrantScope::Session,
-                            "global" => gait_ops::permission::GrantScope::Global,
-                            "agent" => gait_ops::permission::GrantScope::Agent,
-                            _ => unreachable!(),
-                        };
-                        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
-                            gait_dir: self.gait_dir.clone(),
-                            session_id: self.session_id.clone(),
-                            scope: op_scope,
-                            agent: None,
-                            width: gait_ops::permission::Width::Exact,
-                        }) {
-                            Ok(outcome) => {
-                                for w in &outcome.warnings {
-                                    self.shared
-                                        .borrow_mut()
-                                        .builder
-                                        .write_raw(&format!("[gait] unlock: {w}\r\n"));
-                                }
-                            }
-                            Err(e) => {
-                                self.shared.borrow_mut().builder.write_raw(&format!(
-                                    "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}\r\n",
-                                    self.session_id,
-                                    self.gait_dir.display()
-                                ));
-                            }
-                        }
-                    }
-                    _ => {
+                match self.run_unlock_command(scope) {
+                    Ok(true) => return Some(TurnStart::Resume), // fold the appended reply
+                    Ok(false) => continue,
+                    Err(e) => {
                         self.shared
                             .borrow_mut()
                             .builder
-                            .write_raw("[gait] usage: /unlock [once|session|global|agent]\r\n");
+                            .write_raw(&format!("[gait] {e}\r\n"));
+                        continue;
                     }
                 }
-                continue;
             }
 
             // /skill [load|unload <name>] — Phase 4 (scoped registry): list the
@@ -1908,6 +1938,183 @@ mod command_tests {
     /// Helper to reach the `Shared` out of a `ReplSource` for the weak assertion above.
     fn shared_ref(src: &ReplSource) -> crate::repl::Shared {
         src.shared.clone()
+    }
+
+    /// ---- sandbox-unlock prompt end-to-end ----
+    ///
+    /// Seed a pending `SandboxUnlock` event on the session log, feed it
+    /// through the real `ReplSink` path so the view queues the interaction,
+    /// mark `ran_turn`, then drive `ReplSource::next()` with a scripted
+    /// answer. `next()` resolves the interaction, the op writes the reply to
+    /// the log, and `next()` returns `Resume` for an allow.
+
+    /// Seed the awaiting-unlock log event and queue the interaction on the
+    /// shared builder, exactly as the sink would when the turn pauses.
+    fn seed_unlock_pause(d: &std::path::Path, src: &mut ReplSource, shared: &crate::repl::Shared) {
+        use gait_core::proto::envelope;
+        let tx_path = gait_core::session::live::log_path(d, &src.session_id);
+        std::fs::create_dir_all(tx_path.parent().unwrap()).unwrap();
+        let item = gait_core::proto::gait::log::v1::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "write".into(),
+            resource: "/tmp/a.txt".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+        };
+        gait_core::proto::wire::append(&tx_path, events::sandbox_unlock(&[item.clone()])).unwrap();
+        let ev = envelope::mint(
+            events::sandbox_unlock(&[item]),
+            None,
+            envelope::EventScope::Step {
+                run: 0,
+                turn: 0,
+                step: 0,
+            },
+        );
+        shared.borrow_mut().builder.handle_stream_item(
+            gait_core::proto::gait::log::v1::StreamItem {
+                item: Some(gait_core::proto::gait::log::v1::stream_item::Item::Event(
+                    ev,
+                )),
+            },
+        );
+        src.ran_turn = true;
+    }
+
+    fn unlock_reply_count(events: &[gait_core::proto::gait::log::v1::Event]) -> usize {
+        use gait_core::proto::gait::log::v1::{event, payload};
+        events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    &e.body,
+                    Some(event::Body::Payload(p))
+                        if matches!(p.kind, Some(payload::Kind::SandboxUnlockReply(_)))
+                )
+            })
+            .count()
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_unlock_prompt_appears_at_a_block_and_a_number_resumes_the_turn() {
+        let d = temp_gait_dir();
+        let (mut src, shared) = source_with(d.path(), &["1", "/q"]);
+        seed_unlock_pause(d.path(), &mut src, &shared);
+        assert!(
+            shared.borrow().builder.has_interaction(),
+            "setup: unlock pending"
+        );
+
+        assert!(
+            matches!(src.next().await, Some(TurnStart::Resume)),
+            "a numeric allow at the prompt must resume the turn"
+        );
+        let tx_path = gait_core::session::live::log_path(d.path(), &src.session_id);
+        let events = gait_core::session::log::read_events(&tx_path).unwrap();
+        assert_eq!(
+            unlock_reply_count(&events),
+            1,
+            "the allow must append one SandboxUnlockReply"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_answer_appends_a_session_scoped_reply_and_resumes() {
+        let d = temp_gait_dir();
+        let (mut src, shared) = source_with(d.path(), &["s", "/q"]);
+        seed_unlock_pause(d.path(), &mut src, &shared);
+
+        assert!(matches!(src.next().await, Some(TurnStart::Resume)));
+        let tx_path = gait_core::session::live::log_path(d.path(), &src.session_id);
+        let events = gait_core::session::log::read_events(&tx_path).unwrap();
+        use gait_core::proto::gait::log::v1::{event, payload};
+        let reply = events.iter().rev().find_map(|e| match &e.body {
+            Some(event::Body::Payload(p)) => match &p.kind {
+                Some(payload::Kind::SandboxUnlockReply(r)) => Some(r.clone()),
+                _ => None,
+            },
+            _ => None,
+        });
+        let reply = reply.expect("a session answer must append a SandboxUnlockReply");
+        assert_eq!(
+            reply.items[0].scope,
+            gait_core::proto::gait::log::v1::Scope::Session as i32
+        );
+    }
+
+    #[tokio::test]
+    async fn a_g_answer_saves_to_gait_jsonc_and_prints_the_saved_line() {
+        let d = temp_gait_dir();
+        // The Global grant persists to gait.jsonc in the gait dir.
+        std::fs::write(
+            d.path().join("gait.jsonc"),
+            r#"{ "allow": [], "sandbox": { "on": true, "readable": [], "writable": [], "network": false } }"#,
+        )
+        .unwrap();
+        let (mut src, shared) = source_with(d.path(), &["g", "/q"]);
+        seed_unlock_pause(d.path(), &mut src, &shared);
+
+        assert!(matches!(src.next().await, Some(TurnStart::Resume)));
+        // Observable in-process (stderr is not capturable here): the grant
+        // actually landed in gait.jsonc.
+        let cfg = gait_core::config::load_config(d.path());
+        assert!(
+            cfg.sandbox.writable.iter().any(|p| p == "/tmp/a.txt"),
+            "the g answer must persist the write grant to gait.jsonc: {:?}",
+            cfg.sandbox.writable
+        );
+    }
+
+    #[tokio::test]
+    async fn r_declines_and_the_turn_ends() {
+        let d = temp_gait_dir();
+        let (mut src, shared) = source_with(d.path(), &["r", "/q"]);
+        seed_unlock_pause(d.path(), &mut src, &shared);
+
+        // No resume: `next()` falls through to the reader, and /q ends it.
+        assert!(src.next().await.is_none(), "a reject must NOT resume");
+        assert!(matches!(
+            shared.borrow().control,
+            Some(crate::repl::Control::Quit)
+        ));
+        // And no reply was written — the log stays awaiting-unlock.
+        let tx_path = gait_core::session::live::log_path(d.path(), &src.session_id);
+        let events = gait_core::session::log::read_events(&tx_path).unwrap();
+        assert_eq!(
+            unlock_reply_count(&events),
+            0,
+            "a reject writes no reply (unlock() is allow-only)"
+        );
+        // /unlock still works later on the same awaiting-unlock log.
+        let (mut src2, _s2) = source_with(d.path(), &["/unlock", "/q"]);
+        src2.session_id = src.session_id.clone();
+        let _ = src2.next().await;
+        let events = gait_core::session::log::read_events(&tx_path).unwrap();
+        assert_eq!(
+            unlock_reply_count(&events),
+            1,
+            "/unlock must still be able to approve the declined block"
+        );
+    }
+
+    #[tokio::test]
+    async fn slash_unlock_now_resumes_the_turn() {
+        let d = temp_gait_dir();
+        let (mut src, shared) = source_with(d.path(), &["/unlock", "/q"]);
+        seed_unlock_pause(d.path(), &mut src, &shared);
+        // The command branch lives in the reader loop; drop the seeded view
+        // queue so /unlock drives the op purely from the awaiting-unlock log.
+        src.ran_turn = false;
+
+        assert!(
+            matches!(src.next().await, Some(TurnStart::Resume)),
+            "/unlock on a pending block must end with a resume"
+        );
+        let tx_path = gait_core::session::live::log_path(d.path(), &src.session_id);
+        let events = gait_core::session::log::read_events(&tx_path).unwrap();
+        assert_eq!(unlock_reply_count(&events), 1);
     }
 
     /// Task 8 Step 6: `/unlock` must drive `gait_ops::permission::unlock`
