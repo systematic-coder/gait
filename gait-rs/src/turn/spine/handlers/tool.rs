@@ -1042,6 +1042,7 @@ mod tests {
                 globs: vec!["**/.env*".to_string()],
             },
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
             ..SandboxScope::default()
         };
         let proto = scope_to_proto(&scope);

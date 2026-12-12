@@ -64,6 +64,8 @@ pub struct SandboxScope {
     pub read_deny: DenyPolicy,
     /// Deny policy applied to the write scope — see [`DenyPolicy`] doc comment.
     pub write_deny: DenyPolicy,
+    /// Paths that stay writable although a `write_deny` subpath contains them. Set only by the hand from its own layout, never from the wire.
+    pub write_allow_in_deny: Vec<PathBuf>,
 }
 
 /// Kernel write-enforcement sandbox. Injected at process start (once, before the turn loop).
@@ -230,6 +232,7 @@ pub fn brain_scope() -> SandboxScope {
         local_bind: false,
         read_deny: DenyPolicy::default(),
         write_deny: DenyPolicy::default(),
+        write_allow_in_deny: Vec::new(),
     }
 }
 
@@ -586,6 +589,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(p.contains("(deny default)"));
@@ -614,6 +618,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(p.contains("(allow network-outbound)"));
@@ -638,6 +643,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -661,6 +667,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
         assert!(
@@ -679,6 +686,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
         assert!(
@@ -701,6 +709,7 @@ mod tests {
             local_bind: true,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -719,6 +728,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -743,6 +753,7 @@ mod tests {
                 subpaths: vec![PathBuf::from("/repo/.git")],
                 globs: vec![],
             },
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         let allow = p.find("(allow file-read*)").unwrap();
@@ -778,6 +789,7 @@ mod tests {
                 globs: vec![],
             },
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let profile = build_sbpl(&scope);
         let run = |file: &std::path::Path| {
@@ -811,6 +823,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -845,6 +858,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -927,6 +941,7 @@ mod tests {
                 globs: vec![pattern.to_string()],
             },
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         assert!(
@@ -953,6 +968,7 @@ mod tests {
                 subpaths: vec![],
                 globs: vec!["**/*.key".to_string()],
             },
+            write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
         let read_rule = p
@@ -974,6 +990,7 @@ mod tests {
                 globs: vec!["/a/**/b".to_string()],
             },
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
             ..scope
         };
         let p = build_sbpl(&scope);
@@ -2593,6 +2610,7 @@ pub mod ceiling {
             // Deny policy wiring lands in Task 7 (path-var expansion of cfg.deny).
             read_deny: DenyPolicy::default(),
             write_deny: DenyPolicy::default(),
+            write_allow_in_deny: Vec::new(),
         }
     }
 

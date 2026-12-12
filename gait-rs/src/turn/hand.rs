@@ -978,6 +978,7 @@ pub fn build_scope_from_impulse(
         return Ok(SandboxScope {
             read_deny,
             write_deny,
+            write_allow_in_deny: Vec::new(),
             ..SandboxScope::default()
         });
     };
@@ -1004,6 +1005,7 @@ pub fn build_scope_from_impulse(
         local_bind: s.local_bind,
         read_deny,
         write_deny,
+        write_allow_in_deny: Vec::new(),
     })
 }
 
@@ -1647,6 +1649,7 @@ mod tests {
         let scope = SandboxScope {
             read_deny,
             write_deny,
+            write_allow_in_deny: Vec::new(),
             read_all: true,
             ..SandboxScope::default()
         };

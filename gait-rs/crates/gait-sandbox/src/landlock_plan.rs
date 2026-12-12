@@ -345,6 +345,7 @@ mod tests {
             readable: vec![r.join("w")],
             writable: vec![r.join("w")],
             write_deny: deny(&r.join("w/locked")),
+            write_allow_in_deny: Vec::new(),
             ..Default::default()
         };
         let p = plan(&scope);
@@ -367,6 +368,7 @@ mod tests {
             readable: vec![r.join("home")],
             writable: vec![r.join("home")],
             write_deny: crate::sandbox::ceiling::split_deny_patterns(&[pattern]),
+            write_allow_in_deny: Vec::new(),
             ..Default::default()
         };
         let p = plan(&scope);
@@ -389,6 +391,7 @@ mod tests {
         let scope = SandboxScope {
             writable: vec![code.clone()],
             write_deny: deny(&code.join(".git")),
+            write_allow_in_deny: Vec::new(),
             ..Default::default()
         };
         let p = plan(&scope);
@@ -439,6 +442,7 @@ mod tests {
         let scope = SandboxScope {
             writable: vec![r.join("d")],
             write_deny: deny(&r.join("d/sub")),
+            write_allow_in_deny: Vec::new(),
             ..Default::default()
         };
         let p = plan(&scope);
