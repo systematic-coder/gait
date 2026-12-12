@@ -14,7 +14,10 @@ use std::error::Error;
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
 
 use gait_platform::{NativePlatform, Platform};
 
@@ -116,6 +119,155 @@ impl Expansion {
     fn push_denied(&mut self, path: PathBuf) {
         self.denied.push(path);
     }
+}
+
+/// A serialisable walk result, so the pre-seal walk of the stable roots can be
+/// cached in a file and served from it for the rest of the session. It is the
+/// part of [`Expansion`] that survives a round trip (denied paths and
+/// unlistable dirs); `denied` and `unlistable` are kept sorted, so a cached
+/// result compares equal to a fresh one.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WalkResult {
+    pub denied: Vec<PathBuf>,
+    pub unlistable: Vec<PathBuf>,
+}
+
+impl From<Expansion> for WalkResult {
+    fn from(exp: Expansion) -> Self {
+        WalkResult {
+            denied: exp.denied,
+            unlistable: exp.unlistable,
+        }
+    }
+}
+
+impl From<WalkResult> for Expansion {
+    fn from(res: WalkResult) -> Self {
+        Expansion {
+            denied: res.denied,
+            unlistable: res.unlistable,
+        }
+    }
+}
+
+/// Split the walk roots into `(stable, fresh)`. A root is stable only if,
+/// after canonicalising every path, it is not equal to, not an ancestor of and
+/// not a descendant of ANY of the writable-like paths. Stable roots cannot
+/// change under the sealed hand, so their walk is cached per session; every
+/// other root is walked fresh each call, exactly as before. A root that
+/// cannot be canonicalised is treated as fresh (never trusted as stable).
+pub fn stable_roots(roots: &[PathBuf], writable_like: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let writable: Vec<PathBuf> = writable_like.iter().map(|p| canon(p)).collect();
+    let mut stable = Vec::new();
+    let mut fresh = Vec::new();
+    for root in roots {
+        let rc = canon(root);
+        let is_stable = rc != Path::new("/")
+            && writable.iter().all(|w| {
+                rc != *w && !rc.starts_with(w) && !w.starts_with(&rc)
+            });
+        if is_stable {
+            stable.push(rc);
+        } else {
+            fresh.push(root.clone());
+        }
+    }
+    (stable, fresh)
+}
+
+/// The walk-cache file format: the key the entry was built under plus the
+/// walk result. A key mismatch or any deserialisation failure is a miss.
+#[derive(Debug, Serialize, Deserialize)]
+struct CachedWalk {
+    key: String,
+    roots: usize,
+    result: WalkResult,
+}
+
+/// What one [`load_or_build`] call did: `Built` on a miss (with the build
+/// time for the note line) or `Hit` when the cached file served the walk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CacheOutcome {
+    Built { roots: usize, millis: u128 },
+    Hit { roots: usize },
+}
+
+/// The cache key: the sorted stable root list, the sorted compiled deny
+/// pattern strings of both sides, and the walk limits. Anything that changes
+/// what the walk would produce changes the key.
+pub fn walk_cache_key(
+    stable_roots: &[PathBuf],
+    read_patterns: &[String],
+    write_patterns: &[String],
+    limits: &WalkLimits,
+) -> String {
+    let mut parts: Vec<String> = stable_roots
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    parts.extend(read_patterns.iter().cloned());
+    parts.extend(write_patterns.iter().cloned());
+    parts.sort();
+    parts.dedup();
+    format!(
+        "{}|{}/{}",
+        parts.join("\u{1f}"),
+        limits.max_entries,
+        limits.max_millis
+    )
+}
+
+/// Serve the walk of the stable roots from the session cache file, or build it
+/// fresh and write the cache. On a miss, `build` runs (a cap hit inside it
+/// fails the call loudly, as today); the result is written to a temp file in
+/// the same directory and renamed into place, so parallel callers see a whole
+/// file or none. A cache that cannot be read or written is NEVER an error and
+/// NEVER a skipped walk: the walk just runs fresh and the caller carries on.
+pub fn load_or_build(
+    cache_path: &Path,
+    key: &str,
+    stable_root_count: usize,
+    build: impl FnOnce() -> Result<WalkResult, WalkError>,
+) -> Result<(WalkResult, CacheOutcome), WalkError> {
+    if let Ok(text) = std::fs::read_to_string(cache_path) {
+        if let Ok(cached) = serde_json::from_str::<CachedWalk>(&text) {
+            if cached.key == key {
+                return Ok((cached.result, CacheOutcome::Hit { roots: cached.roots }));
+            }
+        }
+    }
+    let start = Instant::now();
+    let result = build()?;
+    // Best-effort write: a failure to cache is not a failure to walk.
+    if let Some(dir) = cache_path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+        let tmp = dir.join(format!(
+            ".walk-cache-tmp-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        if let Ok(text) = serde_json::to_string(&CachedWalk {
+            key: key.to_string(),
+            roots: stable_root_count,
+            result: result.clone(),
+        }) {
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, cache_path);
+            }
+            let _ = std::fs::remove_file(&tmp);
+        }
+    }
+    Ok((
+        result.clone(),
+        CacheOutcome::Built {
+            roots: stable_root_count,
+            millis: start.elapsed().as_millis(),
+        },
+    ))
 }
 
 /// The patterns among `globs` that [`expand_name_denies`] walks the tree for
@@ -890,6 +1042,143 @@ mod tests {
             found.denied,
             vec![r.join(".env"), r.join("keep/.env")],
             "the named symlink is denied; its target's contents are not walked"
+        );
+    }
+
+    #[test]
+    fn a_changed_key_rebuilds_the_cache() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("stable")).unwrap();
+        fs::write(r.join("stable/.env"), "x").unwrap();
+        let cache = r.join("cache.json");
+        let stable = vec![r.join("stable")];
+        let g = globs(&["**/.env"]);
+        let key_a = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
+        let key_b = walk_cache_key(&stable, &["**/.jwk".to_string()], &[], &WalkLimits::default());
+        let build = || {
+            expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+        };
+        let (first, outcome_a) = load_or_build(&cache, &key_a, 1, build).unwrap();
+        assert!(matches!(outcome_a, CacheOutcome::Built { .. }));
+        // The same key is a hit; the file is not rewritten.
+        let (second, outcome_b) = load_or_build(&cache, &key_a, 1, build).unwrap();
+        assert_eq!(first, second);
+        assert!(matches!(outcome_b, CacheOutcome::Hit { .. }));
+        // A different key rebuilds and overwrites the file.
+        let (_third, outcome_c) = load_or_build(&cache, &key_b, 1, build).unwrap();
+        assert!(matches!(outcome_c, CacheOutcome::Built { .. }));
+        // The file now serves the new key again.
+        let (_fourth, outcome_d) = load_or_build(&cache, &key_b, 1, build).unwrap();
+        assert!(matches!(outcome_d, CacheOutcome::Hit { .. }));
+    }
+
+    #[test]
+    fn a_malformed_cache_file_is_rebuilt_not_trusted() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("stable")).unwrap();
+        let cache = r.join("cache.json");
+        fs::write(&cache, "not json at all {{{").unwrap();
+        let stable = vec![r.join("stable")];
+        let g = globs(&["**/.env"]);
+        let key = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
+        let (res, outcome) =
+            load_or_build(&cache, &key, 1, || {
+                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+            })
+            .unwrap();
+        assert!(matches!(outcome, CacheOutcome::Built { .. }));
+        assert_eq!(res.denied, Vec::<PathBuf>::new());
+        // The rewrite fixed the file: the next call is a hit.
+        let (_again, outcome2) =
+            load_or_build(&cache, &key, 1, || {
+                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+            })
+            .unwrap();
+        assert!(matches!(outcome2, CacheOutcome::Hit { .. }));
+    }
+
+    #[test]
+    fn a_second_call_reports_a_cache_hit_and_does_not_walk_stable_roots() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("stable")).unwrap();
+        fs::write(r.join("stable/.env"), "x").unwrap();
+        let cache = r.join("cache.json");
+        let stable = vec![r.join("stable")];
+        let g = globs(&["**/.env"]);
+        let key = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
+        let (first, first_outcome) =
+            load_or_build(&cache, &key, 1, || {
+                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+            })
+            .unwrap();
+        assert!(
+            matches!(first_outcome, CacheOutcome::Built { .. }),
+            "the first call must build: {first_outcome:?}"
+        );
+        assert_eq!(first.denied, vec![r.join("stable/.env")]);
+        // The second call reports a hit (the note line the hand prints comes
+        // from this outcome); the walk itself is not run again.
+        let (_second, second_outcome) =
+            load_or_build(&cache, &key, 1, || {
+                panic!("the stable walk must not run again on a cache hit");
+            })
+            .unwrap();
+        assert!(
+            matches!(second_outcome, CacheOutcome::Hit { .. }),
+            "the second call must be a hit: {second_outcome:?}"
+        );
+    }
+
+    #[test]
+    fn a_writable_root_is_never_served_from_the_cache() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("w")).unwrap();
+        fs::create_dir_all(r.join("ro")).unwrap();
+        let (stable, fresh) = stable_roots(
+            &[r.join("w"), r.join("ro")],
+            &[r.join("w")],
+        );
+        assert_eq!(stable, vec![r.join("ro")]);
+        assert_eq!(fresh, vec![r.join("w")]);
+    }
+
+    #[test]
+    fn a_root_containing_a_writable_root_is_not_stable() {
+        let (_d, r) = tmp();
+        // `/var` is not stable when `/var/tmp` is writable; a `~/.config`
+        // under a writable `~` is not stable either.
+        fs::create_dir_all(r.join("var/tmp")).unwrap();
+        fs::create_dir_all(r.join("home/.config")).unwrap();
+        let (stable, fresh) = stable_roots(
+            &[r.join("var"), r.join("home/.config"), r.join("elsewhere")],
+            &[r.join("var/tmp"), r.join("home")],
+        );
+        assert_eq!(stable, vec![r.join("elsewhere")]);
+        let mut fresh_sorted = fresh.clone();
+        fresh_sorted.sort();
+        assert_eq!(fresh_sorted, vec![r.join("home/.config"), r.join("var")]);
+    }
+
+    #[test]
+    fn a_symlink_in_a_stable_root_to_a_writable_tree_is_not_followed() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("stable")).unwrap();
+        fs::create_dir_all(r.join("w/secret")).unwrap();
+        fs::write(r.join("w/secret/.env"), "x").unwrap();
+        std::os::unix::fs::symlink(r.join("w"), r.join("stable/link")).unwrap();
+        let stable = stable_roots(&[r.join("stable")], &[r.join("w")]).0;
+        assert_eq!(stable, vec![r.join("stable")]);
+        // The walk of the stable root does not follow the link into the
+        // writable tree: nothing under `w` is denied from this walk.
+        let g = globs(&["**/.env"]);
+        let res = expand_name_denies(&g, &stable, &WalkLimits::default()).unwrap();
+        assert!(
+            !res
+                .denied
+                .iter()
+                .any(|p| p.starts_with(r.join("w"))),
+            "the symlink into the writable tree must not be followed: {:?}",
+            res.denied
         );
     }
 }

@@ -298,6 +298,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             &seal_scope,
             &config.codebase,
             &config.gait_dir,
+            &config.session,
             &gait_sandbox::glob_walk::WalkLimits::default(),
         ) {
             Ok(expanded) => expanded,
@@ -810,11 +811,14 @@ fn expand_scope_name_denies_for_seal(
     scope: &crate::sandbox::SandboxScope,
     codebase: &Path,
     gait_dir: &Path,
+    session: &str,
     limits: &gait_sandbox::glob_walk::WalkLimits,
 ) -> Result<crate::sandbox::SandboxScope, NameDenyWalkCapped> {
     #[cfg(target_os = "linux")]
     {
-        use gait_sandbox::glob_walk::{expand_anchored, expand_name_denies};
+        use gait_sandbox::glob_walk::{
+            expand_anchored, expand_name_denies, load_or_build, stable_roots, walk_cache_key,
+        };
         use gait_sandbox::sandbox::ceiling::{compile_deny_glob, unsupported_deny_globs};
 
         // The file tools match globs directly (classify_denial_by_path); a
@@ -893,24 +897,98 @@ fn expand_scope_name_denies_for_seal(
         let same_name_globs = walk_write
             && gait_sandbox::glob_walk::tree_walk_patterns(&read_globs)
                 == gait_sandbox::glob_walk::tree_walk_patterns(&write_globs);
-        let mut shared_walk: Option<gait_sandbox::glob_walk::Expansion> = None;
-        if !read_globs.is_empty() {
-            let mut read_exp = expand_name_denies(&read_globs, &roots, limits)?;
-            if same_name_globs {
-                shared_walk = Some(read_exp.clone());
+        // The stable part of the walk comes from the session cache; the fresh
+        // part is walked every call, exactly as before. Accepted limits, said
+        // here: the cache is per session, so a file created in a stable tree
+        // MID-session (by the user, apt or another process, or through a
+        // writable bind mount) is not denied by name until the NEXT session.
+        // The sealed hand itself cannot create one. Anchored credential denies
+        // are unaffected (they never walk).
+        let (stable, fresh_roots) = stable_roots(&roots, &scope.writable);
+        let mut merged: Option<gait_sandbox::glob_walk::WalkResult> = None;
+        if !stable.is_empty() && !read_globs.is_empty() {
+            // <gait dir>/.active/<session>/walk-cache.json. A missing dir (a
+            // call with no session dir yet) or an unreadable/unwritable cache
+            // is never an error and never a skipped walk: `load_or_build`
+            // walks fresh and carries on.
+            let cache_path = gait_dir
+                .join(".active")
+                .join(session)
+                .join("walk-cache.json");
+            let key = walk_cache_key(
+                &stable,
+                &gait_sandbox::glob_walk::tree_walk_patterns(&read_globs),
+                &gait_sandbox::glob_walk::tree_walk_patterns(&write_globs),
+                limits,
+            );
+            let read_globs_ref = &read_globs;
+            let stable_ref = &stable;
+            let limits_ref = limits;
+            let (cached, outcome) = load_or_build(&cache_path, &key, stable.len(), || {
+                expand_name_denies(read_globs_ref, stable_ref, limits_ref)
+                    .map(gait_sandbox::glob_walk::WalkResult::from)
+            })?;
+            match &outcome {
+                gait_sandbox::glob_walk::CacheOutcome::Built { millis, .. } => crate::err_line!(
+                    "[hand] note: gait.sandbox.walk_cache: built ({} roots, {} ms)",
+                    stable.len(),
+                    millis
+                ),
+                gait_sandbox::glob_walk::CacheOutcome::Hit { .. } => crate::err_line!(
+                    "[hand] note: gait.sandbox.walk_cache: hit ({} roots)",
+                    stable.len()
+                ),
             }
-            let anchored = expand_anchored(&read_globs, &roots, limits)?;
+            merged = Some(cached);
+        }
+        let all_roots: Vec<PathBuf> = stable
+            .iter()
+            .cloned()
+            .chain(fresh_roots.iter().cloned())
+            .collect();
+        if !read_globs.is_empty() {
+            let mut read_exp = match &merged {
+                Some(cached) => {
+                    let mut exp: gait_sandbox::glob_walk::Expansion = cached.clone().into();
+                    let fresh_exp =
+                        expand_name_denies(&read_globs, &fresh_roots, limits)?;
+                    exp.denied.extend(fresh_exp.denied);
+                    exp.unlistable.extend(fresh_exp.unlistable);
+                    exp.denied.sort();
+                    exp.denied.dedup();
+                    exp.unlistable.sort();
+                    exp.unlistable.dedup();
+                    exp
+                }
+                None => expand_name_denies(&read_globs, &all_roots, limits)?,
+            };
+            let anchored = expand_anchored(&read_globs, &all_roots, limits)?;
             read_exp.denied.extend(anchored.denied);
             read_exp.unlistable.extend(anchored.unlistable);
             sealed.read_deny.subpaths.extend(read_exp.denied);
             unlistable.extend(read_exp.unlistable);
         }
         if walk_write && !write_globs.is_empty() {
-            let mut write_exp = match shared_walk {
-                Some(shared) => shared,
-                None => expand_name_denies(&write_globs, &roots, limits)?,
+            let mut write_exp = if same_name_globs {
+                match &merged {
+                    Some(cached) => {
+                        let mut exp: gait_sandbox::glob_walk::Expansion = cached.clone().into();
+                        let fresh_exp =
+                            expand_name_denies(&write_globs, &fresh_roots, limits)?;
+                        exp.denied.extend(fresh_exp.denied);
+                        exp.unlistable.extend(fresh_exp.unlistable);
+                        exp.denied.sort();
+                        exp.denied.dedup();
+                        exp.unlistable.sort();
+                        exp.unlistable.dedup();
+                        exp
+                    }
+                    None => expand_name_denies(&write_globs, &all_roots, limits)?,
+                }
+            } else {
+                expand_name_denies(&write_globs, &all_roots, limits)?
             };
-            let anchored = expand_anchored(&write_globs, &roots, limits)?;
+            let anchored = expand_anchored(&write_globs, &all_roots, limits)?;
             write_exp.denied.extend(anchored.denied);
             write_exp.unlistable.extend(anchored.unlistable);
             sealed.write_deny.subpaths.extend(write_exp.denied);
@@ -2309,6 +2387,7 @@ mod tests {
             &scope,
             &root,
             ws.path(),
+            "s1",
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("a small tempdir walk must not hit any cap");
@@ -2317,6 +2396,101 @@ mod tests {
             "the pre-existing match must be an exact deny subpath, got {:?}",
             sealed.read_deny.subpaths
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_cached_stable_walk_gives_the_same_denies_as_a_full_walk() {
+        // A temp tree with a read-only (stable) part and a writable part.
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("stable/a/b")).unwrap();
+        std::fs::write(root.join("stable/a/b/.env"), "s").unwrap();
+        std::fs::write(root.join("stable/top.jwk"), "s").unwrap();
+        std::fs::create_dir_all(root.join("w")).unwrap();
+        std::fs::write(root.join("w/.env"), "s").unwrap();
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec!["**/.env".to_string(), "**/*.jwk".to_string()],
+        };
+        let scope = SandboxScope {
+            readable: vec![root.clone()],
+            writable: vec![root.join("w")],
+            read_deny: deny.clone(),
+            write_deny: deny.clone(),
+            ..SandboxScope::default()
+        };
+        // A cache path in a session dir that does not exist yet: the cache
+        // must be built anyway (never a skipped walk, never an error).
+        let gait_dir = ws.path().join("gait");
+        let session = "s1";
+        let cache_path = gait_dir.join(".active").join(session).join("walk-cache.json");
+        assert!(!cache_path.exists());
+        let sealed = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            &gait_dir,
+            session,
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .expect("a small temp tree walk must not hit any cap");
+        assert!(
+            cache_path.exists(),
+            "the cache file must be written on a build"
+        );
+        // The cached result equals what a full fresh walk of every root
+        // produces: the reference run uses a different gait dir and session,
+        // so its cache has never been built and its walk is fully fresh.
+        let fresh_scope = SandboxScope {
+            readable: vec![root.clone()],
+            writable: vec![root.join("w")],
+            read_deny: deny.clone(),
+            write_deny: deny,
+            ..SandboxScope::default()
+        };
+        let fresh = expand_scope_name_denies_for_seal(
+            "shell",
+            &fresh_scope,
+            &root,
+            &ws.path().join("fresh-gait"),
+            "fresh-session",
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .unwrap();
+        let mut cached_denies = sealed.read_deny.subpaths.clone();
+        let mut fresh_denies = fresh.read_deny.subpaths.clone();
+        cached_denies.sort();
+        cached_denies.dedup();
+        fresh_denies.sort();
+        fresh_denies.dedup();
+        assert_eq!(
+            cached_denies, fresh_denies,
+            "a cached stable walk must deny exactly what a full walk denies"
+        );
+        assert!(
+            cached_denies.contains(&root.join("stable/a/b/.env")),
+            "the stable tree's match must be denied: {cached_denies:?}"
+        );
+        assert!(
+            cached_denies.contains(&root.join("w/.env")),
+            "the writable tree's match must be denied (walked fresh): {cached_denies:?}"
+        );
+        // A second call over the same session serves the stable part from
+        // the cache and still denies everything.
+        let second = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            &gait_dir,
+            session,
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .unwrap();
+        let mut second_denies = second.read_deny.subpaths.clone();
+        second_denies.sort();
+        second_denies.dedup();
+        assert_eq!(second_denies, cached_denies);
     }
 
     #[cfg(target_os = "linux")]
@@ -2342,6 +2516,7 @@ mod tests {
             &scope,
             &root,
             ws.path(),
+            "s1",
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .unwrap();
@@ -2372,6 +2547,7 @@ mod tests {
             &scope,
             &root,
             ws.path(),
+            "s1",
             &gait_sandbox::glob_walk::WalkLimits {
                 max_entries: 1,
                 max_millis: 5_000,
@@ -2431,6 +2607,7 @@ mod tests {
             &scope,
             &root,
             ws.path(),
+            "s1",
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("an unlistable directory must not fail the call");
