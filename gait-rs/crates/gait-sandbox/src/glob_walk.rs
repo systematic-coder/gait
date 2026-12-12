@@ -448,7 +448,18 @@ pub fn expand_anchored(
                 for dir in &current {
                     let rd = match std::fs::read_dir(dir) {
                         Ok(rd) => rd,
-                        Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                        // A candidate that is a plain file (`~/.bashrc` under
+                        // `~/*/*/docker/.env`) has nothing to list: it is not
+                        // an unlistable directory, so it must not be denied
+                        // wholesale.
+                        Err(e)
+                            if matches!(
+                                e.kind(),
+                                ErrorKind::NotFound | ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue
+                        }
                         // Fail closed without failing the call: deny the
                         // unlistable directory wholesale.
                         Err(_) => {
@@ -514,6 +525,26 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().canonicalize().unwrap();
         (d, p)
+    }
+
+    #[test]
+    fn a_plain_file_at_a_wildcard_level_is_not_an_unlistable_directory() {
+        let (_d, base) = tmp();
+        let home = base.join("h");
+        fs::create_dir_all(home.join("proj/sub/docker")).unwrap();
+        fs::write(home.join("proj/sub/docker/.env"), "s").unwrap();
+        // Plain files sit at the first wildcard level, like ~/.bashrc.
+        fs::write(home.join(".bashrc"), "x").unwrap();
+        fs::write(home.join(".gitconfig"), "x").unwrap();
+        let pattern = format!("{}/*/*/docker/.env", home.display());
+        let g = globs(&[pattern.as_str()]);
+        let out = expand_anchored(&g, &[home.clone()], &WalkLimits::default()).unwrap();
+        assert_eq!(out.denied, vec![home.join("proj/sub/docker/.env")]);
+        assert!(
+            out.unlistable.is_empty(),
+            "plain files are not unlistable directories: {:?}",
+            out.unlistable
+        );
     }
 
     #[test]
