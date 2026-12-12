@@ -37,6 +37,8 @@ pub(crate) fn env_passes_to_children(key: &str) -> bool {
             | "OTEL_EXPORTER_OTLP_ENDPOINT"
             | "OTEL_EXPORTER_OTLP_PROTOCOL"
             | "OTEL_RESOURCE_ATTRIBUTES"
+            // per-call phase timing (debug aid): spine → hand
+            | "GAIT_TOOL_TIMING"
     )
 }
 pub mod modes;

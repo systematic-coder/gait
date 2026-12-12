@@ -112,6 +112,36 @@ pub struct HandConfig {
 
 // ── run_hand ──────────────────────────────────────────────────────────────────
 
+/// Per-call phase timing (debug aid, `GAIT_TOOL_TIMING=1`): one Instant per
+/// hand process, first read initializes it at `run_hand` entry.
+fn hand_t0() -> &'static std::time::Instant {
+    use std::sync::OnceLock;
+    static T0: OnceLock<std::time::Instant> = OnceLock::new();
+    T0.get_or_init(std::time::Instant::now)
+}
+
+/// Wall clock in unix milliseconds (the event stream's `ts` unit), so the
+/// spine can line the hand's phase marks up against toolCall/toolResult.
+fn now_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0)
+}
+
+macro_rules! tmark {
+    ($what:expr) => {
+        if std::env::var("GAIT_TOOL_TIMING").is_ok() {
+            crate::err_line!(
+                "[timing] hand {} {} ms t={}",
+                $what,
+                hand_t0().elapsed().as_millis(),
+                now_ms()
+            );
+        }
+    };
+}
+
 /// The hand's entry point. Called by `cmd_run_tool` in gait-cli after arg parsing.
 ///
 /// 1. Read binary `Impulse` from stdin.
@@ -124,6 +154,7 @@ pub async fn run_hand(config: HandConfig) {
     // The body finishes (closing the hand's span) before `respond` exits the
     // process, so the span is exported.
     // The hand's span and exporter start inside `hand_body`, after the seal.
+    tmark!("start");
     let outcome = hand_body(config).await;
     respond(outcome)
 }
@@ -171,6 +202,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         Ok(c) => c,
         Err(e) => return err_outcome(config_invalid_message(&e)),
     };
+    tmark!("config_loaded");
 
     // Computed before ToolCtx so tools (the shell tool in particular) can check
     // a requested `cwd` against scope before committing to it, instead of only
@@ -187,6 +219,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         Ok(scope) => scope,
         Err(e) => return err_outcome(deny_home_unresolved_message(&e)),
     };
+    tmark!("seal_scope_built");
 
     let ctx = {
         let mut ctx = ToolCtx::new(
@@ -252,6 +285,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     if config.seal {
         precreate_write_allows(&config.gait_dir, &config.session, &config.tool);
     }
+    tmark!("precreate_write_allows");
 
     // Apply the seal BEFORE any tool I/O. The hand enforces the kernel sandbox
     // itself — this is irreversible.
@@ -270,7 +304,9 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             // The typed error becomes a string only here, at its call site.
             Err(err) => return err_outcome(String::from(err)),
         };
+        tmark!("name_deny_walk");
         let applied = crate::sandbox::platform_sandbox().apply(&seal_scope);
+        tmark!("seal_applied");
         match settle_seal(local_config.sandbox.require, applied) {
             Ok(status) => status,
             Err(required) => return err_outcome(required),
@@ -283,6 +319,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // (a thread created before it would stay unconfined), so spans reach the
     // collector only if the seal's network policy allows it.
     crate::telemetry::init_deferred();
+    tmark!("init_deferred");
     let span = crate::trace::hand_span(&config.tool, &config.session);
 
     // Emit the SandboxApplied event so the brain can log it.
@@ -331,6 +368,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             }
         }
     };
+    tmark!("tool_executed");
 
     // Extract "__process" sideband if the shell tool spawned a detached process.
     // The shell tool embeds the ProcessRecord fields under this key so it can
