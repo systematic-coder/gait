@@ -13,14 +13,16 @@ pub fn preview_block(preview: Option<&str>) -> Vec<String> {
     }
 }
 
-/// Two-axis grammar: an optional scope letter (`o`/`s`/`m`) and an optional
+/// Two-axis grammar: an optional scope letter (`o`/`s`/`m`/`g`) and an optional
 /// pattern number, in either order. The number picks the pattern (default: the
 /// broadest, `patterns.last()`); the letter picks the scope (default, i.e. a
-/// bare number, is Once). `r` rejects; `rs`[N] rejects for the rest of this
+/// bare number, is Once). `g` is save-to-gait.jsonc (Global): it takes the same
+/// pattern rules as `s`. `r` rejects; `rs`[N] rejects for the rest of this
 /// session (the deny-side mirror of `s`[N] — no letter-order flexibility here,
-/// `rs` only, since `sr`/`r`+digit would collide with the scope tokenizer). No
-/// `g`/global — global stays config-only, for both allow and reject.
+/// `rs` only, since `sr`/`r`+digit would collide with the scope tokenizer). Reject
+/// has no global form.
 ///   `2` → once-pattern-2 · `s2`/`2s` → session · `m1`/`1m` → mode · `s` → session-broadest
+///   `g` → global-broadest · `g2`/`2g` → global-pattern-2
 ///   `rs` → reject-session-broadest · `rs2` → reject-session-pattern-2
 pub(crate) fn parse_permission_response(
     input: &str,
@@ -55,7 +57,7 @@ pub(crate) fn parse_permission_response(
     let mut digits = String::new();
     for c in s.chars() {
         match c {
-            'o' | 's' | 'm' if letter.is_none() => letter = Some(c),
+            'o' | 's' | 'm' | 'g' if letter.is_none() => letter = Some(c),
             d if d.is_ascii_digit() => digits.push(d),
             _ => return None, // a second letter or any junk → unrecognized
         }
@@ -76,13 +78,28 @@ pub(crate) fn parse_permission_response(
     Some(match letter {
         Some('s') => PermissionChoice::Session(pattern),
         Some('m') => PermissionChoice::Mode(pattern),
+        Some('g') => PermissionChoice::Global(pattern),
         Some('o') => PermissionChoice::Once(pattern),
         None => {
             // a bare letter was handled above; here digits are guaranteed present
             PermissionChoice::Once(pattern)
         }
-        Some(_) => return None, // unreachable: tokenizer only sets o/s/a
+        Some(_) => return None, // unreachable: tokenizer only sets o/s/m/g
     })
+}
+
+/// One `saved to gait.jsonc` line per Global (save) choice, in order. Printed
+/// after the reply went through the door, so a line only appears for a grant
+/// that is already in gait.jsonc.
+pub(crate) fn saved_lines(choices: &[gait_core::permissions::PermissionChoice]) -> Vec<String> {
+    use gait_core::permissions::PermissionChoice;
+    choices
+        .iter()
+        .filter_map(|c| match c {
+            PermissionChoice::Global(p) => Some(format!("saved to gait.jsonc: allow += \"{p}\"")),
+            _ => None,
+        })
+        .collect()
 }
 
 /// After the REPL appends an interaction reply to the session log, emit
@@ -264,6 +281,46 @@ mod tests {
     }
 
     #[test]
+    fn g_alone_picks_the_same_default_pattern_as_s_global() {
+        use gait_core::permissions::PermissionChoice::Global;
+        let p = pats();
+        let broadest_session = parse_permission_response("s", &p);
+        assert_eq!(
+            parse_permission_response("g", &p),
+            Some(Global(p.last().unwrap().clone()))
+        );
+        assert_eq!(
+            parse_permission_response("g", &p).map(|c| pattern_of(&c)),
+            broadest_session.map(|c| pattern_of(&c))
+        );
+    }
+
+    #[test]
+    fn g2_and_2g_pick_pattern_two_global() {
+        use gait_core::permissions::PermissionChoice::Global;
+        let p = pats();
+        let two = p[p.len() - 2].clone();
+        assert_eq!(
+            parse_permission_response("g2", &p),
+            Some(Global(two.clone()))
+        );
+        assert_eq!(parse_permission_response("2g", &p), Some(Global(two)));
+    }
+
+    #[test]
+    fn rg_is_still_unrecognised() {
+        assert_eq!(parse_permission_response("rg", &pats()), None);
+    }
+
+    fn pattern_of(c: &gait_core::permissions::PermissionChoice) -> String {
+        use gait_core::permissions::PermissionChoice::*;
+        match c {
+            Once(p) | Session(p) | Mode(p) | Global(p) | DenySession(p) => p.clone(),
+            Deny => String::new(),
+        }
+    }
+
+    #[test]
     fn preview_block_frames_lines_with_blanks() {
         assert_eq!(
             preview_block(Some("-a\n+b")),
@@ -398,6 +455,23 @@ mod tests {
             assert_eq!(reply_items[0].scope, s, "kind {choice:?}");
             assert_eq!(reply_items[0].text, t, "kind {choice:?}");
         }
+    }
+
+    #[test]
+    fn a_g_answer_prints_the_saved_line_and_writes_the_allow_entry() {
+        use gait_core::permissions::PermissionChoice::Global;
+        let (dir, _log) = fresh_ws("rg-saved");
+        let choices = vec![Global("ls".into())];
+        reply_through_door(dir.path(), "rg-saved", &[item()], &choices).unwrap();
+        let cfg = std::fs::read_to_string(dir.path().join("gait.jsonc")).unwrap();
+        assert!(
+            cfg.contains("\"ls\""),
+            "gait.jsonc must hold the allow entry: {cfg}"
+        );
+        assert_eq!(
+            saved_lines(&choices),
+            vec!["saved to gait.jsonc: allow += \"ls\"".to_string()]
+        );
     }
 
     #[test]

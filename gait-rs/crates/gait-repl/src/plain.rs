@@ -563,7 +563,7 @@ impl PlainSource {
                         self.eprintln(&line);
                     }
                     self.eprintln(
-                        "  0 = all, number = once, s = session, m = mode, r = reject, rs = reject session",
+                        "  0 = all, number = once, s = session, g = save to gait.jsonc, m = mode, r = reject, rs = reject session",
                     );
                     let raw = self.read_line_raw();
                     let choice = if cancelled {
@@ -586,7 +586,12 @@ impl PlainSource {
                     &items,
                     &choices,
                 ) {
-                    Ok(_) => Some((None, !cancelled)),
+                    Ok(_) => {
+                        for line in crate::ui::permission::saved_lines(&choices) {
+                            self.eprintln(&line);
+                        }
+                        Some((None, !cancelled))
+                    }
                     Err(e) => {
                         self.eprintln(&permission_failure_line(&e));
                         None
