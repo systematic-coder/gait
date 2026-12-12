@@ -584,7 +584,7 @@ pub fn width_options(item: &gait_state::proto::gait::log::v1::SandboxUnlockItem)
 
 /// The widened resource for `item` at `width`, or an error when a
 /// non-path resource (e.g. `(shell)`) is widened.
-fn item_resource_at_width(
+pub fn item_resource_at_width(
     item: &gait_state::proto::gait::log::v1::SandboxUnlockItem,
     width: Width,
 ) -> anyhow::Result<String> {
