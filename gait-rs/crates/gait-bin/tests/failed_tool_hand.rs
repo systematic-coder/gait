@@ -132,7 +132,9 @@ fn base() -> (tempfile::TempDir, tempfile::TempDir, Scope) {
 }
 
 fn spool(gait: &Path, n: &str) -> PathBuf {
-    let dir = gait.join("spools");
+    // Under the session's outputs dir: a sealed call may write only there
+    // inside the gait dir.
+    let dir = gait_state::session::live::outputs_dir(gait, "failed-tool-hand").join("spools");
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(n)
 }

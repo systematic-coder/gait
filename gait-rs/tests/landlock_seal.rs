@@ -35,7 +35,17 @@ mod tests {
         envs: &[(&str, &Path)],
     ) -> (Feedback, String) {
         let exe = gait_bin();
-        let spool = tempfile::NamedTempFile::new_in(codebase).unwrap();
+        // The spool must be writable by the sealed call. The codebase is, unless it
+        // overlaps the gait dir: the gait dir's write deny then covers it, and the
+        // session's outputs dir is the one place under the gait dir left writable.
+        let spool_dir = if codebase.starts_with(gait_dir) || gait_dir.starts_with(codebase) {
+            let outputs = gait_state::session::live::outputs_dir(gait_dir, "landlock-enforce-test");
+            std::fs::create_dir_all(&outputs).unwrap();
+            outputs
+        } else {
+            codebase.to_path_buf()
+        };
+        let spool = tempfile::NamedTempFile::new_in(&spool_dir).unwrap();
         let mut command = Command::new(&exe);
         command
             .args(["__run-tool", "--gait-dir"])

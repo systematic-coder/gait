@@ -34,21 +34,21 @@ impl Fixture {
             local_bind: false,
         };
         std::fs::create_dir_all(fixture.codebase.path().join("out")).unwrap();
-        std::fs::create_dir_all(fixture.gait_dir.path().join("spool")).unwrap();
-        std::fs::create_dir_all(fixture.gait_dir.path().join("tmp")).unwrap();
+        // The spool and TMPDIR sit under the session's outputs dir: the only
+        // writable place inside the gait dir for a sealed call.
+        std::fs::create_dir_all(fixture.outputs().join("spool")).unwrap();
+        std::fs::create_dir_all(fixture.outputs().join("tmp")).unwrap();
         fixture
+    }
+
+    fn outputs(&self) -> PathBuf {
+        gait_state::session::live::outputs_dir(self.gait_dir.path(), "config-strict-hand")
     }
 
     /// The full output of the last spooled `tool` call. A spooling hand returns
     /// only `[exit N] [cwd]` metadata in Feedback; stdout and stderr live here.
     fn spooled(&self, tool: &str) -> String {
-        std::fs::read_to_string(
-            self.gait_dir
-                .path()
-                .join("spool")
-                .join(format!("{tool}.out")),
-        )
-        .unwrap()
+        std::fs::read_to_string(self.outputs().join("spool").join(format!("{tool}.out"))).unwrap()
     }
 
     fn config(&self, bytes: impl AsRef<[u8]>) {
@@ -82,18 +82,14 @@ impl Fixture {
             Some(h) => h,
             None => throwaway_home.path(),
         };
-        let tmp = self.gait_dir.path().join("tmp");
+        let tmp = self.outputs().join("tmp");
         std::fs::create_dir_all(&tmp).unwrap();
         let mode = match tool {
             "shell" | "grep" => OutputCaptureMode::Spool,
             "read" | "write" | "ls" => OutputCaptureMode::Returned,
             _ => panic!("unsupported test tool"),
         };
-        let spool = self
-            .gait_dir
-            .path()
-            .join("spool")
-            .join(format!("{tool}.out"));
+        let spool = self.outputs().join("spool").join(format!("{tool}.out"));
         if mode == OutputCaptureMode::Spool {
             std::fs::File::create(&spool).unwrap();
         }
