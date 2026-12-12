@@ -745,7 +745,10 @@ impl TurnSource for PlainSource {
                 args: scope,
             }) = parsed
             {
-                self.dispatch_unlock(scope);
+                if self.dispatch_unlock(scope) {
+                    self.shared.borrow_mut().pending = Pending::None;
+                    return Some(TurnStart::Resume);
+                }
                 continue;
             }
 
@@ -924,35 +927,49 @@ impl PlainSource {
         }
     }
 
-    fn dispatch_unlock(&mut self, scope: &str) {
-        let scope = if scope.is_empty() { "once" } else { scope };
-        let op_scope = match scope {
-            "once" => gait_ops::permission::GrantScope::Once,
-            "session" => gait_ops::permission::GrantScope::Session,
-            "global" => gait_ops::permission::GrantScope::Global,
-            "agent" => gait_ops::permission::GrantScope::Agent,
-            _ => {
-                self.eprintln("[gait] usage: /unlock [once|session|global|agent]");
-                return;
+    /// `/unlock [once|session|global|agent] [1|2|3]` in any order, the same
+    /// grammar as the driver. Returns true when the unlock was granted, so
+    /// the caller resumes the turn; a usage error or a failed unlock returns
+    /// false and the command loop reads the next line.
+    fn dispatch_unlock(&mut self, args: &str) -> bool {
+        let mut op_scope = gait_ops::permission::GrantScope::Once;
+        let mut width = gait_ops::permission::Width::Exact;
+        for tok in args.split_whitespace() {
+            match tok {
+                "once" => op_scope = gait_ops::permission::GrantScope::Once,
+                "session" => op_scope = gait_ops::permission::GrantScope::Session,
+                "global" => op_scope = gait_ops::permission::GrantScope::Global,
+                "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
+                "1" => width = gait_ops::permission::Width::Exact,
+                "2" => width = gait_ops::permission::Width::Parent,
+                "3" => width = gait_ops::permission::Width::Grandparent,
+                _ => {
+                    self.eprintln("[gait] usage: /unlock [once|session|global|agent] [1|2|3]");
+                    return false;
+                }
             }
-        };
+        }
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
-            width: gait_ops::permission::Width::Exact,
+            width,
         }) {
             Ok(outcome) => {
                 for w in &outcome.warnings {
                     self.eprintln(&format!("[gait] unlock: {w}"));
                 }
+                true
             }
-            Err(e) => self.eprintln(&format!(
-                "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}",
-                self.session_id,
-                self.gait_dir.display()
-            )),
+            Err(e) => {
+                self.eprintln(&format!(
+                    "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}",
+                    self.session_id,
+                    self.gait_dir.display()
+                ));
+                false
+            }
         }
     }
 
@@ -1168,6 +1185,52 @@ mod tests {
         assert!(text.contains("/skill"));
         // /workflow is not in MIN_REPL_COMMANDS (Task 5's job to gate).
         assert!(!text.contains("/workflow"));
+    }
+
+    /// `/unlock` on a pending sandbox block must end the command loop with
+    /// a resume, the same as the driver's `/unlock` (u5).
+    #[tokio::test]
+    async fn plain_unlock_resumes_the_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = format!("plainunlock-{}", std::process::id());
+        let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let reader = Rc::new(RefCell::new(
+            Box::new(crate::repl::ScriptedReader::lines(&["/unlock"])) as Box<dyn LineReader>,
+        ));
+        let shared: Shared = Rc::new(RefCell::new(PlainState {
+            control: None,
+            sandbox_on: true,
+            pending: Pending::None,
+            turn_text: String::new(),
+        }));
+        let mut source = PlainSource {
+            shared,
+            reader,
+            err: Box::new(SharedBuf(buf)),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            session_id: sid,
+            agent_path: None,
+            repos: gait_core::git::Repos::production(),
+            model_override: None,
+            ran_turn: false,
+        };
+        let log = source.log_path();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let item = gait_core::proto::gait::log::v1::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "write".into(),
+            resource: "/tmp/a.txt".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+        };
+        wire::append(&log, events::sandbox_unlock(&[item])).unwrap();
+        assert!(
+            matches!(source.next().await, Some(TurnStart::Resume)),
+            "/unlock on a pending block must end with a resume"
+        );
     }
 
     #[cfg(feature = "telemetry")]

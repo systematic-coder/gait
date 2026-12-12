@@ -557,32 +557,89 @@ impl AcpTurnSource {
         }
     }
 
-    /// Sends one `session/request_permission` offering exactly Once and
-    /// Session, then decodes the selected grant scope.
+    /// Sends one `session/request_permission` for the pause: Once and Session
+    /// at the exact resource, plus Once and Session at each wider level the
+    /// items can be widened to. The dialog text names the resources and the
+    /// `config_key` of the first item. Returns the chosen scope and width.
     async fn resume_sandbox_unlock(
         &self,
-        _items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
-    ) -> Option<gait_ops::permission::GrantScope> {
+        items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
+    ) -> Option<(
+        gait_ops::permission::GrantScope,
+        gait_ops::permission::Width,
+    )> {
         use agent_client_protocol::schema::v1::{
             PermissionOption, PermissionOptionId, PermissionOptionKind, RequestPermissionOutcome,
             RequestPermissionRequest, SelectedPermissionOutcome,
         };
-        let once = PermissionOption::new(
-            PermissionOptionId::new("once"),
-            "Allow once",
-            PermissionOptionKind::AllowOnce,
-        );
-        let session = PermissionOption::new(
-            PermissionOptionId::new("session"),
-            "Allow this session",
-            PermissionOptionKind::AllowAlways,
-        );
+        use gait_ops::permission::{GrantScope, Width};
+        // (option id, scope, width, label) for every choice offered.
+        let mut choices: Vec<(String, GrantScope, Width, String)> = vec![
+            (
+                "once".into(),
+                GrantScope::Once,
+                Width::Exact,
+                "Allow once".into(),
+            ),
+            (
+                "session".into(),
+                GrantScope::Session,
+                Width::Exact,
+                "Allow this session".into(),
+            ),
+        ];
+        for (width, tag) in [
+            (Width::Parent, "parent"),
+            (Width::Grandparent, "grandparent"),
+        ] {
+            let Some(first) = items.first() else { break };
+            let Ok(wider) = gait_ops::permission::item_resource_at_width(first, width) else {
+                continue;
+            };
+            if wider == first.resource
+                || items
+                    .iter()
+                    .any(|i| gait_ops::permission::item_resource_at_width(i, width).is_err())
+            {
+                continue;
+            }
+            choices.push((
+                format!("once-{tag}"),
+                GrantScope::Once,
+                width,
+                format!("Allow {wider} once"),
+            ));
+            choices.push((
+                format!("session-{tag}"),
+                GrantScope::Session,
+                width,
+                format!("Allow {wider} this session"),
+            ));
+        }
+        let options: Vec<PermissionOption> = choices
+            .iter()
+            .map(|(id, scope, _, label)| {
+                let kind = match scope {
+                    GrantScope::Session => PermissionOptionKind::AllowAlways,
+                    _ => PermissionOptionKind::AllowOnce,
+                };
+                PermissionOption::new(PermissionOptionId::new(id.as_str()), label.as_str(), kind)
+            })
+            .collect();
+        let resources: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
+        let title = match items.first().and_then(|i| i.config_key.as_deref()) {
+            Some(key) => format!(
+                "Sandbox unlock requested: {} (not in {key})",
+                resources.join(", ")
+            ),
+            None if resources.is_empty() => "Sandbox unlock requested".to_string(),
+            None => format!("Sandbox unlock requested: {}", resources.join(", ")),
+        };
         let tool_call = ToolCallUpdate::new(
             ToolCallId::new("sandbox-unlock"),
-            ToolCallUpdateFields::new().title("Sandbox unlock requested".to_string()),
+            ToolCallUpdateFields::new().title(title),
         );
-        let req =
-            RequestPermissionRequest::new(self.session_id.clone(), tool_call, vec![once, session]);
+        let req = RequestPermissionRequest::new(self.session_id.clone(), tool_call, options);
         let span = tracing::info_span!(
             "acp.sandbox_unlock",
             acp_session_id = %self.session_id.0,
@@ -599,11 +656,10 @@ impl AcpTurnSource {
         note_answer("permission", resp.meta.as_ref());
         match resp.outcome {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome { option_id, .. }) => {
-                match option_id.0.as_ref() {
-                    "once" => Some(gait_ops::permission::GrantScope::Once),
-                    "session" => Some(gait_ops::permission::GrantScope::Session),
-                    _ => None,
-                }
+                choices
+                    .iter()
+                    .find(|(id, _, _, _)| id == option_id.0.as_ref())
+                    .map(|(_, scope, width, _)| (*scope, *width))
             }
             _ => {
                 self.note_cause(resp.meta.as_ref());
@@ -874,12 +930,12 @@ impl TurnSource for AcpTurnSource {
                 }
             }
             PendingInteraction::SandboxUnlock(items) => {
-                let scope = tokio::select! {
+                let choice = tokio::select! {
                     biased;
                     _ = self.cancel.cancelled() => return None,
                     s = self.resume_sandbox_unlock(&items) => s,
                 };
-                let Some(scope) = scope else {
+                let Some((scope, width)) = choice else {
                     self.cancel.cancel();
                     return None;
                 };
@@ -888,7 +944,7 @@ impl TurnSource for AcpTurnSource {
                     session_id: self.sid.clone(),
                     scope,
                     agent: None,
-                    width: gait_ops::permission::Width::Exact,
+                    width,
                 }) {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -1656,7 +1712,166 @@ mod tests {
             config_key: None,
             config_value: None,
         }];
-        let scope = source.resume_sandbox_unlock(&items).await;
-        assert_eq!(scope, Some(gait_ops::permission::GrantScope::Session));
+        let choice = source.resume_sandbox_unlock(&items).await;
+        assert_eq!(
+            choice,
+            Some((
+                gait_ops::permission::GrantScope::Session,
+                gait_ops::permission::Width::Exact
+            ))
+        );
+    }
+
+    fn unlock_item(
+        resource: &str,
+        config_key: Option<&str>,
+    ) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
+        gait_core::proto::gait::log::v1::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "shell".into(),
+            resource: resource.into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: config_key.map(Into::into),
+            config_value: None,
+        }
+    }
+
+    /// Runs `resume_sandbox_unlock` for `items` against a mock client that
+    /// records the `session/request_permission` it receives, then answers it
+    /// with the option `pick`. Returns the recorded request and the choice.
+    async fn unlock_request_seen_by_client(
+        items: Vec<gait_core::proto::gait::log::v1::SandboxUnlockItem>,
+        pick: &'static str,
+    ) -> (
+        agent_client_protocol::schema::v1::RequestPermissionRequest,
+        Option<(
+            gait_ops::permission::GrantScope,
+            gait_ops::permission::Width,
+        )>,
+    ) {
+        use agent_client_protocol::schema::ProtocolVersion;
+        use agent_client_protocol::schema::v1::{
+            InitializeRequest, InitializeResponse, RequestPermissionOutcome,
+            RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome,
+        };
+        use agent_client_protocol::{Agent, Client, ConnectTo, Responder};
+        let (cx_tx, cx_rx) = tokio::sync::oneshot::channel();
+        let cx_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(cx_tx)));
+        let server = Agent.builder().on_receive_request(
+            move |_req: InitializeRequest,
+                  responder: Responder<InitializeResponse>,
+                  cx: agent_client_protocol::ConnectionTo<Client>| {
+                let cx_tx = cx_tx.clone();
+                async move {
+                    cx_tx.lock().unwrap().take().unwrap().send(cx).unwrap();
+                    responder.respond(InitializeResponse::new(ProtocolVersion::V1))
+                }
+            },
+            agent_client_protocol::on_receive_request!(),
+        );
+        let (channel, server_future) = server.into_channel_and_future();
+        tokio::spawn(server_future);
+        let (req_tx, req_rx) = tokio::sync::oneshot::channel();
+        let req_tx = std::sync::Arc::new(std::sync::Mutex::new(Some(req_tx)));
+        tokio::spawn(
+            Client
+                .builder()
+                .on_receive_request(
+                    move |req: RequestPermissionRequest,
+                          responder: Responder<RequestPermissionResponse>,
+                          _cx| {
+                        let req_tx = req_tx.clone();
+                        async move {
+                            let picked = req
+                                .options
+                                .iter()
+                                .find(|o| o.option_id.0.as_ref() == pick)
+                                .unwrap_or(&req.options[0])
+                                .option_id
+                                .clone();
+                            req_tx.lock().unwrap().take().unwrap().send(req).unwrap();
+                            responder.respond(RequestPermissionResponse::new(
+                                RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
+                                    picked,
+                                )),
+                            ))
+                        }
+                    },
+                    agent_client_protocol::on_receive_request!(),
+                )
+                .connect_with(channel, async |cx| {
+                    cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
+                        .block_task()
+                        .await?;
+                    std::future::pending::<Result<(), agent_client_protocol::Error>>().await
+                }),
+        );
+        let cx = cx_rx.await.unwrap();
+        let source = AcpTurnSource::new(
+            "hello".into(),
+            Repos::production(),
+            PathBuf::from("."),
+            cx,
+            SessionId::new("s1"),
+            PathBuf::from("."),
+            tokio_util::sync::CancellationToken::new(),
+        );
+        let choice = source.resume_sandbox_unlock(&items).await;
+        (req_rx.await.unwrap(), choice)
+    }
+
+    #[tokio::test]
+    async fn acp_offers_width_choices_when_the_path_has_parents() {
+        let (req, _) =
+            unlock_request_seen_by_client(vec![unlock_item("/opt/a/b/c/file.txt", None)], "once")
+                .await;
+        let ids: Vec<String> = req
+            .options
+            .iter()
+            .map(|o| o.option_id.0.to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            [
+                "once",
+                "session",
+                "once-parent",
+                "session-parent",
+                "once-grandparent",
+                "session-grandparent",
+            ]
+        );
+        let names: Vec<&str> = req.options.iter().map(|o| o.name.as_str()).collect();
+        assert!(names.iter().any(|n| n.contains("/opt/a/b/c")), "{names:?}");
+        assert!(names.iter().any(|n| n.contains("/opt/a/b")), "{names:?}");
+    }
+
+    #[tokio::test]
+    async fn acp_unlock_dialog_text_names_the_config_key() {
+        let (req, _) = unlock_request_seen_by_client(
+            vec![unlock_item("/etc/x/y", Some("sandbox.allow_paths"))],
+            "once",
+        )
+        .await;
+        let title = req.tool_call.fields.title.clone().unwrap_or_default();
+        assert!(title.contains("/etc/x/y"), "{title}");
+        assert!(title.contains("sandbox.allow_paths"), "{title}");
+    }
+
+    #[tokio::test]
+    async fn acp_width_choice_decodes_to_its_scope_and_width() {
+        let (_, choice) = unlock_request_seen_by_client(
+            vec![unlock_item("/opt/a/b/c/file.txt", None)],
+            "session-grandparent",
+        )
+        .await;
+        assert_eq!(
+            choice,
+            Some((
+                gait_ops::permission::GrantScope::Session,
+                gait_ops::permission::Width::Grandparent
+            ))
+        );
     }
 }
