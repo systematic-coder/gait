@@ -176,12 +176,16 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // finding out when the kernel seal later rejects the subprocess spawn.
     // Writes nothing, so it is safe to compute this early; the seal itself
     // still applies at the same point as before, below.
-    let seal_scope =
-        match build_scope_from_impulse(&impulse, &local_config, &config.gait_dir, &config.codebase)
-        {
-            Ok(scope) => scope,
-            Err(e) => return err_outcome(deny_home_unresolved_message(&e)),
-        };
+    let seal_scope = match build_scope_from_impulse(
+        &impulse,
+        &local_config,
+        &config.gait_dir,
+        &config.codebase,
+        &config.session,
+    ) {
+        Ok(scope) => scope,
+        Err(e) => return err_outcome(deny_home_unresolved_message(&e)),
+    };
 
     let ctx = {
         let mut ctx = ToolCtx::new(
@@ -242,15 +246,10 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
 
     let rec = Recorder::buffering();
 
-    // A detached shell writes its log under `<gait_dir>/processes/<session>`. Landlock
-    // grants rules only to paths that exist when the seal is applied, so create the
-    // directory first (a failure surfaces from the tool itself).
-    if config.seal
-        && config.tool == "shell"
-        && args_json.get("detached").and_then(|v| v.as_bool()) == Some(true)
-        && std::fs::create_dir_all(config.gait_dir.join("processes").join(&config.session)).is_err()
-    {
-        // The tool's own create_dir_all reports the failure.
+    // Landlock grants rules only to paths that exist when the seal is applied, so
+    // the gait dir's write allows are created first (see `precreate_write_allows`).
+    if config.seal {
+        precreate_write_allows(&config.gait_dir, &config.session, &config.tool);
     }
 
     // Apply the seal BEFORE any tool I/O. The hand enforces the kernel sandbox
@@ -619,10 +618,13 @@ fn local_deny_policy_with(
             codebase,
         )?,
     );
+    // The gait dir's own identity folders are read-denied here; their writes
+    // are covered by the whole-gait-dir write deny below.
+    read.subpaths.push(gait_dir.join("identity"));
+    read.subpaths.push(gait_dir.join("identity-root"));
     // The agent's identity folders: the device key must never reach the model.
     // The spine names them; the minted default beside gait_dir is always covered.
-    let mut identity: Vec<PathBuf> =
-        vec![gait_dir.join("identity"), gait_dir.join("identity-root")];
+    let mut identity: Vec<PathBuf> = Vec::new();
     if let Some(list) = var(gait_identity::DENY_PATHS_ENV) {
         identity.extend(std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()));
     }
@@ -636,10 +638,27 @@ fn local_deny_policy_with(
         read.subpaths.push(path.clone());
         write.subpaths.push(path);
     }
-    // The gait dir's gait.jsonc sets `providers` (keyed endpoints): the sealed
-    // hand may never write it, so an agent cannot redirect a provider.
-    write.subpaths.push(gait_dir.join("gait.jsonc"));
+    // The whole gait dir is write-denied: its config (gait.jsonc sets
+    // `providers`, so an agent cannot redirect a provider), identity, and the
+    // control and audit files. The session's outputs and process logs are
+    // carved back in by `gait_dir_write_allow`.
+    write.subpaths.push(gait_dir.to_path_buf());
     Ok((read, write))
+}
+
+/// Create the write allows inside the gait dir before the seal is applied. The
+/// outputs dir is created only when the session's worktree already exists:
+/// `.active/<id>` itself is never created here, since its existence means the
+/// parent exists to completion. A shell call also gets its process-log dir (a
+/// detached shell writes its log there). A failure is ignored: the tool reports
+/// its own.
+fn precreate_write_allows(gait_dir: &Path, session: &str, tool: &str) {
+    if gait_state::session::live::worktree_dir(gait_dir, session).is_dir() {
+        let _ = std::fs::create_dir_all(gait_state::session::live::outputs_dir(gait_dir, session));
+    }
+    if tool == "shell" {
+        let _ = std::fs::create_dir_all(gait_dir.join("processes").join(session));
+    }
 }
 
 /// The seal is required but unavailable: the tool call is not run.
@@ -958,6 +977,16 @@ pub(super) fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Optio
     None
 }
 
+/// The writable paths inside the gait dir's write deny: this session's tool
+/// outputs and its process logs. Everything else under the gait dir is denied.
+/// Set by the hand from its own layout, never from `impulse.requested`.
+fn gait_dir_write_allow(gait_dir: &Path, session: &str) -> Vec<PathBuf> {
+    vec![
+        gait_state::session::live::outputs_dir(gait_dir, session),
+        gait_dir.join("processes").join(session),
+    ]
+}
+
 /// Build a `SandboxScope` from `Impulse.requested` for the seal. The brain
 /// computes the ceiling and ships it over the wire; the hand is responsible for
 /// turning it into the kernel-level scope (Seatbelt profile on macOS, Landlock
@@ -971,6 +1000,7 @@ pub fn build_scope_from_impulse(
     local_config: &gait_types::config::GaitConfig,
     gait_dir: &Path,
     codebase: &Path,
+    session: &str,
 ) -> Result<SandboxScope, gait_sandbox::sandbox::ceiling::DenyHomeUnresolved> {
     let (read_deny, write_deny) = local_deny_policy(local_config, gait_dir, codebase)?;
 
@@ -978,7 +1008,7 @@ pub fn build_scope_from_impulse(
         return Ok(SandboxScope {
             read_deny,
             write_deny,
-            write_allow_in_deny: Vec::new(),
+            write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
             ..SandboxScope::default()
         });
     };
@@ -1005,7 +1035,7 @@ pub fn build_scope_from_impulse(
         local_bind: s.local_bind,
         read_deny,
         write_deny,
-        write_allow_in_deny: Vec::new(),
+        write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
     })
 }
 
@@ -1120,6 +1150,7 @@ mod tests {
             &loaded(other.path()),
             other.path(),
             other.path(),
+            "s1",
         )
         .unwrap();
         assert!(!loaded(other.path()).sandbox.require);
@@ -1563,6 +1594,7 @@ mod tests {
             &loaded(dir.path()),
             dir.path(),
             Path::new("/codebase"),
+            "s1",
         )
         .unwrap();
 
@@ -1597,7 +1629,51 @@ mod tests {
         let (_read, write) =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write).is_some());
-        assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &write).is_none());
+        // The whole gait dir is denied, not only its config file.
+        assert!(classify_denial_by_path(&dir.path().join("processes.jsonl"), &write).is_some());
+        let outside = tempfile::TempDir::new().unwrap();
+        assert!(classify_denial_by_path(&outside.path().join("notes.txt"), &write).is_none());
+    }
+
+    #[test]
+    fn gait_dir_write_allow_is_the_session_outputs_and_processes_dir() {
+        use gait_proto::gait::sandbox::v1::{Impulse, Scope};
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let expected = vec![
+            gait_state::session::live::outputs_dir(dir.path(), "s1"),
+            dir.path().join("processes").join("s1"),
+        ];
+        let no_request = build_scope_from_impulse(
+            &Impulse::default(),
+            &loaded(dir.path()),
+            dir.path(),
+            Path::new("/codebase"),
+            "s1",
+        )
+        .unwrap();
+        assert_eq!(no_request.write_allow_in_deny, expected);
+        let requested = Impulse {
+            requested: Some(Scope {
+                read_all: false,
+                readable: vec![],
+                writable: vec![],
+                network: None,
+                local_bind: false,
+                read_deny: None,
+                write_deny: None,
+            }),
+            ..Default::default()
+        };
+        let with_request = build_scope_from_impulse(
+            &requested,
+            &loaded(dir.path()),
+            dir.path(),
+            Path::new("/codebase"),
+            "s1",
+        )
+        .unwrap();
+        assert_eq!(with_request.write_allow_in_deny, expected);
     }
 
     #[test]
