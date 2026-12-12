@@ -211,6 +211,49 @@ fn a_sealed_shell_cannot_write_under_a_dir_tree_deny() {
     assert!(f.codebase.path().join("out/ok").exists());
 }
 
+#[test]
+fn a_sealed_shell_writes_only_the_gait_dir_outputs_and_process_logs() {
+    let f = Fixture::new();
+    let gait = f.gait_dir.path().to_path_buf();
+    let outputs = f.outputs();
+    let processes = gait.join("processes").join("config-strict-hand");
+    std::fs::create_dir_all(&processes).unwrap();
+    // The gait dir is a writable root here, so only the write floor stops the
+    // control files; the outputs and the session's process-log dir stay open.
+    let cmd = format!(
+        "printf X > '{g}/notes.txt'; printf X > '{g}/processes.jsonl'; printf X > '{o}/ok'; printf X > '{p}/log'; echo done",
+        g = gait.display(),
+        o = outputs.display(),
+        p = processes.display(),
+    );
+    f.call(
+        "shell",
+        serde_json::json!({"cmd": cmd, "reason": "gait dir floor", "cwd": "."}),
+        true,
+    );
+    assert!(
+        f.spooled("shell").contains("done"),
+        "{}",
+        f.spooled("shell")
+    );
+    assert!(
+        !gait.join("notes.txt").exists(),
+        "a gait dir control file took a write"
+    );
+    assert!(
+        !gait.join("processes.jsonl").exists(),
+        "the process registry took a write"
+    );
+    assert!(
+        outputs.join("ok").exists(),
+        "the session outputs must stay writable"
+    );
+    assert!(
+        processes.join("log").exists(),
+        "the process-log dir must stay writable"
+    );
+}
+
 fn feedback_text(outcome: &HandOutcome) -> String {
     format!("{outcome:?}")
 }
