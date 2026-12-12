@@ -1200,6 +1200,7 @@ mod tests {
             id: "req-1".into(),
             decision: pb::Decision::Allow as i32,
             scope: pb::Scope::Once as i32,
+            resource: None,
         }];
         wire::append(&path, super::sandbox_unlock_reply(&items)).expect("append unlock_reply");
 

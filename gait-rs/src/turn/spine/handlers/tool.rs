@@ -1239,6 +1239,7 @@ mod tests {
                 id: "u1".to_string(),
                 decision: pb::Decision::Allow as i32,
                 scope: scope as i32,
+                resource: None,
             }],
         )
         .unwrap();
@@ -1575,6 +1576,7 @@ mod tests {
                 id: "u1".to_string(),
                 decision: pb::Decision::Allow as i32,
                 scope: pb::Scope::Session as i32,
+                resource: None,
             }],
         )
         .unwrap();
@@ -1747,6 +1749,7 @@ mod tests {
                 id: "u1".to_string(),
                 decision: pb::Decision::Allow as i32,
                 scope: pb::Scope::Session as i32,
+                resource: None,
             }],
         )
         .unwrap();

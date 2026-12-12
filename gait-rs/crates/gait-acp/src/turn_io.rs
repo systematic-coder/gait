@@ -559,7 +559,10 @@ impl AcpTurnSource {
 
     /// Sends one `session/request_permission` offering exactly Once and
     /// Session, then decodes the selected grant scope.
-    async fn resume_sandbox_unlock(&self) -> Option<gait_ops::permission::GrantScope> {
+    async fn resume_sandbox_unlock(
+        &self,
+        _items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
+    ) -> Option<gait_ops::permission::GrantScope> {
         use agent_client_protocol::schema::v1::{
             PermissionOption, PermissionOptionId, PermissionOptionKind, RequestPermissionOutcome,
             RequestPermissionRequest, SelectedPermissionOutcome,
@@ -870,11 +873,11 @@ impl TurnSource for AcpTurnSource {
                     Err(_) => None,
                 }
             }
-            PendingInteraction::SandboxUnlock(_items) => {
+            PendingInteraction::SandboxUnlock(items) => {
                 let scope = tokio::select! {
                     biased;
                     _ = self.cancel.cancelled() => return None,
-                    s = self.resume_sandbox_unlock() => s,
+                    s = self.resume_sandbox_unlock(&items) => s,
                 };
                 let Some(scope) = scope else {
                     self.cancel.cancel();
@@ -885,6 +888,7 @@ impl TurnSource for AcpTurnSource {
                     session_id: self.sid.clone(),
                     scope,
                     agent: None,
+                    width: gait_ops::permission::Width::Exact,
                 }) {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -1643,7 +1647,16 @@ mod tests {
             PathBuf::from("."),
             tokio_util::sync::CancellationToken::new(),
         );
-        let scope = source.resume_sandbox_unlock().await;
+        let items = vec![gait_core::proto::gait::log::v1::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "shell".into(),
+            resource: "/etc".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+        }];
+        let scope = source.resume_sandbox_unlock(&items).await;
         assert_eq!(scope, Some(gait_ops::permission::GrantScope::Session));
     }
 }

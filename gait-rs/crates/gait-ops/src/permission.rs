@@ -484,6 +484,121 @@ pub struct UnlockParams {
     /// Required when `scope == GrantScope::Agent`. Resolves against
     /// `<gait_dir>/agents/<name>/AGENT.md`.
     pub agent: Option<String>,
+    /// How far up the directory tree the grant extends. `Exact` (default)
+    /// keeps the item's resource; `Parent`/`Grandparent` step one/two
+    /// directories up. Non-path resources (e.g. `(shell)`) only allow
+    /// `Exact`. When the widened path differs from the logged resource it
+    /// travels via `SandboxUnlockReplyItem.resource` (and through the
+    /// Global/Agent grant persistence); the logged item is never rewritten.
+    pub width: Width,
+}
+
+/// How far a grant extends up the directory tree from the item's resource.
+///
+/// A pending unlock may hold several items, but the user answers once: the
+/// one chosen width applies to every item in the pause (a resource that cannot
+/// be widened, such as `(shell)`, rejects any width other than `Exact`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Width {
+    /// The item's resource itself.
+    #[default]
+    Exact,
+    /// One directory above the resource.
+    Parent,
+    /// Two directories above the resource.
+    Grandparent,
+}
+
+impl Width {
+    /// How many directories this width steps up from the resource.
+    fn levels(self) -> u32 {
+        match self {
+            Width::Exact => 0,
+            Width::Parent => 1,
+            Width::Grandparent => 2,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Width::Exact => "exact",
+            Width::Parent => "parent",
+            Width::Grandparent => "grandparent",
+        }
+    }
+}
+
+/// The widest path a width may reach: the home directory's parent, or the
+/// filesystem root when the home directory is unknown.
+fn widen_ceiling() -> PathBuf {
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    match home.as_deref().and_then(Path::parent) {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("/"),
+    }
+}
+
+/// Whether `candidate` is at or above `ceiling` (the ceiling is an ancestor of
+/// it or is the same path), or is the filesystem root — none of those are ever
+/// offered as a width.
+fn is_above_ceiling(candidate: &Path, ceiling: &Path) -> bool {
+    candidate == Path::new("/") || ceiling.starts_with(candidate)
+}
+
+/// Step a path up `levels` directories, or `None` when it cannot go that far
+/// up without reaching the filesystem root or above the home directory's
+/// parent (a path like `/x.txt` has no meaningful parent to offer).
+fn widen_path(resource: &str, levels: u32) -> Option<String> {
+    let ceiling = widen_ceiling();
+    let mut p = PathBuf::from(resource);
+    for _ in 0..levels {
+        let parent = p.parent()?;
+        // Stop at the filesystem root (no meaningful grant above it) and at
+        // the home directory's parent (granting the whole home parent is
+        // never a width we offer).
+        if parent.as_os_str().is_empty() || is_above_ceiling(parent, &ceiling) {
+            return None;
+        }
+        p = parent.to_path_buf();
+    }
+    Some(p.to_string_lossy().into_owned())
+}
+
+/// The resource this unlock item grants at each width, from `Exact` outward.
+/// Deduplicated (a top-level path's parent is the root and is dropped), 1 to
+/// 3 entries, never above the filesystem root or the home directory's parent.
+/// A non-path resource (e.g. `(shell)`) yields only itself.
+pub fn width_options(item: &gait_state::proto::gait::log::v1::SandboxUnlockItem) -> Vec<String> {
+    let mut out = vec![item.resource.clone()];
+    for levels in [1u32, 2] {
+        if let Some(w) = widen_path(&item.resource, levels) {
+            if !out.contains(&w) {
+                out.push(w);
+            }
+        }
+    }
+    out
+}
+
+/// The widened resource for `item` at `width`, or an error when a
+/// non-path resource (e.g. `(shell)`) is widened.
+fn item_resource_at_width(
+    item: &gait_state::proto::gait::log::v1::SandboxUnlockItem,
+    width: Width,
+) -> anyhow::Result<String> {
+    let levels = width.levels();
+    if levels == 0 {
+        return Ok(item.resource.clone());
+    }
+    widen_path(&item.resource, levels).ok_or_else(|| {
+        coded_error::into_anyhow(OpError::Invalid(format!(
+            "resource {:?} cannot be widened to {} width (only 'exact' is valid for it)",
+            item.resource,
+            width.name()
+        )))
+    })
 }
 
 /// Outcome returned by [`unlock`]. Carries the reply items, the count of
@@ -533,8 +648,31 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
         });
     }
 
+    // Resolve the width per item up front so a non-widenable resource
+    // (e.g. `(shell)`) is rejected before any state is written.
+    let mut widened: Vec<(usize, String)> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let r = item_resource_at_width(item, params.width)?;
+        if r != item.resource {
+            widened.push((i, r));
+        }
+    }
+
     let mut warnings: Vec<String> = Vec::new();
     let mut persisted_grants: usize = 0;
+
+    // Persist the widened resource for Global/Agent grants.
+    let granted_items: Vec<gait_state::proto::gait::log::v1::SandboxUnlockItem> = items
+        .iter()
+        .enumerate()
+        .map(|(i, it)| match widened.iter().find(|(wi, _)| *wi == i) {
+            Some((_, r)) => gait_state::proto::gait::log::v1::SandboxUnlockItem {
+                resource: r.clone(),
+                ..it.clone()
+            },
+            None => it.clone(),
+        })
+        .collect();
 
     // Per-scope persistence side-effects (file writes happen here, never as a
     // print — Wall 1). The op captures warnings instead of printing.
@@ -547,7 +685,7 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
             // persistence target and therefore remains log-only.
         }
         GrantScope::Global => {
-            persisted_grants = persist_grant_items(&items, &params.gait_dir, &mut warnings);
+            persisted_grants = persist_grant_items(&granted_items, &params.gait_dir, &mut warnings);
         }
         GrantScope::Agent => {
             if let Some(agent_name) = params.agent.as_deref() {
@@ -558,7 +696,7 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
                     agent_name,
                 );
                 if let Some(parent) = agent_path.parent() {
-                    persisted_grants = persist_grant_items(&items, parent, &mut warnings);
+                    persisted_grants = persist_grant_items(&granted_items, parent, &mut warnings);
                 }
             } else {
                 warnings.push(
@@ -571,10 +709,18 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
     // Always write the SandboxUnlockReply to the log.
     let reply_items: Vec<pb::SandboxUnlockReplyItem> = items
         .iter()
-        .map(|it| pb::SandboxUnlockReplyItem {
-            id: it.id.clone(),
-            decision: pb::Decision::Allow as i32,
-            scope: scope_pb as i32,
+        .enumerate()
+        .map(|(i, it)| {
+            let resource = widened
+                .iter()
+                .find(|(wi, _)| *wi == i)
+                .map(|(_, r)| r.clone());
+            pb::SandboxUnlockReplyItem {
+                id: it.id.clone(),
+                decision: pb::Decision::Allow as i32,
+                scope: scope_pb as i32,
+                resource,
+            }
         })
         .collect();
 
@@ -874,6 +1020,127 @@ mod tests {
         }
     }
 
+    // -- width --
+
+    #[test]
+    fn exact_width_keeps_the_resource() {
+        let ws = ws();
+        let tx = make_session(ws.path(), "suncw1");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "/tmp/a/b.txt"));
+
+        let out = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "suncw1".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            width: Width::Exact,
+        })
+        .unwrap();
+        assert_eq!(out.reply_items.len(), 1);
+        assert_eq!(
+            out.reply_items[0].resource, None,
+            "exact width carries no rewrite"
+        );
+    }
+
+    #[test]
+    fn parent_width_rewrites_a_path_to_its_directory() {
+        let ws = ws();
+        let tx = make_session(ws.path(), "suncw2");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "/tmp/a/b.txt"));
+
+        let out = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "suncw2".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            width: Width::Parent,
+        })
+        .unwrap();
+        assert_eq!(
+            out.reply_items[0].resource.as_deref(),
+            Some("/tmp/a"),
+            "the reply must carry the widened path"
+        );
+    }
+
+    #[test]
+    fn a_shell_resource_only_allows_exact_width() {
+        let ws = ws();
+        let tx = make_session(ws.path(), "suncw3");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "(shell)"));
+
+        let err = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "suncw3".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            width: Width::Parent,
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Invalid(_))
+            ),
+            "got {err:?}"
+        );
+        // Exact still works for a shell resource.
+        let tx2 = make_session(ws.path(), "suncw4");
+        seed_unlock(&tx2, make_unlock_item("u1", "write", "(shell)"));
+        let out = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "suncw4".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            width: Width::Exact,
+        })
+        .unwrap();
+        assert_eq!(out.reply_items[0].resource, None);
+    }
+
+    #[test]
+    fn a_global_choice_persists_the_widened_path_to_config() {
+        let ws = ws();
+        let tx = make_session(ws.path(), "suncw5");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "/tmp/a/b.txt"));
+
+        let out = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "suncw5".to_string(),
+            scope: GrantScope::Global,
+            agent: None,
+            width: Width::Parent,
+        })
+        .unwrap();
+        assert_eq!(out.persisted_grants, 1);
+        let sb = reload_config(ws.path()).sandbox;
+        assert!(
+            sb.writable.iter().any(|p| p == "/tmp/a"),
+            "the widened directory must be persisted, got {:?}",
+            sb.writable
+        );
+    }
+
+    #[test]
+    fn width_options_are_deduplicated_and_bounded() {
+        let item = make_unlock_item("u1", "write", "/tmp/a/b.txt");
+        assert_eq!(
+            width_options(&item),
+            vec![
+                "/tmp/a/b.txt".to_string(),
+                "/tmp/a".to_string(),
+                "/tmp".to_string()
+            ]
+        );
+        // A top-level path stops before the filesystem root.
+        let root_item = make_unlock_item("u2", "write", "/x.txt");
+        assert_eq!(width_options(&root_item), vec!["/x.txt".to_string()]);
+        // A non-path resource yields only itself.
+        let shell_item = make_unlock_item("u3", "write", "(shell)");
+        assert_eq!(width_options(&shell_item), vec!["(shell)".to_string()]);
+    }
+
     /// Test (a): once scope appends only the SandboxUnlockReply — no config change.
     #[test]
     fn unlock_once_appends_only_unlock_reply_no_config_change() {
@@ -887,6 +1154,7 @@ mod tests {
             session_id: "sunc01".to_string(),
             scope: GrantScope::Once,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.reply_items.len(), 1);
@@ -913,6 +1181,7 @@ mod tests {
             session_id: "sunc02".to_string(),
             scope: GrantScope::Global,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.reply_items.len(), 1);
@@ -959,6 +1228,7 @@ mod tests {
             session_id: "sunc03".to_string(),
             scope: GrantScope::Agent,
             agent: Some("coder".to_string()),
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.persisted_grants, 1, "one read grant must persist");
@@ -996,6 +1266,7 @@ mod tests {
             session_id: "sunc04".to_string(),
             scope: GrantScope::Agent,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.persisted_grants, 0);
@@ -1021,6 +1292,7 @@ mod tests {
             session_id: "sunc05".to_string(),
             scope: GrantScope::Global,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.persisted_grants, 0);
@@ -1045,6 +1317,7 @@ mod tests {
             session_id: "sunc06".to_string(),
             scope: GrantScope::Session,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert_eq!(out.reply_items.len(), 1);
@@ -1066,6 +1339,7 @@ mod tests {
             session_id: "sunc07".to_string(),
             scope: GrantScope::Once,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap_err();
         assert!(matches!(
@@ -1089,6 +1363,7 @@ mod tests {
             session_id: "sunc08".to_string(),
             scope: GrantScope::Global,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         assert!(out.reply_items.is_empty());
@@ -1427,6 +1702,7 @@ mod telemetry_tests {
             session_id: sid.clone(),
             scope: GrantScope::Global,
             agent: None,
+            width: Width::Exact,
         })
         .unwrap();
         let event =

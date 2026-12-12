@@ -1449,6 +1449,9 @@ pub fn active_unlock_state(events: &[Event]) -> ActiveUnlockState {
                     let Some((resource, dimension)) = id_to_resource.get(&item.id) else {
                         continue;
                     };
+                    // A widened reply carries the path actually granted; it
+                    // wins over the logged item's resource.
+                    let resource = item.resource.as_deref().unwrap_or(resource);
                     // Fail closed: an unlock item whose dimension does not
                     // parse grants nothing.
                     let Some(dimension) = dimension else {
