@@ -1235,6 +1235,57 @@ mod tests {
         );
     }
 
+    /// When a sandbox unlock is pending, the plain-mode message must name
+    /// `/unlock` and the scopes it accepts — there is no interactive prompt
+    /// here, so this line is the only guidance the user gets.
+    #[tokio::test]
+    async fn plain_mode_names_the_unlock_command_at_a_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = format!("plainname-{}", std::process::id());
+        let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let reader = Rc::new(RefCell::new(
+            Box::new(crate::repl::ScriptedReader::lines(&[])) as Box<dyn LineReader>,
+        ));
+        let shared: Shared = Rc::new(RefCell::new(PlainState {
+            control: None,
+            sandbox_on: true,
+            pending: Pending::SandboxUnlock(vec![pb::SandboxUnlockItem {
+                id: "u1".into(),
+                tool_name: "write".into(),
+                resource: "/tmp/a.txt".into(),
+                dimension: "write".into(),
+                preview: None,
+                config_key: None,
+                config_value: None,
+            }]),
+            turn_text: String::new(),
+        }));
+        let mut source = PlainSource {
+            shared,
+            reader,
+            err: Box::new(SharedBuf(buf.clone())),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            session_id: sid,
+            agent_path: None,
+            repos: gait_core::git::Repos::production(),
+            model_override: None,
+            ran_turn: true, // so `next()` runs the pending interaction first
+        };
+        let _ = source.next().await;
+        let output = String::from_utf8_lossy(&buf.borrow()).to_string();
+        assert!(
+            output.contains("/unlock"),
+            "plain-mode message must name /unlock, got: {output:?}"
+        );
+        for scope in ["once", "session", "global"] {
+            assert!(
+                output.contains(scope),
+                "plain-mode message must name the {scope} scope, got: {output:?}"
+            );
+        }
+    }
+
     #[cfg(feature = "telemetry")]
     mod permission_telemetry {
         use super::*;
