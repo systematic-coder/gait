@@ -201,8 +201,14 @@ pub(crate) fn apply_with_probe(
     }
     let mut built = Ruleset::default()
         .set_compatibility(landlock::CompatLevel::BestEffort)
-        .handle_access(handled)
-        .and_then(|r| r.handle_access(net_handled));
+        .handle_access(handled);
+    // `handle_access` rejects an empty set ("empty access-right"), so the
+    // network rights are handled only when the plan restricts some. A scope
+    // that allows all network and binds (the shell with `network` and
+    // `local_bind`) handles none, and must still seal the filesystem.
+    if !net_handled.is_empty() {
+        built = built.and_then(|r| r.handle_access(net_handled));
+    }
     if found >= 6 {
         built = built
             .and_then(|r| r.scope(landlock::Scope::AbstractUnixSocket | landlock::Scope::Signal));
@@ -643,6 +649,13 @@ mod tests {
         assert!(
             out.contains("LL-CONNECT:ok"),
             "control (network All) must connect: {out}"
+        );
+        // A scope that allows all network and binds handles no network right;
+        // the filesystem seal must still apply (it once failed with "empty
+        // access-right" and the shell ran unsealed).
+        assert!(
+            out.contains("LL-STATUS:Active"),
+            "network All + local_bind must still seal: {out}"
         );
     }
 

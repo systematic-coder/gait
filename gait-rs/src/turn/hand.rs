@@ -816,9 +816,8 @@ fn expand_scope_name_denies_for_seal(
 
         // The walk roots: the granted readable/writable trees plus the
         // codebase and the gait dir. `$HOME` is NOT a walk root: a bare `/`
-        // (the `read_all` grant) must not turn into a whole-home walk. A
-        // granted root that IS the home dir (or contains it) is walked
-        // normally — the user chose it, and the entry cap still fails loudly.
+        // (the `read_all` grant) or a `~` grant must not turn into a
+        // whole-home walk (see `without_home_roots`).
         // A bare `/` (the `read_all` grant) is not walked — a secret outside
         // these roots is not covered by name, as documented.
         let mut roots: Vec<PathBuf> = scope
@@ -831,6 +830,18 @@ fn expand_scope_name_denies_for_seal(
         roots.push(codebase.to_path_buf());
         roots.push(gait_dir.to_path_buf());
         roots.retain(|p| p != Path::new("/"));
+        // A root that is `$HOME` (or contains it) is not name-walked: the walk
+        // of a whole home costs tens of seconds per sealed call. The anchored
+        // globs still cover the credential paths under it.
+        let (roots, home_roots) = gait_sandbox::glob_walk::without_home_roots(roots);
+        for root in &home_roots {
+            crate::err_line!(
+                "[hand] warning: gait.sandbox.name_deny_home_skipped: {} is the home \
+                 directory or contains it, so deny globs like `**/.env` are not \
+                 expanded under it; the anchored denies still apply",
+                root.display()
+            );
+        }
 
         let mut sealed = scope.clone();
         // A directory the walk could not list is denied wholesale: read and
@@ -839,8 +850,17 @@ fn expand_scope_name_denies_for_seal(
         // write walks both run, so the union is deduplicated first and one
         // warning line is printed per DISTINCT unlistable directory.
         let mut unlistable: Vec<PathBuf> = Vec::new();
+        // The read and write sides usually need the same tree walk; the walk
+        // is the cost, so it runs once and both sides take it.
+        let same_name_globs = walk_write
+            && gait_sandbox::glob_walk::tree_walk_patterns(&read_globs)
+                == gait_sandbox::glob_walk::tree_walk_patterns(&write_globs);
+        let mut shared_walk: Option<gait_sandbox::glob_walk::Expansion> = None;
         if !read_globs.is_empty() {
             let mut read_exp = expand_name_denies(&read_globs, &roots, limits)?;
+            if same_name_globs {
+                shared_walk = Some(read_exp.clone());
+            }
             let anchored = expand_anchored(&read_globs, &roots, limits)?;
             read_exp.denied.extend(anchored.denied);
             read_exp.unlistable.extend(anchored.unlistable);
@@ -848,7 +868,10 @@ fn expand_scope_name_denies_for_seal(
             unlistable.extend(read_exp.unlistable);
         }
         if walk_write && !write_globs.is_empty() {
-            let mut write_exp = expand_name_denies(&write_globs, &roots, limits)?;
+            let mut write_exp = match shared_walk {
+                Some(shared) => shared,
+                None => expand_name_denies(&write_globs, &roots, limits)?,
+            };
             let anchored = expand_anchored(&write_globs, &roots, limits)?;
             write_exp.denied.extend(anchored.denied);
             write_exp.unlistable.extend(anchored.unlistable);
@@ -2256,6 +2279,36 @@ mod tests {
             "the pre-existing match must be an exact deny subpath, got {:?}",
             sealed.read_deny.subpaths
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn one_tree_walk_serves_both_the_read_and_the_write_deny() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        std::fs::create_dir_all(root.join("a")).unwrap();
+        std::fs::write(root.join("a/.env"), "s").unwrap();
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec!["**/.env".to_string()],
+        };
+        let scope = SandboxScope {
+            readable: vec![root.clone()],
+            writable: vec![root.clone()],
+            read_deny: deny.clone(),
+            write_deny: deny,
+            ..SandboxScope::default()
+        };
+        let sealed = expand_scope_name_denies_for_seal(
+            "shell",
+            &scope,
+            &root,
+            ws.path(),
+            &gait_sandbox::glob_walk::WalkLimits::default(),
+        )
+        .unwrap();
+        assert!(sealed.read_deny.subpaths.contains(&root.join("a/.env")));
+        assert!(sealed.write_deny.subpaths.contains(&root.join("a/.env")));
     }
 
     #[cfg(target_os = "linux")]
