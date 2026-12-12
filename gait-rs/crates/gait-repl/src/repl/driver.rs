@@ -1963,6 +1963,7 @@ mod command_tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         };
         gait_core::proto::wire::append(&tx_path, events::sandbox_unlock(&[item.clone()])).unwrap();
         let ev = envelope::mint(
@@ -2141,6 +2142,7 @@ mod command_tests {
             preview: None,
             config_key: None,
             config_value: None,
+                resources: vec![],
         };
         wire::append(&tx_path, events::sandbox_unlock(&[item])).unwrap();
 

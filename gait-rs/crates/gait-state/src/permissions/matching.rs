@@ -71,6 +71,61 @@ pub fn mcp_permission(server: &str, tool: &str) -> ToolPermission {
     }])
 }
 
+/// Whether `candidate` is the filesystem root, or at/above `home`'s parent —
+/// none of those are ever offered as a grantable resource (granting `home`
+/// itself IS allowed).
+fn is_above_ceiling(candidate: &std::path::Path, home: Option<&std::path::Path>) -> bool {
+    if candidate == std::path::Path::new("/") {
+        return true;
+    }
+    match home.and_then(std::path::Path::parent) {
+        Some(ceiling) if !ceiling.as_os_str().is_empty() => ceiling.starts_with(candidate),
+        _ => false,
+    }
+}
+
+/// The list of resources a grant may name for this unlock request, broad →
+/// specific; the last entry always equals `resource`. Built here — and only
+/// here — when the pause is recorded (see `SandboxUnlockItem.resources`).
+///
+/// Rules, in order:
+///   - `(shell)` (the hand emits it with dimension `write`) → `[resource]`.
+///   - dimension "network" → `[resource]` (a host, not a path).
+///   - dimension "read"/"write" → grandparent, parent, exact path; entries
+///     above the ceiling (nothing above `home`; with `home` `None` the floor
+///     is `/` and `/` itself is never offered) are dropped, so fewer
+///     ancestors give fewer entries.
+pub fn unlock_resources(
+    resource: &str,
+    dimension: &str,
+    home: Option<&std::path::Path>,
+) -> Vec<String> {
+    if resource == "(shell)" || dimension == "network" {
+        return vec![resource.to_string()];
+    }
+    let path = std::path::Path::new(resource);
+    let mut out: Vec<String> = path
+        .ancestors()
+        .take(3)
+        .filter(|ancestor| !ancestor.as_os_str().is_empty() && !is_above_ceiling(ancestor, home))
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    out.reverse();
+    out
+}
+
+/// The resources recorded on an unlock item: `item.resources`, or
+/// `[item.resource]` when the list is empty (logs written before the field
+/// existed). The ONE owner of that old-log rule — nothing reads
+/// `item.resources` directly.
+pub fn item_resources(item: &crate::proto::gait::log::v1::SandboxUnlockItem) -> Vec<String> {
+    if item.resources.is_empty() {
+        vec![item.resource.clone()]
+    } else {
+        item.resources.clone()
+    }
+}
+
 /// Test whether a single allow/deny-list entry matches a (tool_name, req) pair.
 ///
 /// This is the shared predicate for `find_matched_allow_pattern`,
@@ -770,5 +825,65 @@ mod tests {
             grants: vec!["network".into()],
         }];
         assert!(whitelist_match("npm test", &whitelist).is_none());
+    }
+
+    #[test]
+    fn unlock_resources_for_a_file_lists_grandparent_parent_exact() {
+        let got = unlock_resources(
+            "/fixtures/workspace/src/tools/edit.rs",
+            "write",
+            Some(std::path::Path::new("/fixtures/home")),
+        );
+        assert_eq!(
+            got,
+            vec![
+                "/fixtures/workspace/src",
+                "/fixtures/workspace/src/tools",
+                "/fixtures/workspace/src/tools/edit.rs",
+            ]
+        );
+    }
+
+    #[test]
+    fn unlock_resources_never_go_above_home_and_may_be_home() {
+        // A file directly under home: only parent (== home) and exact.
+        let got = unlock_resources(
+            "/fixtures/home/notes.txt",
+            "read",
+            Some(std::path::Path::new("/fixtures/home")),
+        );
+        assert_eq!(got, vec!["/fixtures/home", "/fixtures/home/notes.txt"]);
+        // The file IS home: only the exact path.
+        let got = unlock_resources(
+            "/fixtures/home",
+            "read",
+            Some(std::path::Path::new("/fixtures/home")),
+        );
+        assert_eq!(got, vec!["/fixtures/home"]);
+    }
+
+    #[test]
+    fn unlock_resources_for_a_shell_item_and_a_network_host_are_just_the_resource() {
+        assert_eq!(
+            unlock_resources("(shell)", "write", Some(std::path::Path::new("/fixtures/home"))),
+            vec!["(shell)"]
+        );
+        assert_eq!(
+            unlock_resources(
+                "api.example.com",
+                "network",
+                Some(std::path::Path::new("/fixtures/home"))
+            ),
+            vec!["api.example.com"]
+        );
+    }
+
+    #[test]
+    fn item_resources_of_an_old_item_is_its_resource() {
+        let item = crate::proto::gait::log::v1::SandboxUnlockItem {
+            resource: "/fixtures/workspace/src/main.rs".into(),
+            ..Default::default()
+        };
+        assert_eq!(item_resources(&item), vec!["/fixtures/workspace/src/main.rs"]);
     }
 }

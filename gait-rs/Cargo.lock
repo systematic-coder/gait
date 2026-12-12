@@ -1889,6 +1889,7 @@ dependencies = [
  "gait-events",
  "gait-identity",
  "gait-ops",
+ "gait-platform",
  "gait-proto",
  "gait-provider",
  "gait-repl",

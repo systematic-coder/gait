@@ -647,6 +647,10 @@ message SandboxUnlockItem {
   // value to add to it. Unset when the block names no path (shell) or is not a config block.
   optional string config_key   = 6;
   optional string config_value = 7;
+  // Resources a grant may name, broad → specific; the last equals `resource`.
+  // Computed once when the pause is recorded, per `dimension`. Empty only in
+  // logs written before this field: read as [resource].
+  repeated string resources = 8;
 }
 message SandboxUnlock      { repeated SandboxUnlockItem items = 1; }
 message SandboxUnlockReply { reserved 1; repeated SandboxUnlockReplyItem items = 2; }  // 1 = former `from` (replier id) — removed, superseded by Event.provenance
@@ -654,8 +658,8 @@ message SandboxUnlockReplyItem {
   string   id       = 1;
   Decision decision = 2;  // reuse existing Decision enum
   Scope    scope    = 3;  // reuse existing Scope enum
-  // The widened resource actually granted, when a width was applied and it
-  // differs from the item's logged `resource`. Absent = exact path.
+  // The resource granted: one of the item's `resources`. Always set on Allow.
+  // Absent only in logs before this field: read as the item's `resource`.
   optional string resource = 4;
 }
 

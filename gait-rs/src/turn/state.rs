@@ -188,6 +188,9 @@ pub(crate) struct TurnEnv<'a> {
     pub mcp_clients: &'a crate::profile::McpClients,
     pub plugin_registry: &'a [crate::config::WasmPluginDef],
     pub result_schema: &'a Option<serde_json::Value>,
+    /// The user's home directory, for computing unlock-item resource lists
+    /// (nothing above it may be offered). `None` when unknown.
+    pub home: Option<&'a Path>,
 }
 
 impl TurnState {
