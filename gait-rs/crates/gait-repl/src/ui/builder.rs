@@ -452,7 +452,7 @@ impl ReplBuilder {
             }
             eprint!("\r\n");
             eprint!(
-                "  {}0 = all · number = once · s = session · m = mode · r = reject · rs = reject session · esc = abort{}\r\n",
+                "  {}0 = all · number = once · s = session · g = save to gait.jsonc · m = mode · r = reject · rs = reject session · esc = abort{}\r\n",
                 muted, RESET
             );
 
@@ -501,6 +501,10 @@ impl ReplBuilder {
         // PermissionDecided. A failed save surfaces here and nothing is
         // logged.
         crate::ui::permission::reply_through_door(gait_dir, session_id, &items, &choices)?;
+        let muted = self.renderer.theme().muted.fg();
+        for line in crate::ui::permission::saved_lines(&choices) {
+            eprint!("  {}{}{}\r\n", muted, line, RESET);
+        }
 
         Ok(InteractionOutcome {
             event_body: None,
