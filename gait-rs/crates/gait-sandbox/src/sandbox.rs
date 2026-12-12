@@ -767,6 +767,27 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_profile_emits_an_allow_inside_a_deny_after_the_deny() {
+        let scope = SandboxScope {
+            writable: vec![PathBuf::from("/repo")],
+            write_deny: DenyPolicy {
+                subpaths: vec![PathBuf::from("/repo/gait")],
+                globs: vec![],
+            },
+            write_allow_in_deny: vec![PathBuf::from("/repo/gait/outputs")],
+            ..Default::default()
+        };
+        let p = build_sbpl(&scope);
+        let deny = p
+            .find("(deny file-write* (subpath \"/repo/gait\"))")
+            .unwrap();
+        let allow = p
+            .find("(allow file-write* file-read* (subpath \"/repo/gait/outputs\"))")
+            .unwrap();
+        assert!(allow > deny, "{p}");
+    }
+
     /// A real kernel seal: a process under the generated profile cannot read a
     /// denied folder even though it holds a blanket read allow.
     #[cfg(target_os = "macos")]
@@ -1708,6 +1729,30 @@ mod tests {
     }
 }
 
+/// The paths a write allow inside a write deny keeps writable: for each
+/// writable root and each allow, the one that lies inside the other (the allow
+/// when it is under the root, the root when it is under the allow). An allow
+/// with no related root adds nothing, so a sealed call never gains write to a
+/// path it was not granted. Deduplicated, in first-seen order.
+pub(crate) fn write_allows_within_denies(writable: &[PathBuf], allows: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for w in writable {
+        for a in allows {
+            let hit = if a.starts_with(w) {
+                a
+            } else if w.starts_with(a) {
+                w
+            } else {
+                continue;
+            };
+            if !out.contains(hit) {
+                out.push(hit.clone());
+            }
+        }
+    }
+    out
+}
+
 pub(crate) mod sbpl {
     //!
     //! Profile structure modeled after Chromium's sandbox policies.
@@ -2073,6 +2118,23 @@ pub(crate) mod sbpl {
         }
         for g in &scope.write_deny.globs {
             emit_glob_regex_deny(&mut s, g, "file-write*");
+        }
+
+        // Allows inside a write deny come after every deny (last match wins).
+        let canon_all = |ps: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
+            ps.iter()
+                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+                .collect()
+        };
+        let roots = canon_all(&scope.writable);
+        let allows = canon_all(&scope.write_allow_in_deny);
+        for p in super::write_allows_within_denies(&roots, &allows) {
+            writeln!(
+                s,
+                r#"(allow file-write* file-read* (subpath "{}"))"#,
+                sbpl_escape(&p)
+            )
+            .unwrap();
         }
 
         // /dev/null always writable for output redirection.

@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;
 
-use crate::sandbox::{NetworkPolicy, SandboxScope};
+use crate::sandbox::{write_allows_within_denies, NetworkPolicy, SandboxScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rights {
@@ -181,7 +181,25 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
     } else {
         carve_roots(&read_roots, &read_denies, Rights::Read)
     };
-    let write = carve_roots(&scope.writable, &write_denies, Rights::ReadWrite);
+    let mut write = carve_roots(&scope.writable, &write_denies, Rights::ReadWrite);
+    // A write allow inside a write deny keeps its own rule (the carve above
+    // drops everything under a deny). Only allows that exist get a rule.
+    let existing = |ps: &[PathBuf]| -> Vec<PathBuf> {
+        ps.iter()
+            .filter_map(|p| resolve(p))
+            .filter(|p| p.exists())
+            .collect()
+    };
+    let roots = existing(&scope.writable);
+    let allows = existing(&scope.write_allow_in_deny);
+    for path in write_allows_within_denies(&roots, &allows) {
+        let is_dir = path.is_dir();
+        write.push(PathRule {
+            path,
+            rights: Rights::ReadWrite,
+            is_dir,
+        });
+    }
 
     let (handle_connect, connect_ports) = match &scope.network {
         NetworkPolicy::Deny => (true, vec![]),
@@ -355,6 +373,93 @@ mod tests {
         assert_eq!(p.write[1].rights, Rights::ReadWrite);
         // Reads are unaffected by a write deny.
         assert_eq!(paths(&p.read), vec![r.join("w")]);
+    }
+
+    #[test]
+    fn an_allow_inside_a_write_deny_keeps_only_that_subtree_writable() {
+        let (_d, r) = tmp();
+        mk(&r.join("gait/outputs"), false);
+        mk(&r.join("gait/other"), false);
+        let scope = SandboxScope {
+            writable: vec![r.clone()],
+            write_deny: deny(&r.join("gait")),
+            write_allow_in_deny: vec![r.join("gait/outputs")],
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        assert!(
+            p.write
+                .iter()
+                .any(|x| x.path == r.join("gait/outputs") && x.rights == Rights::ReadWrite),
+            "{:?}",
+            p.write
+        );
+        assert!(
+            !p.write
+                .iter()
+                .any(|x| x.path == r.join("gait") || x.path == r.join("gait/other")),
+            "{:?}",
+            p.write
+        );
+        assert!(!covered(&p.write, &r.join("gait/other")), "{:?}", p.write);
+    }
+
+    #[test]
+    fn a_spine_granted_dir_under_an_allowed_dir_keeps_its_write_rule() {
+        let (_d, r) = tmp();
+        mk(&r.join("gait/outputs/tools/c1"), false);
+        let scope = SandboxScope {
+            writable: vec![r.join("gait/outputs/tools/c1")],
+            write_deny: deny(&r.join("gait")),
+            write_allow_in_deny: vec![r.join("gait/outputs")],
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        assert!(
+            p.write
+                .iter()
+                .any(|x| x.path == r.join("gait/outputs/tools/c1") && x.rights == Rights::ReadWrite),
+            "{:?}",
+            p.write
+        );
+        assert!(
+            !p.write.iter().any(|x| x.path == r.join("gait/outputs")),
+            "{:?}",
+            p.write
+        );
+    }
+
+    #[test]
+    fn an_allow_path_with_no_related_writable_root_adds_no_rule() {
+        let (_d, r) = tmp();
+        mk(&r.join("code"), false);
+        mk(&r.join("gait/outputs"), false);
+        let scope = SandboxScope {
+            writable: vec![r.join("code")],
+            write_deny: deny(&r.join("gait")),
+            write_allow_in_deny: vec![r.join("gait/outputs")],
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        assert!(!covered(&p.write, &r.join("gait/outputs")), "{:?}", p.write);
+    }
+
+    #[test]
+    fn an_allow_inside_a_write_deny_that_does_not_exist_adds_no_rule() {
+        let (_d, r) = tmp();
+        mk(&r.join("gait/other"), false);
+        let scope = SandboxScope {
+            writable: vec![r.clone()],
+            write_deny: deny(&r.join("gait")),
+            write_allow_in_deny: vec![r.join("gait/outputs")],
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        assert!(
+            !p.write.iter().any(|x| x.path == r.join("gait/outputs")),
+            "{:?}",
+            p.write
+        );
     }
 
     #[test]
