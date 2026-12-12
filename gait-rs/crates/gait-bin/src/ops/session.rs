@@ -606,6 +606,7 @@ pub async fn unlock(
         session_id: params.id.as_raw().to_owned(),
         scope,
         agent: params.agent,
+        width: gait_ops::permission::Width::Exact,
     })?;
     Ok(UnlockResult {
         session_id: params.id.as_raw().to_owned(),

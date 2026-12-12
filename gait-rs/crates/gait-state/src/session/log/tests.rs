@@ -280,6 +280,7 @@ fn session_state_unlock_reply_returns_idle() {
         id: "lock-1".into(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Once as i32,
+        resource: None,
     }];
     wire::append(&path, events::sandbox_unlock_reply(&reply_items)).unwrap();
 
@@ -374,6 +375,7 @@ fn unlock_once_grant_round_trip_no_config_change() {
         id: "unlock-rt-1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Once as i32,
+        resource: None,
     };
     write_unlock_reply(&tx_path, "user", vec![reply_item]).unwrap();
 
@@ -447,6 +449,7 @@ fn write_unlock_reply_appends_and_state_becomes_idle() {
         id: "item-1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Once as i32,
+        resource: None,
     };
     write_unlock_reply(&tx_path, "user", vec![reply_item]).unwrap();
 

@@ -925,6 +925,7 @@ impl PlainSource {
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
+            width: gait_ops::permission::Width::Exact,
         }) {
             Ok(outcome) => {
                 for w in &outcome.warnings {

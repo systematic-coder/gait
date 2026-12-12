@@ -1992,6 +1992,7 @@ fn active_unlock_folds_once_grants_and_clears_on_run_complete() {
         id: "u1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Once as i32,
+        resource: None,
     };
 
     let evs = mint_events(vec![
@@ -2024,6 +2025,7 @@ fn active_unlock_session_grant_survives_run_complete() {
         id: "u2".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Session as i32,
+        resource: None,
     };
     let evs = mint_events(vec![
         events::sandbox_unlock(&[unlock_item]),
@@ -2059,6 +2061,7 @@ fn active_unlock_read_grant_admits_read_but_not_write() {
         id: "r1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Session as i32,
+        resource: None,
     };
     let evs = mint_events(vec![
         events::sandbox_unlock(&[unlock_item]),
@@ -2097,6 +2100,7 @@ fn active_unlock_write_once_grant_admits_read_and_clears_on_run_complete() {
         id: "w1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Once as i32,
+        resource: None,
     };
     let pre = mint_events(vec![
         events::sandbox_unlock(std::slice::from_ref(&unlock_item)),
@@ -2156,6 +2160,7 @@ fn active_unlock_deny_grants_nothing() {
         id: "d1".to_string(),
         decision: pb::Decision::Deny as i32,
         scope: pb::Scope::Session as i32,
+        resource: None,
     };
     let evs = mint_events(vec![
         events::sandbox_unlock(&[unlock_item]),
@@ -2194,6 +2199,7 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
         id: "b1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Session as i32,
+        resource: None,
     };
     let evs = mint_events(vec![
         events::sandbox_unlock(&[unlock_item]),
@@ -2233,6 +2239,7 @@ fn a_directory_grant_covers_a_child_path() {
         id: "dir1".to_string(),
         decision: pb::Decision::Allow as i32,
         scope: pb::Scope::Session as i32,
+        resource: None,
     };
     let evs = mint_events(vec![
         events::sandbox_unlock(&[unlock_item]),
@@ -2263,6 +2270,51 @@ fn a_directory_grant_covers_a_child_path() {
             gait_types::types::Dimension::Write
         ),
         "a sibling-prefix path (/opt/data2 under a /opt/data grant) must not be covered"
+    );
+}
+
+#[test]
+fn a_session_choice_with_parent_width_grants_the_directory_as_a_subpath() {
+    // The logged item's resource is a file; the reply carries the widened
+    // parent directory (the width travels through the reply). The retrace
+    // fold must prefer the reply's resource.
+    let unlock_item = pb::SandboxUnlockItem {
+        id: "w1".to_string(),
+        tool_name: "write".to_string(),
+        resource: "/opt/data/file.txt".to_string(),
+        dimension: "write".to_string(),
+        preview: None,
+        config_key: None,
+        config_value: None,
+    };
+    let reply_item = pb::SandboxUnlockReplyItem {
+        id: "w1".to_string(),
+        decision: pb::Decision::Allow as i32,
+        scope: pb::Scope::Session as i32,
+        resource: Some("/opt/data".to_string()),
+    };
+    let evs = mint_events(vec![
+        events::sandbox_unlock(&[unlock_item]),
+        events::sandbox_unlock_reply(&[reply_item]),
+    ]);
+
+    let result = active_unlock_state(&evs);
+    // The widened reply resource wins: the directory is granted as a subpath.
+    assert!(
+        result.grants(
+            std::path::Path::new("/opt/data/other.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "the reply's widened resource must win over the logged item's resource"
+    );
+    // And a sibling file of the original resource is covered too — the file
+    // itself is not the granted path anymore, the directory is.
+    assert!(
+        !result.grants(
+            std::path::Path::new("/opt/data2/elsewhere.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a sibling-prefix path must not be covered"
     );
 }
 

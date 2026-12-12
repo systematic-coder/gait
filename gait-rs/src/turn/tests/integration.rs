@@ -2235,6 +2235,7 @@ async fn run_unlocked_write(
             id: "u1".into(),
             decision: pb::Decision::Allow as i32,
             scope: pb::Scope::Session as i32,
+            resource: None,
         }],
     )
     .unwrap();

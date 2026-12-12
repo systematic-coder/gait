@@ -654,6 +654,9 @@ message SandboxUnlockReplyItem {
   string   id       = 1;
   Decision decision = 2;  // reuse existing Decision enum
   Scope    scope    = 3;  // reuse existing Scope enum
+  // The widened resource actually granted, when a width was applied and it
+  // differs from the item's logged `resource`. Absent = exact path.
+  optional string resource = 4;
 }
 
 
