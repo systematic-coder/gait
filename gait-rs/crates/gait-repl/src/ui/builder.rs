@@ -272,7 +272,12 @@ impl ReplBuilder {
                 }
             }
             Err(e) => {
-                self.write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                eprint!(
+                    "[gait] unlock failed: {} — check: gait status {} --gait-dir {}\r\n",
+                    e,
+                    session_id,
+                    gait_dir.display()
+                );
                 return Ok(declined);
             }
         }
