@@ -50,7 +50,7 @@ A whitelist match never pauses the turn — it auto-grants the listed dimension 
 A turn can pause in `awaiting-unlock` state if a tool call exceeds the granted scope. The CLI form:
 
 ```bash
-gait unlock <session-id> [--scope once|session|global|agent] [--agent <name>] --gait-dir <path> [--json]
+gait unlock <session-id> [--scope once|session|global|agent] [--agent <name>] [--resource <entry>] --gait-dir <path> [--json]
 ```
 
 `--scope` controls how broadly the grant is saved:

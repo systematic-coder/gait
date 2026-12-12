@@ -927,24 +927,20 @@ impl PlainSource {
         }
     }
 
-    /// `/unlock [once|session|global|agent] [1|2|3]` in any order, the same
-    /// grammar as the driver. Returns true when the unlock was granted, so
-    /// the caller resumes the turn; a usage error or a failed unlock returns
-    /// false and the command loop reads the next line.
+    /// `/unlock [once|session|global|agent]` in any order, the same grammar
+    /// as the driver. Returns true when the unlock was granted, so the caller
+    /// resumes the turn; a usage error or a failed unlock returns false and
+    /// the command loop reads the next line.
     fn dispatch_unlock(&mut self, args: &str) -> bool {
         let mut op_scope = gait_ops::permission::GrantScope::Once;
-        let mut width = gait_ops::permission::Width::Exact;
         for tok in args.split_whitespace() {
             match tok {
                 "once" => op_scope = gait_ops::permission::GrantScope::Once,
                 "session" => op_scope = gait_ops::permission::GrantScope::Session,
                 "global" => op_scope = gait_ops::permission::GrantScope::Global,
                 "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
-                "1" => width = gait_ops::permission::Width::Exact,
-                "2" => width = gait_ops::permission::Width::Parent,
-                "3" => width = gait_ops::permission::Width::Grandparent,
                 _ => {
-                    self.eprintln("[gait] usage: /unlock [once|session|global|agent] [1|2|3]");
+                    self.eprintln("[gait] usage: /unlock [once|session|global|agent]");
                     return false;
                 }
             }
@@ -954,7 +950,7 @@ impl PlainSource {
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
-            width,
+            choices: vec![],
         }) {
             Ok(outcome) => {
                 for w in &outcome.warnings {

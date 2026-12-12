@@ -1011,6 +1011,9 @@ Options:
           
           [env: GAIT_DIR]
 
+      --resource <resource>
+          The resource entry to grant instead of the item's exact resource. Refused on a pause with more than one item and when the entry is not in the item's resource list.
+
       --identity-dir <identity_dir>
           Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
 

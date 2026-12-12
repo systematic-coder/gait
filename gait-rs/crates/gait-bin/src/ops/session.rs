@@ -305,6 +305,8 @@ pub struct UnlockParams {
     pub scope: Option<UnlockScope>,
     /// The agent config to change, for `--scope agent`: its name for `unlock`, the path of its `.md` file for `register` and `unregister`.
     pub agent: Option<String>,
+    /// The resource entry to grant instead of the item's exact resource. Refused on a pause with more than one item and when the entry is not in the item's resource list.
+    pub resource: Option<String>,
 }
 
 #[derive(Debug, Clone, OpParams)]
@@ -601,12 +603,30 @@ pub async fn unlock(
         UnlockScope::Global => (GrantScope::Global, "global"),
         UnlockScope::Agent => (GrantScope::Agent, "agent"),
     };
+    let choices = match params.resource.as_deref() {
+        None => vec![],
+        Some(resource) => {
+            let items = gait_ops::permission::pending_unlock_items(&dir(ctx)?, params.id.as_raw())?;
+            if items.len() > 1 {
+                return Err(anyhow::anyhow!(
+                    "a pause with more than one item is exact only; omit --resource"
+                ));
+            }
+            match items.first() {
+                Some(item) => vec![gait_ops::permission::UnlockChoice {
+                    id: item.id.clone(),
+                    resource: resource.to_owned(),
+                }],
+                None => vec![],
+            }
+        }
+    };
     let out = gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
         gait_dir: dir(ctx)?,
         session_id: params.id.as_raw().to_owned(),
         scope,
         agent: params.agent,
-        width: gait_ops::permission::Width::Exact,
+        choices,
     })?;
     Ok(UnlockResult {
         session_id: params.id.as_raw().to_owned(),

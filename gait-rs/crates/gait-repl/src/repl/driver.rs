@@ -155,21 +155,21 @@ fn with_undo_note(note: Option<String>, line: String) -> String {
 impl ReplSource {
     /// Shared `/unlock` and unlock-prompt answer path: drive
     /// `gait_ops::permission::unlock` in-process for the current session.
-    /// `op_scope`/`width` come from the `/unlock` argument or from the
-    /// prompt's answer. On Ok the reply is already appended, so the caller
-    /// should resume (`TurnStart::Resume`); `Ok(false)` means nothing was
-    /// answered (the op failed) and the REPL keeps reading lines.
+    /// `op_scope` comes from the `/unlock` argument or from the prompt's
+    /// answer; the grant is always at the exact resource. On Ok the reply is
+    /// already appended, so the caller should resume (`TurnStart::Resume`);
+    /// `Ok(false)` means nothing was answered (the op failed) and the REPL
+    /// keeps reading lines.
     fn run_unlock_op(
         &mut self,
         op_scope: gait_ops::permission::GrantScope,
-        width: gait_ops::permission::Width,
     ) -> anyhow::Result<bool> {
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
-            width,
+            choices: vec![],
         }) {
             Ok(outcome) => {
                 for w in &outcome.warnings {
@@ -192,32 +192,26 @@ impl ReplSource {
     }
 
     /// `/unlock [scope]` for a block the prompt declined earlier: resolves the
-    /// scope argument (default `once`, or a width number like `2` on a scope)
-    /// and ends with a resume on Ok so the appended reply folds.
+    /// scope argument (default `once`) and ends with a resume on Ok so the
+    /// appended reply folds.
     fn run_unlock_command(&mut self, args: &str) -> anyhow::Result<bool> {
-        // `/unlock` = once at exact width; `/unlock [once|session|global|agent]
-        // [1|2|3]` in any order, where 1/2/3 is the width (exact/parent/grand).
+        // `/unlock` = once; `/unlock [once|session|global|agent]` in any order.
         let mut op_scope = gait_ops::permission::GrantScope::Once;
-        let mut width = gait_ops::permission::Width::Exact;
         for tok in args.split_whitespace() {
             match tok {
                 "once" => op_scope = gait_ops::permission::GrantScope::Once,
                 "session" => op_scope = gait_ops::permission::GrantScope::Session,
                 "global" => op_scope = gait_ops::permission::GrantScope::Global,
                 "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
-                "1" => width = gait_ops::permission::Width::Exact,
-                "2" => width = gait_ops::permission::Width::Parent,
-                "3" => width = gait_ops::permission::Width::Grandparent,
                 _ => {
-                    self.shared
-                        .borrow_mut()
-                        .builder
-                        .write_raw("[gait] usage: /unlock [once|session|global|agent] [1|2|3]\r\n");
+                    self.shared.borrow_mut().builder.write_raw(
+                        "[gait] usage: /unlock [once|session|global|agent]\r\n",
+                    );
                     return Ok(false);
                 }
             }
         }
-        self.run_unlock_op(op_scope, width)
+        self.run_unlock_op(op_scope)
     }
 
     fn log_path(&self) -> PathBuf {
