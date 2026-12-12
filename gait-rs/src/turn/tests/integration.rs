@@ -2223,6 +2223,8 @@ async fn run_unlocked_write(
             resource: grant_resource.to_string_lossy().to_string(),
             dimension: unlock_dimension.into(),
             preview: None,
+            config_key: None,
+            config_value: None,
         }]),
     )
     .unwrap();

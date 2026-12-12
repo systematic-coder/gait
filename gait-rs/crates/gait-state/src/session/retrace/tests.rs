@@ -1985,6 +1985,8 @@ fn active_unlock_folds_once_grants_and_clears_on_run_complete() {
         resource: "/external/path/foo.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u1".to_string(),
@@ -2015,6 +2017,8 @@ fn active_unlock_session_grant_survives_run_complete() {
         resource: "/external/dir".to_string(),
         dimension: "write".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u2".to_string(),
@@ -2048,6 +2052,8 @@ fn active_unlock_read_grant_admits_read_but_not_write() {
         resource: "/x/f.txt".to_string(),
         dimension: "read".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "r1".to_string(),
@@ -2084,6 +2090,8 @@ fn active_unlock_write_once_grant_admits_read_and_clears_on_run_complete() {
         resource: "/x/f.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "w1".to_string(),
@@ -2141,6 +2149,8 @@ fn active_unlock_deny_grants_nothing() {
         resource: "/x/f.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "d1".to_string(),
@@ -2177,6 +2187,8 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
         resource: "/x/f.txt".to_string(),
         dimension: "bogus".to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "b1".to_string(),
@@ -2213,6 +2225,8 @@ fn a_directory_grant_covers_a_child_path() {
         resource: "/opt/data".to_string(),
         dimension: dimension.to_string(),
         preview: None,
+        config_key: None,
+        config_value: None,
     };
     let unlock_item = make("write");
     let reply_item = pb::SandboxUnlockReplyItem {

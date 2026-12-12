@@ -869,6 +869,8 @@ mod tests {
             resource: resource.into(),
             dimension: dimension.into(),
             preview: None,
+            config_key: None,
+            config_value: None,
         }
     }
 
@@ -1415,6 +1417,8 @@ mod telemetry_tests {
                 resource: "/tmp/a.txt".into(),
                 dimension: "write".into(),
                 preview: None,
+                config_key: None,
+                config_value: None,
             }]),
         )
         .unwrap();

@@ -243,6 +243,8 @@ mod tests {
         std::fs::write(&path, &raw).unwrap();
         let denied = crate::proto::gait::log::v1::SandboxUnlockItem {
             id: "denial".into(),
+            config_key: None,
+            config_value: None,
             ..Default::default()
         };
         let feedback = Feedback {
@@ -381,6 +383,8 @@ mod tests {
             let events = vec![Default::default()];
             let denied = crate::proto::gait::log::v1::SandboxUnlockItem {
                 id: "denied".into(),
+                config_key: None,
+                config_value: None,
                 ..Default::default()
             };
             let sandbox_denied = crate::proto::gait::log::v1::SandboxDenied {

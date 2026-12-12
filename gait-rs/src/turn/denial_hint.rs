@@ -312,7 +312,7 @@ pub(crate) fn classify_shell_denial(
 
 /// Whether the sandbox explicitly grants this path, so a `Permission denied`
 /// seen for it must NOT be attributed to the sandbox.
-fn path_is_granted(path: &Path, scope: &SandboxScope, dimension: &str) -> bool {
+pub(crate) fn path_is_granted(path: &Path, scope: &SandboxScope, dimension: &str) -> bool {
     if scope.read_all && dimension == "read" {
         return true;
     }

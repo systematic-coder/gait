@@ -643,6 +643,10 @@ message SandboxUnlockItem {
   string resource        = 3;  // the path or host that exceeded scope
   string dimension       = 4;  // "write" | "read" | "network"
   optional string preview = 5; // rendered pending change (diff/content), tool-owned
+  // The gait.jsonc key that would allow this block, e.g. `sandbox.writable`, and the
+  // value to add to it. Unset when the block names no path (shell) or is not a config block.
+  optional string config_key   = 6;
+  optional string config_value = 7;
 }
 message SandboxUnlock      { repeated SandboxUnlockItem items = 1; }
 message SandboxUnlockReply { reserved 1; repeated SandboxUnlockReplyItem items = 2; }  // 1 = former `from` (replier id) — removed, superseded by Event.provenance

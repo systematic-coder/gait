@@ -1930,6 +1930,8 @@ mod command_tests {
             resource: "/tmp/a.txt".into(),
             dimension: "write".into(),
             preview: None,
+            config_key: None,
+            config_value: None,
         };
         wire::append(&tx_path, events::sandbox_unlock(&[item])).unwrap();
 

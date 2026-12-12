@@ -46,6 +46,7 @@ struct InformArg {
 }
 
 pub(crate) mod agent_event;
+pub(crate) mod block_path;
 pub(crate) mod brain;
 pub(crate) mod capabilities;
 mod compaction;
@@ -795,6 +796,8 @@ fn check_own_tool_scope(
                 resource: unlock_key(codebase, &path).to_string_lossy().into_owned(),
                 dimension: dim.as_str().to_string(),
                 preview: None,
+                config_key: None,
+                config_value: None,
             });
         }
     }

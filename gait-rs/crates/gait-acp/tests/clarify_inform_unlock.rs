@@ -231,6 +231,8 @@ fn unlock_item(id: &str) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
         resource: "/tmp".into(),
         dimension: "write".into(),
         preview: None,
+        config_key: None,
+        config_value: None,
     }
 }
 

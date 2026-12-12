@@ -670,6 +670,8 @@ mod tests {
             resource: "/x".into(),
             dimension: "write".into(),
             preview: None,
+            config_key: None,
+            config_value: None,
         }];
 
         let result = finalize(

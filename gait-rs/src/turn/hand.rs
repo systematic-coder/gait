@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use prost::Message as _;
 
 use super::denial_hint::{denial_scan_text, first_denied_line_dimension};
+use super::unlock_key;
 use crate::git::Repos;
 use crate::proto::gait::log::v1::SandboxUnlockItem;
 use crate::proto::Recorder;
@@ -396,17 +397,6 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     let fs_signature = super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
         .iter()
         .find(|sig| output_str.contains(*sig));
-    let denied: Option<SandboxUnlockItem> = if config.tool == "shell" && fs_signature.is_some() {
-        Some(SandboxUnlockItem {
-            id: uuid::Uuid::new_v4().to_string(),
-            tool_name: "shell".to_string(),
-            resource: "(shell)".to_string(),
-            dimension: "write".to_string(),
-            preview: None,
-        })
-    } else {
-        None
-    };
 
     let network_denied = impulse
         .requested
@@ -440,6 +430,45 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         })
         .map(PathBuf::from)
         .unwrap_or_else(|| config.codebase.clone());
+    // The unlock item names the block when the output names one path: the
+    // grant is that path (or its parent, see `grant_resource`), the dimension
+    // is the operation's, and the config key is where the user would add it.
+    // A block the scope already covers offers no unlock. Without a named path
+    // the item keeps the unnamed `(shell)` resource and no config key.
+    let denied: Option<SandboxUnlockItem> = if config.tool == "shell" && fs_signature.is_some() {
+        let named = super::block_path::named_block(
+            output_str,
+            &shell_cmd,
+            &config.codebase.join(&shell_cwd),
+        );
+        match named {
+            Some(block) => super::block_path::unlock_target(&block, |p, d| {
+                super::denial_hint::path_is_granted(p, &seal_scope, d)
+            })
+            .map(|target| SandboxUnlockItem {
+                id: uuid::Uuid::new_v4().to_string(),
+                tool_name: "shell".to_string(),
+                resource: unlock_key(&config.codebase, &target.resource)
+                    .to_string_lossy()
+                    .into_owned(),
+                dimension: target.dimension.to_string(),
+                preview: None,
+                config_key: Some(target.config_key.to_string()),
+                config_value: Some(target.resource.to_string_lossy().into_owned()),
+            }),
+            None => Some(SandboxUnlockItem {
+                id: uuid::Uuid::new_v4().to_string(),
+                tool_name: "shell".to_string(),
+                resource: "(shell)".to_string(),
+                dimension: "write".to_string(),
+                preview: None,
+                config_key: None,
+                config_value: None,
+            }),
+        }
+    } else {
+        None
+    };
     let sandbox_denied = if let Some(ref d) = proactive_denial {
         // read/write/apply_patch: this IS the deny policy firing (check-before-
         // serve, not react-after-fail) — matched_deny_pattern is always known
