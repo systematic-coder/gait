@@ -282,7 +282,7 @@ pub(super) async fn execute_tool_call(
     _codebase: &std::path::Path,
     gait_dir: &std::path::Path,
     session_id: &str,
-    _sandbox_on: bool,
+    supervised: bool,
     relay: Option<&crate::turn::nerve::NerveWriter>,
 ) -> anyhow::Result<ToolExecResult> {
     let id = tc.tool_call_id.clone();
@@ -400,6 +400,14 @@ pub(super) async fn execute_tool_call(
                         Some(tool_error) => tool_error.model_text(&tc.tool_name),
                         None => format!("error: {e}"),
                     };
+                    // A policy deny names its pattern; say that no unlock lifts it.
+                    let text = match e.downcast_ref::<crate::turn::capabilities::CapabilityError>()
+                    {
+                        Some(crate::turn::capabilities::CapabilityError::Denied { .. }) => {
+                            super::block_text::policy_denial_text(&text)
+                        }
+                        _ => text,
+                    };
                     let value = serde_json::Value::String(text.clone());
                     let duration = Some(pbjson_types::Duration {
                         seconds: outer_started.elapsed().as_secs() as i64,
@@ -489,6 +497,15 @@ pub(super) async fn execute_tool_call(
         }
         (Some(prefix), None) => format!("{prefix}\n{raw}"),
         (None, _) => raw,
+    };
+    // The block text goes after the output is bounded, so it always reaches the
+    // model whole. It names the rule and that the user decides.
+    let output = match synapse_denied.as_ref() {
+        Some(item) => format!(
+            "{output}\n[sandbox] {}",
+            super::block_text::block_text(item, supervised)
+        ),
+        None => output,
     };
     let tr_event = emitter.record(events::tool_result(
         id.clone(),

@@ -410,7 +410,7 @@ pub(crate) async fn run_tools(
                         env.codebase_path,
                         env.gait_dir,
                         env.session_id,
-                        env.sandbox_on,
+                        !env.auto && env.sandbox_on,
                         env.relay,
                     )
                     .await
@@ -586,7 +586,7 @@ pub(crate) async fn run_tools(
                         env.codebase_path,
                         env.gait_dir,
                         env.session_id,
-                        env.sandbox_on,
+                        !env.auto && env.sandbox_on,
                         env.relay,
                     )
                     .await
@@ -710,7 +710,7 @@ pub(crate) async fn run_tools(
                         env.codebase_path,
                         env.gait_dir,
                         env.session_id,
-                        env.sandbox_on,
+                        !env.auto && env.sandbox_on,
                         env.relay,
                     )
                     .await

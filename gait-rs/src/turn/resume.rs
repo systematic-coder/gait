@@ -383,7 +383,7 @@ pub(crate) async fn apply_if_pending(
                         codebase_path,
                         gait_dir,
                         session_id,
-                        sandbox_on,
+                        !auto && sandbox_on,
                         relay,
                     )
                     .await

@@ -1428,6 +1428,36 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_agent_still_cannot_write_gait_jsonc_with_an_unlock_pending() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            eprintln!("skipping: the gait binary is not built");
+            return;
+        };
+        let ws = tempfile::TempDir::new().unwrap();
+        let session = "sess-shell-config-unlock";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let before = r#"{"sandbox":{}}"#;
+        let config = ws.path().join("gait.jsonc");
+        std::fs::write(&config, before).unwrap();
+        // A pending unlock on the gait dir itself, once and for the session.
+        seed_shell_unlock(ws.path(), session, ws.path(), "write", UnlockScope::Session);
+
+        let cfg = crate::config::SandboxConfig::default();
+        let outcome = shell_write_via_spine(ws.path(), session, &exe, &config, &cfg).await;
+        assert_ne!(
+            shell_exit_code(&outcome),
+            0.0,
+            "an unlock must not let the agent write gait.jsonc: {outcome:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&config).unwrap(),
+            before,
+            "the agent changed gait.jsonc under a pending unlock"
+        );
+    }
+
+    #[tokio::test]
     async fn delegated_write_out_of_scope_is_rejected() {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;

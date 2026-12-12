@@ -47,6 +47,7 @@ struct InformArg {
 
 pub(crate) mod agent_event;
 pub(crate) mod block_path;
+pub(crate) mod block_text;
 pub(crate) mod brain;
 pub(crate) mod capabilities;
 mod compaction;
