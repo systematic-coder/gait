@@ -8,7 +8,9 @@ use crate::theme::RESET;
 use crate::ui::renderer::ReplRenderer;
 use crate::ui::state::Pending;
 use crate::ui::state::{ReplState, ViewSignal};
-use crate::ui::unlock::{parse_unlock_response, UnlockAnswer, UnlockScope};
+use crate::ui::unlock::{
+    pause_width_options, parse_unlock_response, unlock_outcome_lines, UnlockAnswer, UnlockScope,
+};
 use crate::ui::view::ReplViewItem;
 use gait_core::proto::events;
 use gait_core::proto::gait::log::v1 as pb;
@@ -185,17 +187,20 @@ impl ReplBuilder {
             event_body: None,
             respawn: false,
         };
-        // `unlock()` approves every pending item of the pause in one go and
-        // the user answers once, so the options come from the first item.
-        let Some(first) = items.first() else {
+        if items.is_empty() {
             return Ok(declined);
-        };
+        }
         let prompt_str = format!("  {}", RESET);
         let muted = self.renderer.theme().muted.fg();
         let accent = self.renderer.theme().accent.fg();
-        let options = gait_ops::permission::width_options(first);
+        let tool_name = items[0].tool_name.clone();
+        // ONE answer applies to every item of the pause, so a wider option is
+        // offered only when every item can be widened to it (the same rule the
+        // ACP dialog applies); a single non-path or shallower item therefore
+        // leaves exact as the only choice instead of failing after the answer.
+        let options = pause_width_options(&items);
         eprint!("\r\n");
-        eprint!("{accent}⟳ {}{RESET}\r\n", first.tool_name);
+        eprint!("{accent}⟳ {tool_name}{RESET}\r\n");
         for item in &items {
             eprint!(
                 "  {muted}{}{RESET}\r\n",
@@ -204,7 +209,7 @@ impl ReplBuilder {
         }
         eprint!("\r\n");
         for (i, opt) in options.iter().enumerate() {
-            eprint!("  {muted}[{}] {opt}{RESET}\r\n", i + 1);
+            eprint!("  {muted}[{}] {}{RESET}\r\n", i + 1, opt.label);
         }
         eprint!("\r\n");
         eprint!(
@@ -247,11 +252,11 @@ impl ReplBuilder {
             UnlockScope::Session => gait_ops::permission::GrantScope::Session,
             UnlockScope::Global => gait_ops::permission::GrantScope::Global,
         };
-        let width = match option {
-            1 => gait_ops::permission::Width::Exact,
-            2 => gait_ops::permission::Width::Parent,
-            _ => gait_ops::permission::Width::Grandparent,
-        };
+        // The number the user typed indexes the option list actually shown.
+        let width = options
+            .get(option.saturating_sub(1))
+            .map(|o| o.width)
+            .unwrap_or(gait_ops::permission::Width::Exact);
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: gait_dir.to_path_buf(),
             session_id: session_id.to_string(),
@@ -260,15 +265,11 @@ impl ReplBuilder {
             width,
         }) {
             Ok(outcome) => {
-                for w in &outcome.warnings {
-                    self.write_raw(&format!("[gait] unlock: {w}\r\n"));
-                }
-                if scope == UnlockScope::Global {
-                    for it in &outcome.reply_items {
-                        let granted = it.resource.as_deref().unwrap_or(&first.resource);
-                        let line = crate::ui::unlock::saved_line(first, granted);
-                        self.write_raw(&format!("{line}\r\n"));
-                    }
+                // Warnings first; the `saved to gait.jsonc` line only for
+                // grants that really landed in the config, each naming its own
+                // item's `config_key` and granted resource.
+                for line in unlock_outcome_lines(&items, &outcome) {
+                    self.write_raw(&format!("{line}\r\n"));
                 }
             }
             Err(e) => {
@@ -774,6 +775,70 @@ mod tests {
             builder.state.timer.is_none(),
             "interactive prompts must not leave the live timer writing to stderr"
         );
+    }
+
+    #[test]
+    fn a_width_answer_reaches_unlock_with_that_width() {
+        use gait_core::proto::gait::log::v1::payload;
+        for (answer, expect_resource, expect_session) in
+            [
+                ("2", Some("/opt/data".to_string()), false),
+                ("s3", Some("/opt".to_string()), true),
+            ]
+        {
+            let tmp = tempfile::TempDir::new().unwrap();
+            let gait_dir = tmp.path().to_path_buf();
+            let sid = format!("wx-{}-{answer}", std::process::id());
+            let log = gait_core::session::live::log_path(&gait_dir, &sid);
+            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+            let item = pb::SandboxUnlockItem {
+                id: "u1".into(),
+                tool_name: "write".into(),
+                resource: "/opt/data/out.bin".into(),
+                dimension: "write".into(),
+                preview: None,
+                config_key: Some("sandbox.writable".into()),
+                config_value: Some("/opt/data/out.bin".into()),
+            };
+            gait_core::proto::wire::append(
+                &log,
+                gait_core::proto::events::sandbox_unlock(&[item.clone()]),
+            )
+            .unwrap();
+
+            let reader = Box::new(crate::repl::ScriptedReader::lines(&[answer]));
+            let mut builder = ReplBuilder::new(reader, crate::theme::Theme::dark());
+            builder.begin_turn();
+            builder.state.interaction_pending = Pending::SandboxUnlock(vec![item]);
+            let outcome = builder
+                .run_interaction(&gait_dir, &sid)
+                .expect("width answer must complete the unlock prompt");
+            assert!(outcome.respawn, "an allow answer folds the reply");
+
+            let events = gait_core::session::log::read_events(&log).unwrap();
+            let replies = events
+                .iter()
+                .filter_map(|ev| match &ev.body {
+                    Some(pb::event::Body::Payload(p)) => match &p.kind {
+                        Some(payload::Kind::SandboxUnlockReply(r)) => Some(r.items.clone()),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(replies.len(), 1, "exactly one unlock reply");
+            assert_eq!(
+                replies[0][0].resource, expect_resource,
+                "answer {answer} must reach unlock() with that width"
+            );
+            let scope = gait_core::proto::gait::log::v1::Scope::try_from(replies[0][0].scope)
+                .unwrap();
+            assert_eq!(
+                scope == gait_core::proto::gait::log::v1::Scope::Session,
+                expect_session,
+                "answer {answer} must carry the right scope"
+            );
+        }
     }
 
     #[test]

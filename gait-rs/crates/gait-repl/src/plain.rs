@@ -512,8 +512,10 @@ impl PlainSource {
         match pending {
             Pending::None => None,
             Pending::SandboxUnlock(items) => {
+                // Plain mode has no y/n prompt, so the message must name the
+                // command that does the same job and its scopes.
                 self.eprintln(&format!(
-                    "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode)",
+                    "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode) — run /unlock once|session|global to approve",
                     items.len()
                 ));
                 None

@@ -95,9 +95,192 @@ pub fn saved_line(item: &SandboxUnlockItem, granted_resource: &str) -> String {
     )
 }
 
+/// The lines to print after `unlock()` returned `Ok`: every non-fatal warning
+/// first, then — only for grants that really landed in `gait.jsonc`
+/// (`persisted_grants > 0`) — one `saved to gait.jsonc` line per reply item,
+/// each naming that item's OWN `config_key` and granted resource.
+///
+/// A failed persist is not an error at the op boundary: `unlock` returns `Ok`
+/// with warnings and `persisted_grants == 0`. Printing the saved line off the
+/// scope alone would then announce a save that never happened, so the count
+/// gates it.
+pub fn unlock_outcome_lines(
+    items: &[SandboxUnlockItem],
+    outcome: &gait_ops::permission::UnlockOutcome,
+) -> Vec<String> {
+    let mut out: Vec<String> = outcome
+        .warnings
+        .iter()
+        .map(|w| format!("[gait] unlock: {w}"))
+        .collect();
+    if outcome.persisted_grants == 0 {
+        return out;
+    }
+    for reply in &outcome.reply_items {
+        let Some(item) = items.iter().find(|i| i.id == reply.id) else {
+            continue;
+        };
+        let granted = reply.resource.as_deref().unwrap_or(item.resource.as_str());
+        out.push(saved_line(item, granted));
+    }
+    out
+}
+
+/// One width choice the pause prompt offers: the [`Width`] the answer maps to
+/// and the label to show next to its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidthOption {
+    pub width: gait_ops::permission::Width,
+    pub label: String,
+}
+
+/// The width options a pause can offer, in prompt order (index + 1 is the
+/// number the user types). Option 1 is always exact. A wider option is offered
+/// only when EVERY item in the pause can be widened to it — the one answer
+/// applies to every item, so a single non-path resource (e.g. `(shell)`) or a
+/// shallower path leaves exact as the only choice. Same rule the ACP dialog
+/// applies.
+pub fn pause_width_options(items: &[SandboxUnlockItem]) -> Vec<WidthOption> {
+    use gait_ops::permission::Width;
+    let Some(first) = items.first() else {
+        return Vec::new();
+    };
+    let exact = if items.len() == 1 {
+        first.resource.clone()
+    } else {
+        format!("all {} items, each at its own path", items.len())
+    };
+    let mut out = vec![WidthOption {
+        width: Width::Exact,
+        label: exact,
+    }];
+    for (width, words) in [
+        (Width::Parent, "one level up"),
+        (Width::Grandparent, "two levels up"),
+    ] {
+        let widened: Option<Vec<String>> = items
+            .iter()
+            .map(|i| gait_ops::permission::item_resource_at_width(i, width).ok())
+            .collect();
+        // A level that any item cannot reach ends the ladder: no item can be
+        // widened two levels up without first being widenable one level up.
+        let Some(widened) = widened else { break };
+        if widened
+            .iter()
+            .zip(items)
+            .all(|(w, i)| *w == i.resource)
+        {
+            break;
+        }
+        let label = if items.len() == 1 {
+            widened[0].clone()
+        } else {
+            format!("all {} items, {words}", items.len())
+        };
+        out.push(WidthOption { width, label });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn outcome(
+        reply_items: Vec<gait_core::proto::gait::log::v1::SandboxUnlockReplyItem>,
+        persisted_grants: usize,
+        warnings: Vec<String>,
+    ) -> gait_ops::permission::UnlockOutcome {
+        gait_ops::permission::UnlockOutcome {
+            reply_items,
+            persisted_grants,
+            warnings,
+        }
+    }
+
+    #[test]
+    fn a_failed_global_save_does_not_print_the_saved_line() {
+        // `unlock` turns a failed persist into a warning and returns Ok with
+        // `persisted_grants == 0` — the prompt must print the warning and NOT
+        // a "saved to gait.jsonc" line.
+        let o = outcome(
+            vec![gait_core::proto::gait::log::v1::SandboxUnlockReplyItem {
+                id: "u1".into(),
+                decision: gait_core::proto::gait::log::v1::Decision::Allow as i32,
+                scope: gait_core::proto::gait::log::v1::Scope::Global as i32,
+                resource: None,
+            }],
+            0,
+            vec!["could not persist grant to config: boom".into()],
+        );
+        let lines = unlock_outcome_lines(&[item()], &o);
+        assert_eq!(
+            lines,
+            vec!["[gait] unlock: could not persist grant to config: boom"]
+        );
+    }
+
+    #[test]
+    fn a_multi_item_pause_with_a_shell_item_offers_exact_only() {
+        // One answer widens EVERY item, so a single non-path `(shell)` item
+        // must collapse the ladder to exact-only — the same rule the ACP
+        // dialog applies.
+        let shell = SandboxUnlockItem {
+            id: "u2".into(),
+            tool_name: "shell".into(),
+            resource: "(shell)".into(),
+            dimension: "shell".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+        };
+        let opts = pause_width_options(&[item(), shell]);
+        assert_eq!(opts.len(), 1, "got: {opts:?}");
+        assert_eq!(opts[0].width, gait_ops::permission::Width::Exact);
+        assert!(opts[0].label.contains("2 items"), "got: {:?}", opts[0].label);
+        // And a two-path pause that CAN be widened keeps the ladder, with a
+        // label that names the whole pause rather than the first path.
+        let second = SandboxUnlockItem {
+            id: "u2".into(),
+            resource: "/srv/other.bin".into(),
+            ..item()
+        };
+        let opts = pause_width_options(&[item(), second]);
+        assert!(opts.len() >= 2, "got: {opts:?}");
+        assert!(opts[1].label.contains("2 items"), "got: {:?}", opts[1].label);
+    }
+
+    #[test]
+    fn the_saved_line_names_each_items_own_resource() {
+        let b = SandboxUnlockItem {
+            id: "u2".into(),
+            resource: "/srv/other.bin".into(),
+            config_key: Some("sandbox.readable".into()),
+            config_value: Some("/srv/other.bin".into()),
+            ..item()
+        };
+        let reply = |id: &str, res: Option<&str>| {
+            gait_core::proto::gait::log::v1::SandboxUnlockReplyItem {
+                id: id.into(),
+                decision: gait_core::proto::gait::log::v1::Decision::Allow as i32,
+                scope: gait_core::proto::gait::log::v1::Scope::Global as i32,
+                resource: res.map(|r| r.into()),
+            }
+        };
+        let o = outcome(
+            vec![reply("u1", Some("/opt/data")), reply("u2", Some("/srv"))],
+            2,
+            vec![],
+        );
+        let lines = unlock_outcome_lines(&[item(), b], &o);
+        assert_eq!(
+            lines,
+            vec![
+                "saved to gait.jsonc: sandbox.writable += /opt/data",
+                "saved to gait.jsonc: sandbox.readable += /srv",
+            ]
+        );
+    }
 
     fn item() -> SandboxUnlockItem {
         SandboxUnlockItem {

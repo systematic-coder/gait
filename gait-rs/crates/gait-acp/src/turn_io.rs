@@ -588,9 +588,9 @@ impl AcpTurnSource {
                 "Allow this session".into(),
             ),
         ];
-        for (width, tag) in [
-            (Width::Parent, "parent"),
-            (Width::Grandparent, "grandparent"),
+        for (width, tag, words) in [
+            (Width::Parent, "parent", "one level up"),
+            (Width::Grandparent, "grandparent", "two levels up"),
         ] {
             let Some(first) = items.first() else { break };
             let Ok(wider) = gait_ops::permission::item_resource_at_width(first, width) else {
@@ -603,17 +603,24 @@ impl AcpTurnSource {
             {
                 continue;
             }
+            // One answer widens EVERY item, so naming only the first item's
+            // path would misdescribe a multi-item pause.
+            let label = if items.len() == 1 {
+                wider.clone()
+            } else {
+                format!("all {} items, {words}", items.len())
+            };
             choices.push((
                 format!("once-{tag}"),
                 GrantScope::Once,
                 width,
-                format!("Allow {wider} once"),
+                format!("Allow {label} once"),
             ));
             choices.push((
                 format!("session-{tag}"),
                 GrantScope::Session,
                 width,
-                format!("Allow {wider} this session"),
+                format!("Allow {label} this session"),
             ));
         }
         let options: Vec<PermissionOption> = choices
