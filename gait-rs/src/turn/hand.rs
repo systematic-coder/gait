@@ -796,34 +796,35 @@ impl From<gait_sandbox::glob_walk::WalkError> for NameDenyWalkCapped {
     }
 }
 
-/// The paths whose contents a sealed call of ANY tool in the session could
-/// change, so a tree holding or inside one is never served from the walk
-/// cache: this scope's writables, the sandbox config's writable grants (tool
+/// The paths a sealed call of ANY tool in the session could change whatever
+/// this call's own scope says: the sandbox config's writable grants (tool
 /// independent; `~/` and `$CODEBASE` expanded as the shell tool's scope does),
-/// the codebase, the gait dir, /tmp and the parent of the per-call TMPDIR.
+/// the codebase, the gait dir, /tmp and the parent of the per-call TMPDIR. If
+/// home cannot be resolved the guard is `/`, which makes every root fresh
+/// (fail closed).
 #[cfg(target_os = "linux")]
-fn fresh_guards(
-    scope: &crate::sandbox::SandboxScope,
+fn fixed_guards(
     sandbox_cfg: &gait_types::config::SandboxConfig,
     codebase: &Path,
     gait_dir: &Path,
 ) -> Vec<PathBuf> {
-    let home = gait_sandbox::sandbox::ceiling::native_home().unwrap_or_default();
-    let expand = |p: &String| -> PathBuf {
+    let home = gait_sandbox::sandbox::ceiling::native_home().ok();
+    let mut guards: Vec<PathBuf> = Vec::new();
+    for p in &sandbox_cfg.writable {
         if let Some(rest) = p.strip_prefix("$CODEBASE/") {
-            codebase.join(rest)
+            guards.push(codebase.join(rest));
         } else if p == "$CODEBASE" {
-            codebase.to_path_buf()
-        } else if let Some(rest) = p.strip_prefix("~/") {
-            home.join(rest)
-        } else if p == "~" {
-            home.clone()
+            guards.push(codebase.to_path_buf());
+        } else if p == "~" || p.starts_with("~/") {
+            match &home {
+                Some(h) if p == "~" => guards.push(h.clone()),
+                Some(h) => guards.push(h.join(&p[2..])),
+                None => guards.push(PathBuf::from("/")),
+            }
         } else {
-            PathBuf::from(p)
+            guards.push(PathBuf::from(p));
         }
-    };
-    let mut guards: Vec<PathBuf> = scope.writable.clone();
-    guards.extend(sandbox_cfg.writable.iter().map(&expand));
+    }
     guards.push(codebase.to_path_buf());
     guards.push(gait_dir.to_path_buf());
     guards.push(PathBuf::from("/tmp"));
@@ -832,6 +833,20 @@ fn fresh_guards(
             guards.push(parent.to_path_buf());
         }
     }
+    guards
+}
+
+/// [`fixed_guards`] plus this call's own writables (for the shell tool these
+/// include the user's once and session unlock grants).
+#[cfg(target_os = "linux")]
+fn fresh_guards(
+    scope: &crate::sandbox::SandboxScope,
+    sandbox_cfg: &gait_types::config::SandboxConfig,
+    codebase: &Path,
+    gait_dir: &Path,
+) -> Vec<PathBuf> {
+    let mut guards = scope.writable.clone();
+    guards.extend(fixed_guards(sandbox_cfg, codebase, gait_dir));
     guards
 }
 
@@ -955,6 +970,31 @@ fn expand_scope_name_denies_for_seal(
         // codebase).
         let guards = fresh_guards(scope, sandbox_cfg, codebase, gait_dir);
         let (stable, fresh_roots) = stable_roots(&roots, &guards);
+        // A root that is stable by the fixed guards but fresh only because
+        // THIS call writes there (an unlock grant) is about to change: the
+        // cache built before this call is stale from now on, so drop it.
+        // The next call rebuilds from what is on disk then.
+        let session_dir = gait_dir.join(".active").join(session);
+        let fixed = fixed_guards(sandbox_cfg, codebase, gait_dir);
+        let (stable_by_fixed, _) = stable_roots(&roots, &fixed);
+        // Only a writable DIRECTORY can gain new names; a device or file grant
+        // (/dev/null, /dev/tty) cannot, and must not defeat the cache.
+        let writable_dirs: Vec<PathBuf> = scope
+            .writable
+            .iter()
+            .filter(|p| p.is_dir())
+            // The per-call temp dir (`gait-hand-<id>`) is created for this
+            // call alone; no later call reads it.
+            .filter(|p| {
+                !p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("gait-hand-"))
+            })
+            .cloned()
+            .collect();
+        let (_, written_into) = stable_roots(&stable_by_fixed, &writable_dirs);
+        if !written_into.is_empty() {
+            gait_sandbox::glob_walk::clear_walk_cache(&session_dir);
+        }
         let mut merged: Option<gait_sandbox::glob_walk::WalkResult> = None;
         if !stable.is_empty() && !read_globs.is_empty() {
             // <gait dir>/.active/<session>/walk-cache-<hash of key>.json —
@@ -974,10 +1014,8 @@ fn expand_scope_name_denies_for_seal(
                 &gait_sandbox::glob_walk::tree_walk_patterns(&write_globs),
                 limits,
             );
-            let cache_path = gait_dir
-                .join(".active")
-                .join(session)
-                .join(gait_sandbox::glob_walk::cache_file_name(&key));
+            let cache_path =
+                session_dir.join(gait_sandbox::glob_walk::cache_file_name(&key));
             let read_globs_ref = &read_globs;
             let stable_ref = &stable;
             let limits_ref = limits;
@@ -2622,6 +2660,56 @@ mod tests {
             fresh.contains(&codebase) && fresh.contains(&gait_dir),
             "{fresh:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_unlock_grant_over_a_stable_root_clears_the_cache() {
+        let (sys_root, sys_name) = stable_system_tree();
+        let ws = tempfile::TempDir::new().unwrap();
+        let root = ws.path().canonicalize().unwrap();
+        let gait_dir = root.join("gait");
+        let deny = DenyPolicy {
+            subpaths: vec![],
+            globs: vec![format!("**/{sys_name}")],
+        };
+        let mk = |writable: Vec<PathBuf>| SandboxScope {
+            readable: vec![sys_root.clone()],
+            writable,
+            read_deny: deny.clone(),
+            write_deny: deny.clone(),
+            ..SandboxScope::default()
+        };
+        let run = |scope: &SandboxScope| {
+            expand_scope_name_denies_for_seal(
+                "shell",
+                scope,
+                &root,
+                &gait_dir,
+                "s1",
+                &gait_types::config::SandboxConfig::default(),
+                &gait_sandbox::glob_walk::WalkLimits::default(),
+            )
+            .unwrap()
+        };
+        let cache_files = || {
+            std::fs::read_dir(gait_dir.join(".active/s1"))
+                .map(|d| d.flatten().count())
+                .unwrap_or(0)
+        };
+        run(&mk(vec![]));
+        assert_eq!(cache_files(), 1, "the first call builds the cache");
+        run(&mk(vec![]));
+        assert_eq!(cache_files(), 1, "a call without a grant keeps it");
+        // The user unlocks a write grant over the stable tree: this call walks
+        // it fresh and the stale cache is dropped.
+        let sealed = run(&mk(vec![sys_root.clone()]));
+        assert!(
+            sealed.read_deny.subpaths.iter().any(|d| d.starts_with(&sys_root)),
+            "{:?}",
+            sealed.read_deny.subpaths
+        );
+        assert_eq!(cache_files(), 0, "a write grant over a stable root clears the cache");
     }
 
     #[cfg(target_os = "linux")]

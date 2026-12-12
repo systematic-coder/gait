@@ -232,7 +232,8 @@ pub fn walk_cache_key(
     writes.sort();
     writes.dedup();
     format!(
-        "{}\u{1e}{}\u{1e}{}|{}/{}",
+        "v{}.1|{}\u{1e}{}\u{1e}{}|{}/{}",
+        env!("CARGO_PKG_VERSION"),
         roots.join("\u{1f}"),
         reads.join("\u{1f}"),
         writes.join("\u{1f}"),
@@ -246,7 +247,41 @@ pub fn walk_cache_key(
 struct CachedWalk {
     key: String,
     roots: usize,
+    /// Unix seconds when the walk was built; an entry older than the max age
+    /// is a miss (a missing field reads as 0, so it is always expired).
+    #[serde(default)]
+    built_unix_secs: u64,
     result: WalkResult,
+}
+
+/// How long a cached walk may serve calls. The cache is per session and
+/// sessions can live for days; a tree changed by something the hand does not
+/// see (an unlock grant of another run, a bind mount, another process) is
+/// picked up at the next rebuild, so staleness is bounded by this age.
+pub const WALK_CACHE_MAX_AGE_SECS: u64 = 600;
+
+fn unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Remove every walk-cache file in a session dir. Called when a call writes
+/// into a tree that is otherwise stable (an unlock grant): the cache built
+/// before that write is stale. A missing dir or an undeletable file is not an
+/// error; the age limit still bounds staleness.
+pub fn clear_walk_cache(session_dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(session_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with("walk-cache-") && std::fs::remove_file(entry.path()).is_err() {
+            // Left in place; it expires by age.
+        }
+    }
 }
 
 /// What one [`load_or_build`] call did: `Built` on a miss (with the build
@@ -269,9 +304,23 @@ pub fn load_or_build(
     stable_root_count: usize,
     build: impl FnOnce() -> Result<WalkResult, WalkError>,
 ) -> Result<(WalkResult, CacheOutcome), WalkError> {
+    load_or_build_aged(cache_path, key, stable_root_count, WALK_CACHE_MAX_AGE_SECS, build)
+}
+
+/// [`load_or_build`] with an explicit max age in seconds: an entry built
+/// `max_age_secs` or more ago is a miss.
+pub fn load_or_build_aged(
+    cache_path: &Path,
+    key: &str,
+    stable_root_count: usize,
+    max_age_secs: u64,
+    build: impl FnOnce() -> Result<WalkResult, WalkError>,
+) -> Result<(WalkResult, CacheOutcome), WalkError> {
     if let Ok(text) = std::fs::read_to_string(cache_path) {
         if let Ok(cached) = serde_json::from_str::<CachedWalk>(&text) {
-            if cached.key == key {
+            if cached.key == key
+                && unix_secs().saturating_sub(cached.built_unix_secs) < max_age_secs
+            {
                 return Ok((
                     cached.result,
                     CacheOutcome::Hit {
@@ -299,6 +348,7 @@ pub fn load_or_build(
             let text = serde_json::to_string(&CachedWalk {
                 key: key.to_string(),
                 roots: stable_root_count,
+                built_unix_secs: unix_secs(),
                 result: result.clone(),
             });
             let renamed = match text {
@@ -1261,6 +1311,33 @@ mod tests {
             "the symlink into the writable tree must not be followed: {:?}",
             res.denied
         );
+    }
+
+    #[test]
+    fn an_expired_cache_entry_is_rebuilt() {
+        let (_d, base) = tmp();
+        let cache = base.join("c/walk-cache-x.json");
+        let build = || Ok(WalkResult::default());
+        let (_a, first) = load_or_build_aged(&cache, "k", 1, 600, build).unwrap();
+        assert!(matches!(first, CacheOutcome::Built { .. }));
+        let (_b, second) = load_or_build_aged(&cache, "k", 1, 600, build).unwrap();
+        assert!(matches!(second, CacheOutcome::Hit { .. }));
+        // A zero max age expires every entry at once.
+        let (_c, third) = load_or_build_aged(&cache, "k", 1, 0, build).unwrap();
+        assert!(matches!(third, CacheOutcome::Built { .. }), "{third:?}");
+    }
+
+    #[test]
+    fn clearing_the_walk_cache_removes_only_cache_files() {
+        let (_d, base) = tmp();
+        fs::write(base.join("walk-cache-a.json"), "x").unwrap();
+        fs::write(base.join("walk-cache-b.json"), "x").unwrap();
+        fs::write(base.join("keep.json"), "x").unwrap();
+        clear_walk_cache(&base);
+        assert!(!base.join("walk-cache-a.json").exists());
+        assert!(!base.join("walk-cache-b.json").exists());
+        assert!(base.join("keep.json").exists());
+        clear_walk_cache(&base.join("missing"));
     }
 
     #[test]

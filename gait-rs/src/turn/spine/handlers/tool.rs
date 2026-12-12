@@ -690,7 +690,7 @@ pub async fn run_tool_as_spine(
     // observable that tests (and a reader of the stream) use to see whether a
     // sealed call re-walked the stable trees.
     for line in String::from_utf8_lossy(&out.stderr).lines() {
-        let walk_cache_note = line.contains("gait.sandbox.walk_cache:");
+        let walk_cache_note = line.starts_with("[hand] note: gait.sandbox.walk_cache:");
         if walk_cache_note || (timing && line.starts_with("[timing]")) {
             crate::err_line!("{line}");
         }
