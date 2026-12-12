@@ -2696,6 +2696,20 @@ mod tests {
             &gait_dir.join(".active/s1"),
             &[sys_root.clone()],
         ));
+        // Directly: the recorded grant is a guard and makes the tree fresh.
+        let guards = fixed_guards(
+            &gait_types::config::SandboxConfig::default(),
+            &root,
+            &gait_dir,
+            "s1",
+        );
+        assert!(guards.contains(&sys_root), "{guards:?}");
+        assert!(
+            gait_sandbox::glob_walk::stable_roots(&[sys_root.clone()], &guards)
+                .0
+                .is_empty(),
+            "a granted tree must not be a stable root"
+        );
         let before = cache_files();
         let sealed = run();
         assert_eq!(cache_files(), before, "no cache entry for a granted tree");

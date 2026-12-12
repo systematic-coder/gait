@@ -460,13 +460,14 @@ pub async fn run_tool_as_spine(
             .filter(|(p, d)| matches!(d, crate::types::Dimension::Write) && p.exists())
             .map(|(p, _)| p.to_path_buf())
             .collect();
-        if !gait_sandbox::glob_walk::record_write_guards(
+        let write_grants_recorded = gait_sandbox::glob_walk::record_write_guards(
             &gait_dir.join(".active").join(session_id),
             &write_grants,
-        ) {
+        );
+        if !write_grants_recorded {
             crate::err_line!(
                 "[spine] warning: gait.sandbox.walk_guards_unrecorded: could not record the \
-                 session's write grants for the walk cache"
+                 session's write grants for the walk cache; they are not applied to this call"
             );
         }
         for (granted_path, dimension) in unlock_state.granted() {
@@ -477,6 +478,10 @@ pub async fn run_tool_as_spine(
                 continue;
             }
             match dimension {
+                // A write grant that could not be recorded for the walk cache
+                // is not applied: the cache must never serve a tree the shell
+                // can write.
+                crate::types::Dimension::Write if !write_grants_recorded => {}
                 crate::types::Dimension::Write => {
                     // A write grant admits reads too (write implies read).
                     scope.writable.push(granted_path.to_path_buf());
@@ -1396,6 +1401,16 @@ mod tests {
             "the retry must succeed under the session grant: {retried:?}"
         );
         assert!(target.exists(), "the retry must write under the grant");
+        // The spine recorded the grant for the walk cache before the hand ran.
+        let recorded = gait_sandbox::glob_walk::read_write_guards(
+            &ws.path().join(".active").join(session),
+        )
+        .unwrap();
+        assert!(
+            recorded.iter().any(|p| p == &outside.path().canonicalize().unwrap()
+                || p == outside.path()),
+            "the session write grant must be recorded: {recorded:?}"
+        );
     }
 
     #[cfg(target_os = "linux")]
