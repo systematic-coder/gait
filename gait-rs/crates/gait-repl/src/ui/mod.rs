@@ -12,6 +12,8 @@ pub mod state;
 #[cfg(feature = "rich-tui")]
 pub mod timer;
 #[cfg(feature = "rich-tui")]
+pub mod unlock;
+#[cfg(feature = "rich-tui")]
 pub mod view;
 
 #[cfg(feature = "rich-tui")]

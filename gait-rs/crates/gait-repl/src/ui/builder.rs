@@ -8,6 +8,7 @@ use crate::theme::RESET;
 use crate::ui::renderer::ReplRenderer;
 use crate::ui::state::Pending;
 use crate::ui::state::{ReplState, ViewSignal};
+use crate::ui::unlock::{parse_unlock_response, UnlockAnswer, UnlockScope};
 use crate::ui::view::ReplViewItem;
 use gait_core::proto::events;
 use gait_core::proto::gait::log::v1 as pb;
@@ -162,8 +163,125 @@ impl ReplBuilder {
             Pending::Clarify(items) => self.run_clarify(items),
             Pending::Inform(items) => self.run_inform(items),
             Pending::Permission(items) => self.run_permission(items, gait_dir, session_id),
+            Pending::SandboxUnlock(items) => self.run_sandbox_unlock(items, gait_dir, session_id),
             Pending::None => anyhow::bail!("run_interaction called with no pending interaction"),
         }
+    }
+
+    /// The sandbox-unlock prompt: what was blocked, the width options to
+    /// grant, and the scope letter. An allow answer drives
+    /// `gait_ops::permission::unlock` in-process (which writes the
+    /// `SandboxUnlockReply` to the session log) and returns `respawn: true`
+    /// so the reply folds without a re-append. A reject writes NO reply —
+    /// `unlock()` is allow-only, the log stays awaiting-unlock and `/unlock`
+    /// still works later — so the turn ends as today.
+    fn run_sandbox_unlock(
+        &mut self,
+        items: Vec<pb::SandboxUnlockItem>,
+        gait_dir: &std::path::Path,
+        session_id: &str,
+    ) -> anyhow::Result<InteractionOutcome> {
+        let declined = InteractionOutcome {
+            event_body: None,
+            respawn: false,
+        };
+        // `unlock()` approves every pending item of the pause in one go and
+        // the user answers once, so the options come from the first item.
+        let Some(first) = items.first() else {
+            return Ok(declined);
+        };
+        let prompt_str = format!("  {}", RESET);
+        let muted = self.renderer.theme().muted.fg();
+        let accent = self.renderer.theme().accent.fg();
+        let options = gait_ops::permission::width_options(first);
+        eprint!("\r\n");
+        eprint!("{accent}⟳ {}{RESET}\r\n", first.tool_name);
+        for item in &items {
+            eprint!(
+                "  {muted}{}{RESET}\r\n",
+                crate::ui::unlock::block_summary(item)
+            );
+        }
+        eprint!("\r\n");
+        for (i, opt) in options.iter().enumerate() {
+            eprint!("  {muted}[{}] {opt}{RESET}\r\n", i + 1);
+        }
+        eprint!("\r\n");
+        eprint!(
+            "  {muted}number = once · s = session · g = save to gait.jsonc · r = reject · esc = abort{RESET}\r\n"
+        );
+
+        let answer = loop {
+            let pmt = self.make_prompt(&prompt_str);
+            match self.reader.read_line(&pmt) {
+                Ok(Signal::Success(input)) => {
+                    eprint!("{RESET}");
+                    match parse_unlock_response(&input, options.len()) {
+                        Some(a) => break a,
+                        None => {
+                            eprint!("  {muted}unrecognized — e.g. 1, s, s2, 2g, r{RESET}\r\n");
+                        }
+                    }
+                }
+                // esc / Ctrl-C / Ctrl-D abort: same treatment as a reject —
+                // no reply is written and the turn ends.
+                _ => {
+                    eprint!("{RESET}");
+                    break UnlockAnswer::Reject;
+                }
+            }
+        };
+
+        let (option, scope) = match answer {
+            UnlockAnswer::Reject => {
+                self.write_raw(&format!(
+                    "{muted}unlock declined — the sandboxed command stays blocked (/unlock can still approve it later){RESET}\r\n"
+                ));
+                return Ok(declined);
+            }
+            UnlockAnswer::Allow { option, scope } => (option, scope),
+        };
+
+        let op_scope = match scope {
+            UnlockScope::Once => gait_ops::permission::GrantScope::Once,
+            UnlockScope::Session => gait_ops::permission::GrantScope::Session,
+            UnlockScope::Global => gait_ops::permission::GrantScope::Global,
+        };
+        let width = match option {
+            1 => gait_ops::permission::Width::Exact,
+            2 => gait_ops::permission::Width::Parent,
+            _ => gait_ops::permission::Width::Grandparent,
+        };
+        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+            gait_dir: gait_dir.to_path_buf(),
+            session_id: session_id.to_string(),
+            scope: op_scope,
+            agent: None,
+            width,
+        }) {
+            Ok(outcome) => {
+                for w in &outcome.warnings {
+                    self.write_raw(&format!("[gait] unlock: {w}\r\n"));
+                }
+                if scope == UnlockScope::Global {
+                    for it in &outcome.reply_items {
+                        let granted = it.resource.as_deref().unwrap_or(&first.resource);
+                        let line = crate::ui::unlock::saved_line(first, granted);
+                        self.write_raw(&format!("{line}\r\n"));
+                    }
+                }
+            }
+            Err(e) => {
+                self.write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                return Ok(declined);
+            }
+        }
+        // The op already appended the SandboxUnlockReply to the session log;
+        // only the fold decision remains.
+        Ok(InteractionOutcome {
+            event_body: None,
+            respawn: true,
+        })
     }
 
     fn run_clarify(&mut self, items: Vec<pb::ClarifyItem>) -> anyhow::Result<InteractionOutcome> {

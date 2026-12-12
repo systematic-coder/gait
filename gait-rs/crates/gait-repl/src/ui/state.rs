@@ -42,6 +42,7 @@ pub(crate) enum Pending {
     Clarify(Vec<pb::ClarifyItem>),
     Inform(Vec<pb::InformItem>),
     Permission(Vec<pb::PermissionItem>),
+    SandboxUnlock(Vec<pb::SandboxUnlockItem>),
 }
 
 // ViewSignal
@@ -322,6 +323,11 @@ impl ReplState {
             Some(pb::payload::Kind::Permissions(pm)) => {
                 self.flush_buf();
                 self.interaction_pending = Pending::Permission(pm.items.clone());
+                ViewSignal::Continue
+            }
+            Some(pb::payload::Kind::SandboxUnlock(u)) => {
+                self.flush_buf();
+                self.interaction_pending = Pending::SandboxUnlock(u.items.clone());
                 ViewSignal::Continue
             }
             Some(pb::payload::Kind::Clarify(c)) => {
