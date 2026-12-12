@@ -897,14 +897,19 @@ fn classify_proactive_denial(
     let target = crate::turn::spine::delegated_target(tool, &impulse.args, codebase)?;
     match tool {
         "read" => {
-            classify_denial_by_path(&target, &scope.read_deny).map(|pattern| ProactiveDenial {
+            classify_denial_by_path(&target, &scope.read_deny, &[]).map(|pattern| ProactiveDenial {
                 dimension: "read",
                 target,
                 pattern,
             })
         }
         "write" => {
-            classify_denial_by_path(&target, &scope.write_deny).map(|pattern| ProactiveDenial {
+            classify_denial_by_path(
+                &target,
+                &scope.write_deny,
+                &scope.write_allow_in_deny,
+            )
+            .map(|pattern| ProactiveDenial {
                 dimension: "write",
                 target,
                 pattern,
@@ -914,20 +919,19 @@ fn classify_proactive_denial(
             // apply_patch both reads existing content (to build the diff
             // context) and writes the result — check both dimensions,
             // whichever matches first.
-            classify_denial_by_path(&target, &scope.read_deny)
+            classify_denial_by_path(&target, &scope.read_deny, &[])
                 .map(|pattern| ProactiveDenial {
                     dimension: "read",
                     target: target.clone(),
                     pattern,
                 })
                 .or_else(|| {
-                    classify_denial_by_path(&target, &scope.write_deny).map(|pattern| {
-                        ProactiveDenial {
+                    classify_denial_by_path(&target, &scope.write_deny, &scope.write_allow_in_deny)
+                        .map(|pattern| ProactiveDenial {
                             dimension: "write",
                             target,
                             pattern,
-                        }
-                    })
+                        })
                 })
         }
         _ => None,
@@ -943,7 +947,11 @@ fn classify_proactive_denial(
 /// available — the kernel doesn't report which rule fired even when it does
 /// enforce something, so gait must do this comparison itself using data it
 /// already has locally.
-pub(super) fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Option<String> {
+pub(super) fn classify_denial_by_path(
+    target: &Path,
+    deny: &DenyPolicy,
+    allow_in_deny: &[PathBuf],
+) -> Option<String> {
     let resolved = crate::sandbox::resolve_links(target);
     if resolved.is_none() {
         return Some("unresolvable path".to_owned());
@@ -955,6 +963,22 @@ pub(super) fn classify_denial_by_path(target: &Path, deny: &DenyPolicy) -> Optio
     };
     for subpath in &deny.subpaths {
         if as_written(subpath) || as_resolved(subpath) {
+            // A target inside an `allow_in_deny` path is exempt when that
+            // allow path itself lies inside this deny subpath — compare the
+            // RESOLVED forms on both sides, so a symlink that merely *sits*
+            // inside the allowed directory but points out of it (e.g. at the
+            // gait dir's own config) is still denied.
+            let exempt = allow_in_deny.iter().any(|allow| {
+                crate::sandbox::resolve_links(allow).is_some_and(|resolved_allow| {
+                    crate::sandbox::resolve_links(subpath).is_some_and(|resolved_deny| {
+                        resolved_allow.starts_with(&resolved_deny)
+                            && resolved.starts_with(&resolved_allow)
+                    })
+                })
+            });
+            if exempt {
+                continue;
+            }
             return Some(subpath.to_string_lossy().into_owned());
         }
     }
@@ -1169,15 +1193,15 @@ mod tests {
             globs: vec!["**/.env*".to_string()],
         };
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny),
+            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny, &[]),
             Some("**/.env*".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/.ssh/id_rsa"), &deny),
+            classify_denial_by_path(Path::new("/ws/repo/.ssh/id_rsa"), &deny, &[]),
             Some("/ws/repo/.ssh".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
+            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny, &[]),
             None
         );
     }
@@ -1196,23 +1220,23 @@ mod tests {
             ],
         };
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/.structmux-a"), &deny),
+            classify_denial_by_path(Path::new("/ws/.structmux-a"), &deny, &[]),
             Some("/ws/.structmux-*/**".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/.structmux-a/x"), &deny),
+            classify_denial_by_path(Path::new("/ws/.structmux-a/x"), &deny, &[]),
             Some("/ws/.structmux-*/**".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny),
+            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny, &[]),
             Some("*/.env".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/a/x/y/b"), &deny),
+            classify_denial_by_path(Path::new("/a/x/y/b"), &deny, &[]),
             Some("/a/**/b".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny),
+            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny, &[]),
             None
         );
     }
@@ -1224,11 +1248,11 @@ mod tests {
             globs: vec!["/h/.gait-*/auth.json".to_string()],
         };
         assert_eq!(
-            classify_denial_by_path(Path::new("/h/.gait-a/auth.json"), &deny),
+            classify_denial_by_path(Path::new("/h/.gait-a/auth.json"), &deny, &[]),
             Some("/h/.gait-*/auth.json".to_string())
         );
         assert_eq!(
-            classify_denial_by_path(Path::new("/h/.gait-a/b/auth.json"), &deny),
+            classify_denial_by_path(Path::new("/h/.gait-a/b/auth.json"), &deny, &[]),
             None,
             "a `*` in a single deny segment must not match across a `/`"
         );
@@ -1252,7 +1276,7 @@ mod tests {
         let ws = tempfile::TempDir::new().unwrap();
         std::os::unix::fs::symlink(&secret_dir, ws.path().join("leak")).unwrap();
         assert_eq!(
-            classify_denial_by_path(&ws.path().join("leak/key"), &deny),
+            classify_denial_by_path(&ws.path().join("leak/key"), &deny, &[]),
             Some(secret_dir.to_string_lossy().into_owned()),
             "a read through a link to a denied directory must be denied"
         );
@@ -1266,7 +1290,7 @@ mod tests {
             globs: vec![],
         };
         assert_eq!(
-            classify_denial_by_path(&secret_dir.join("key"), &deny_via_link),
+            classify_denial_by_path(&secret_dir.join("key"), &deny_via_link, &[]),
             Some(
                 link_dir
                     .path()
@@ -1279,9 +1303,90 @@ mod tests {
 
         // An unrelated path is allowed.
         assert_eq!(
-            classify_denial_by_path(&ws.path().join("plain.txt"), &deny),
+            classify_denial_by_path(&ws.path().join("plain.txt"), &deny, &[]),
             None,
             "an unrelated path must not be denied"
+        );
+    }
+
+    #[test]
+    fn an_allow_in_deny_exempts_only_a_target_inside_it() {
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(gait_dir.path().join("sessions/s1/outputs")).unwrap();
+        std::fs::write(gait_dir.path().join("gait.jsonc"), "{}").unwrap();
+        let allow = gait_dir.path().join("sessions/s1/outputs");
+
+        let deny = DenyPolicy {
+            subpaths: vec![gait_dir.path().to_path_buf()],
+            globs: vec![],
+        };
+
+        // A child of the allowed directory is exempt...
+        assert_eq!(
+            classify_denial_by_path(&allow.join("report.md"), &deny, &[allow.clone()]),
+            None,
+            "a target inside the allow path must be exempt from the gait-dir deny"
+        );
+        // ...the gait dir's own config is not...
+        assert!(
+            classify_denial_by_path(&gait_dir.path().join("gait.jsonc"), &deny, &[allow.clone()])
+                .is_some(),
+            "gait.jsonc outside the allow path must stay denied"
+        );
+        // ...and neither is another session's directory.
+        assert!(
+            classify_denial_by_path(
+                &gait_dir.path().join("sessions/s2/outputs/report.md"),
+                &deny,
+                &[allow],
+            )
+            .is_some(),
+            "another session's outputs must stay denied"
+        );
+    }
+
+    #[test]
+    fn a_link_out_of_an_allowed_dir_is_not_exempt() {
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(gait_dir.path().join("sessions/s1/outputs")).unwrap();
+        std::fs::write(gait_dir.path().join("gait.jsonc"), "{}").unwrap();
+        let allow = gait_dir.path().join("sessions/s1/outputs");
+
+        // A symlink INSIDE the allowed directory pointing at the config file.
+        std::os::unix::fs::symlink(
+            gait_dir.path().join("gait.jsonc"),
+            allow.join("ln"),
+        )
+        .unwrap();
+
+        let deny = DenyPolicy {
+            subpaths: vec![gait_dir.path().to_path_buf()],
+            globs: vec![],
+        };
+
+        assert!(
+            classify_denial_by_path(&allow.join("ln"), &deny, &[allow]).is_some(),
+            "a link out of the allowed directory must not be exempt"
+        );
+    }
+
+    #[test]
+    fn an_allow_in_deny_does_not_exempt_identity() {
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(gait_dir.path().join("sessions/s1/outputs")).unwrap();
+        let allow = gait_dir.path().join("sessions/s1/outputs");
+
+        // Identity (the session dir itself) is a different deny subpath that
+        // does not contain the allow path.
+        let identity = gait_dir.path().join("sessions/s1");
+        let deny = DenyPolicy {
+            subpaths: vec![identity.clone(), gait_dir.path().to_path_buf()],
+            globs: vec![],
+        };
+
+        assert!(
+            classify_denial_by_path(&identity, &deny, &[allow]).is_some(),
+            "the allow path must not exempt a deny subpath it doesn't lie inside"
         );
     }
 
@@ -1412,8 +1517,8 @@ mod tests {
             subpaths: vec![base.path().join("secrets")],
             globs: vec![],
         };
-        assert!(classify_denial_by_path(&base.path().join("Secrets/x"), &deny).is_some());
-        assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny).is_some());
+        assert!(classify_denial_by_path(&base.path().join("Secrets/x"), &deny, &[]).is_some());
+        assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny, &[]).is_some());
 
         // (b) deny subpath written with the WRONG case: the resolved path has
         // the on-disk case, so the real target is still denied.
@@ -1421,21 +1526,21 @@ mod tests {
             subpaths: vec![base.path().join("SECRETS")],
             globs: vec![],
         };
-        assert!(classify_denial_by_path(&base.path().join("secrets/x"), &deny_upper).is_some());
+        assert!(classify_denial_by_path(&base.path().join("secrets/x"), &deny_upper, &[]).is_some());
 
         // (c) deny glob on the directory: wrong-case spelling of the target is denied.
         let deny_glob = DenyPolicy {
             subpaths: vec![],
             globs: vec!["**/secrets/**".to_string()],
         };
-        assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny_glob).is_some());
+        assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny_glob, &[]).is_some());
 
         // (d) deny glob on a file: wrong-case spelling of the file is denied.
         let deny_file = DenyPolicy {
             subpaths: vec![],
             globs: vec!["**/secret.env".to_string()],
         };
-        assert!(classify_denial_by_path(&base.path().join("SECRET.ENV"), &deny_file).is_some());
+        assert!(classify_denial_by_path(&base.path().join("SECRET.ENV"), &deny_file, &[]).is_some());
     }
 
     #[cfg(unix)]
@@ -1509,19 +1614,19 @@ mod tests {
         // The matched directory itself and everything beneath it are denied;
         // an unrelated sibling is not.
         assert!(
-            classify_denial_by_path(&base.path().join("secretdir"), &deny_glob).is_some(),
+            classify_denial_by_path(&base.path().join("secretdir"), &deny_glob, &[]).is_some(),
             "the matched directory is denied"
         );
         assert!(
-            classify_denial_by_path(&base.path().join("secretdir/y"), &deny_glob).is_some(),
+            classify_denial_by_path(&base.path().join("secretdir/y"), &deny_glob, &[]).is_some(),
             "a direct child of the matched directory is denied"
         );
         assert!(
-            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob).is_some(),
+            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob, &[]).is_some(),
             "a grandchild of the matched directory is denied"
         );
         assert!(
-            classify_denial_by_path(&base.path().join("open.txt"), &deny_glob).is_none(),
+            classify_denial_by_path(&base.path().join("open.txt"), &deny_glob, &[]).is_none(),
             "an unrelated sibling stays readable"
         );
     }
@@ -1546,15 +1651,15 @@ mod tests {
         };
 
         assert!(
-            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob).is_some(),
+            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob, &[]).is_some(),
             "the symlinked spelling of the target is denied"
         );
         assert!(
-            classify_denial_by_path(&real_home.path().join(".gait-a/auth.json"), &deny_glob)
+            classify_denial_by_path(&real_home.path().join(".gait-a/auth.json"), &deny_glob, &[])
                 .is_some(),
             "the canonical spelling of the target is denied"
         );
-        assert!(classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob).is_none());
+        assert!(classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob, &[]).is_none());
     }
 
     #[test]
@@ -1621,11 +1726,11 @@ mod tests {
         let (read, write) =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let key = dir.path().join("identity").join("device.jwk.json");
-        assert!(classify_denial_by_path(&key, &read).is_some());
-        assert!(classify_denial_by_path(&key, &write).is_some());
+        assert!(classify_denial_by_path(&key, &read, &[]).is_some());
+        assert!(classify_denial_by_path(&key, &write, &[]).is_some());
         let root = dir.path().join("identity-root").join("root.jwk.json");
-        assert!(classify_denial_by_path(&root, &read).is_some());
-        assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &read).is_none());
+        assert!(classify_denial_by_path(&root, &read, &[]).is_some());
+        assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &read, &[]).is_none());
     }
 
     #[test]
@@ -1634,11 +1739,11 @@ mod tests {
         gait_ops::workspace::run_init(dir.path()).unwrap();
         let (_read, write) =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
-        assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write).is_some());
+        assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write, &[]).is_some());
         // The whole gait dir is denied, not only its config file.
-        assert!(classify_denial_by_path(&dir.path().join("processes.jsonl"), &write).is_some());
+        assert!(classify_denial_by_path(&dir.path().join("processes.jsonl"), &write, &[]).is_some());
         let outside = tempfile::TempDir::new().unwrap();
-        assert!(classify_denial_by_path(&outside.path().join("notes.txt"), &write).is_none());
+        assert!(classify_denial_by_path(&outside.path().join("notes.txt"), &write, &[]).is_none());
     }
 
     #[test]
@@ -1701,14 +1806,14 @@ mod tests {
         .unwrap();
         let key = machine.path().join("services").join("some.jwk.json");
         assert!(
-            classify_denial_by_path(&key, &read).is_some(),
+            classify_denial_by_path(&key, &read, &[]).is_some(),
             "read of machine dir must be denied"
         );
         assert!(
-            classify_denial_by_path(&key, &write).is_some(),
+            classify_denial_by_path(&key, &write, &[]).is_some(),
             "write of machine dir must be denied"
         );
-        assert!(classify_denial_by_path(&machine.path().join("enrolments.json"), &read).is_some());
+        assert!(classify_denial_by_path(&machine.path().join("enrolments.json"), &read, &[]).is_some());
     }
 
     #[tokio::test]
@@ -1768,7 +1873,7 @@ mod tests {
             || gait_sandbox::sandbox::ceiling::native_home().ok(),
         )
         .unwrap();
-        assert!(classify_denial_by_path(Path::new("/spine/m/x"), &read).is_some());
+        assert!(classify_denial_by_path(Path::new("/spine/m/x"), &read, &[]).is_some());
     }
 
     #[test]
@@ -1793,24 +1898,24 @@ mod tests {
         ];
         for p in &denied {
             assert!(
-                classify_denial_by_path(p, &read).is_some(),
+                classify_denial_by_path(p, &read, &[]).is_some(),
                 "read of {} must be denied by default tilde-deny patterns",
                 p.display()
             );
             assert!(
-                classify_denial_by_path(p, &write).is_some(),
+                classify_denial_by_path(p, &write, &[]).is_some(),
                 "write of {} must be denied by default tilde-deny patterns",
                 p.display()
             );
         }
         let plain = home.path().join("notes/plain.txt");
         assert!(
-            classify_denial_by_path(&plain, &read).is_none(),
+            classify_denial_by_path(&plain, &read, &[]).is_none(),
             "read of {} must not be denied",
             plain.display()
         );
         assert!(
-            classify_denial_by_path(&plain, &write).is_none(),
+            classify_denial_by_path(&plain, &write, &[]).is_none(),
             "write of {} must not be denied",
             plain.display()
         );
@@ -1865,10 +1970,10 @@ mod tests {
             || None,
         )
         .unwrap();
-        assert!(classify_denial_by_path(Path::new("/codebase/secret/k"), &read).is_some());
-        assert!(classify_denial_by_path(Path::new("/codebase/other"), &read).is_none());
+        assert!(classify_denial_by_path(Path::new("/codebase/secret/k"), &read, &[]).is_some());
+        assert!(classify_denial_by_path(Path::new("/codebase/other"), &read, &[]).is_none());
         assert!(
-            classify_denial_by_path(Path::new("/codebase/secret/k"), &write).is_none(),
+            classify_denial_by_path(Path::new("/codebase/secret/k"), &write, &[]).is_none(),
             "write deny list is empty, nothing must be denied for write"
         );
     }

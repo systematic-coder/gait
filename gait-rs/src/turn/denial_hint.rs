@@ -294,7 +294,12 @@ pub(crate) fn classify_shell_denial(
         } else {
             &scope.write_deny
         };
-        if let Some(pattern) = super::hand::classify_denial_by_path(path, deny) {
+        let allow_in_deny: &[std::path::PathBuf] = if dimension == "read" {
+            &[]
+        } else {
+            &scope.write_allow_in_deny
+        };
+        if let Some(pattern) = super::hand::classify_denial_by_path(path, deny, allow_in_deny) {
             return Some((path.clone(), pattern));
         }
         if path_is_granted(path, scope, dimension) {
