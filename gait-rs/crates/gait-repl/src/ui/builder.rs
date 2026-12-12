@@ -168,7 +168,7 @@ impl ReplBuilder {
         }
     }
 
-    /// The sandbox-unlock prompt: what was blocked, the width options to
+    /// The sandbox-unlock prompt: what was blocked, the exact resource to
     /// grant, and the scope letter. An allow answer drives
     /// `gait_ops::permission::unlock` in-process (which writes the
     /// `SandboxUnlockReply` to the session log) and returns `respawn: true`
@@ -186,14 +186,14 @@ impl ReplBuilder {
             respawn: false,
         };
         // `unlock()` approves every pending item of the pause in one go and
-        // the user answers once, so the options come from the first item.
+        // the user answers once; the grant is at the exact resource, so the
+        // prompt shows no numbered options.
         let Some(first) = items.first() else {
             return Ok(declined);
         };
         let prompt_str = format!("  {}", RESET);
         let muted = self.renderer.theme().muted.fg();
         let accent = self.renderer.theme().accent.fg();
-        let options = gait_ops::permission::width_options(first);
         eprint!("\r\n");
         eprint!("{accent}⟳ {}{RESET}\r\n", first.tool_name);
         for item in &items {
@@ -201,10 +201,6 @@ impl ReplBuilder {
                 "  {muted}{}{RESET}\r\n",
                 crate::ui::unlock::block_summary(item)
             );
-        }
-        eprint!("\r\n");
-        for (i, opt) in options.iter().enumerate() {
-            eprint!("  {muted}[{}] {opt}{RESET}\r\n", i + 1);
         }
         eprint!("\r\n");
         eprint!(
@@ -216,10 +212,10 @@ impl ReplBuilder {
             match self.reader.read_line(&pmt) {
                 Ok(Signal::Success(input)) => {
                     eprint!("{RESET}");
-                    match parse_unlock_response(&input, options.len()) {
+                    match parse_unlock_response(&input, 1) {
                         Some(a) => break a,
                         None => {
-                            eprint!("  {muted}unrecognized — e.g. 1, s, s2, 2g, r{RESET}\r\n");
+                            eprint!("  {muted}unrecognized — e.g. 1, s, g, r{RESET}\r\n");
                         }
                     }
                 }
@@ -232,14 +228,14 @@ impl ReplBuilder {
             }
         };
 
-        let (option, scope) = match answer {
+        let scope = match answer {
             UnlockAnswer::Reject => {
                 self.write_raw(&format!(
                     "{muted}unlock declined — the sandboxed command stays blocked (/unlock can still approve it later){RESET}\r\n"
                 ));
                 return Ok(declined);
             }
-            UnlockAnswer::Allow { option, scope } => (option, scope),
+            UnlockAnswer::Allow { scope, .. } => scope,
         };
 
         let op_scope = match scope {
@@ -247,17 +243,12 @@ impl ReplBuilder {
             UnlockScope::Session => gait_ops::permission::GrantScope::Session,
             UnlockScope::Global => gait_ops::permission::GrantScope::Global,
         };
-        let width = match option {
-            1 => gait_ops::permission::Width::Exact,
-            2 => gait_ops::permission::Width::Parent,
-            _ => gait_ops::permission::Width::Grandparent,
-        };
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: gait_dir.to_path_buf(),
             session_id: session_id.to_string(),
             scope: op_scope,
             agent: None,
-            width,
+            choices: vec![],
         }) {
             Ok(outcome) => {
                 for w in &outcome.warnings {

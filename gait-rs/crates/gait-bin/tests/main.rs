@@ -28,5 +28,6 @@ mod signin_stop;
 mod stop_run;
 mod subagent_run;
 mod turn_fallback;
+mod unlock;
 mod workflow_gait_dir_order;
 mod workspace;

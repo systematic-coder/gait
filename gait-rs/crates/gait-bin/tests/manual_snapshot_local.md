@@ -977,6 +977,9 @@ Options:
       --agent <agent>
           The agent config to change, for `--scope agent`: its name for `unlock`, the path of its `.md` file for `register` and `unregister`.
 
+      --resource <resource>
+          The resource entry to grant instead of the item's exact resource. Refused on a pause with more than one item and when the entry is not in the item's resource list.
+
       --compact
           Print the JSON output on one line.
 

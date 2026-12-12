@@ -32,19 +32,18 @@ pub enum UnlockScope {
 /// The user's answer at the unlock prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnlockAnswer {
-    /// Allow: `option` is the 1-based width option shown in the prompt
-    /// (1 = exact, then progressively wider), `scope` the grant scope.
+    /// Allow: `option` is the 1-based resource option shown in the prompt
+    /// (1 = the exact resource, the only option today), `scope` the grant scope.
     Allow { option: usize, scope: UnlockScope },
     /// Reject: no reply is written; the turn ends and `/unlock` still works.
     Reject,
 }
 
 /// Same grammar as the permission prompt, unlock-shaped: a number picks the
-/// width option (default 1), a scope letter `s` (session) / `g` (global)
-/// may accompany it in either order, and no letter means once. `r` rejects;
-/// empty input or any junk (unknown letters, out-of-range numbers) is `None`
-/// so the caller re-asks.
-///   `2` → once-width-2 · `s2`/`2s` → session-width-2 · `g` → global-width-1
+/// option (default 1 — the exact resource, the only option), a scope letter
+/// `s` (session) / `g` (global) may accompany it in either order, and no
+/// letter means once. `r` rejects; empty input or any junk (unknown letters,
+/// out-of-range numbers) is `None` so the caller re-asks.
 pub fn parse_unlock_response(input: &str, n_options: usize) -> Option<UnlockAnswer> {
     let s = input.trim().to_lowercase();
     if s == "r" || s == "deny" || s == "reject" {
@@ -65,7 +64,7 @@ pub fn parse_unlock_response(input: &str, n_options: usize) -> Option<UnlockAnsw
         }
     }
 
-    // Number picks the width option. Default 1 (exact). Out-of-range → None.
+    // Number picks the resource option. Default 1 (exact). Out-of-range → None.
     let option = if digits.is_empty() {
         1
     } else {
@@ -116,64 +115,35 @@ mod tests {
     fn parses_number_scope_and_reject_for_the_unlock_prompt() {
         use UnlockAnswer::{Allow, Reject};
         use UnlockScope::{Global, Once, Session};
-        // A number picks the width; no letter = once.
+        // `1` (the exact resource) with no letter = once.
         assert_eq!(
-            parse_unlock_response("1", 3),
+            parse_unlock_response("1", 1),
             Some(Allow {
                 option: 1,
                 scope: Once
             })
         );
+        // Default option is 1 (exact).
         assert_eq!(
-            parse_unlock_response("3", 3),
-            Some(Allow {
-                option: 3,
-                scope: Once
-            })
-        );
-        // Default width is 1.
-        assert_eq!(
-            parse_unlock_response("s", 3),
+            parse_unlock_response("s", 1),
             Some(Allow {
                 option: 1,
                 scope: Session
             })
         );
         assert_eq!(
-            parse_unlock_response("g", 3),
+            parse_unlock_response("g", 1),
             Some(Allow {
                 option: 1,
-                scope: Global
-            })
-        );
-        // Scope letter either order with the number.
-        assert_eq!(
-            parse_unlock_response("s2", 3),
-            Some(Allow {
-                option: 2,
-                scope: Session
-            })
-        );
-        assert_eq!(
-            parse_unlock_response("2s", 3),
-            Some(Allow {
-                option: 2,
-                scope: Session
-            })
-        );
-        assert_eq!(
-            parse_unlock_response("2g", 3),
-            Some(Allow {
-                option: 2,
                 scope: Global
             })
         );
         // Reject.
-        assert_eq!(parse_unlock_response("r", 3), Some(Reject));
-        assert_eq!(parse_unlock_response("reject", 3), Some(Reject));
+        assert_eq!(parse_unlock_response("r", 1), Some(Reject));
+        assert_eq!(parse_unlock_response("reject", 1), Some(Reject));
         // Case/whitespace tolerance, like the permission prompt.
         assert_eq!(
-            parse_unlock_response("  S ", 3),
+            parse_unlock_response("  S ", 1),
             Some(Allow {
                 option: 1,
                 scope: Session
