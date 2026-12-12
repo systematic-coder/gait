@@ -14,6 +14,7 @@ mod config_strict_hand;
 mod detached_run;
 mod exit_codes;
 mod failed_tool_hand;
+mod gait_dir_floor;
 mod gait_min_doc_smoke;
 mod min_composition;
 mod no_daemon_wire;

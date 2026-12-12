@@ -220,6 +220,22 @@ impl Run {
         Self::construct(base, plan, None, &[])
     }
 
+    /// A run whose gait dir sits inside `base`, and `base` is a writable root of
+    /// the sealed shell: the gait dir floor must still hold inside that root.
+    pub(super) fn start_writable_base(plan: HashMap<(Role, usize), Reply>, base: &Path) -> Self {
+        Self::construct_full(base, plan, None, &[], None, Some(base), &[])
+    }
+
+    /// [`Run::start_writable_base`] with `dirs` (relative to the gait dir) created
+    /// before gait starts, so a sealed call has a real target there.
+    pub(super) fn start_writable_base_with_dirs(
+        plan: HashMap<(Role, usize), Reply>,
+        base: &Path,
+        dirs: &[&str],
+    ) -> Self {
+        Self::construct_full(base, plan, None, &[], None, Some(base), dirs)
+    }
+
     pub(super) fn start_args(plan: HashMap<(Role, usize), Reply>, extra_args: &[&str]) -> Self {
         Self::construct(&std::env::temp_dir(), plan, None, extra_args)
     }
@@ -251,6 +267,18 @@ impl Run {
         brain_exe: Option<&Path>,
         extra_args: &[&str],
         config: Option<(&str, &str)>,
+    ) -> Self {
+        Self::construct_full(base, plan, brain_exe, extra_args, config, None, &[])
+    }
+
+    fn construct_full(
+        base: &Path,
+        plan: HashMap<(Role, usize), Reply>,
+        brain_exe: Option<&Path>,
+        extra_args: &[&str],
+        config: Option<(&str, &str)>,
+        sandbox_root: Option<&Path>,
+        dirs: &[&str],
     ) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
         let home = tmp.path().join("home");
@@ -302,6 +330,12 @@ impl Run {
             .unwrap()
             .success());
         fs::write(gd.join("gait.jsonc"), providers_config(model.port)).unwrap();
+        if let Some(root) = sandbox_root {
+            let mut cfg: serde_json::Value =
+                serde_json::from_str(&providers_config(model.port)).unwrap();
+            cfg["sandbox"] = serde_json::json!({"writable": [root.to_str().unwrap()]});
+            fs::write(gd.join("gait.jsonc"), cfg.to_string()).unwrap();
+        }
         if let Some((key, value)) = config {
             let mut set = Command::new(env!("CARGO_BIN_EXE_gait"));
             base(&mut set);
@@ -338,6 +372,9 @@ impl Run {
             .status()
             .unwrap()
             .success());
+        for dir in dirs {
+            fs::create_dir_all(gd.join(dir)).unwrap();
+        }
         let stderr = tmp.path().join("stderr");
         let stdout = tmp.path().join("stdout");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gait"));
