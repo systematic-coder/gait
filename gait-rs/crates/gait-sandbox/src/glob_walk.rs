@@ -14,8 +14,8 @@ use std::error::Error;
 use std::fmt;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
 use std::time::Instant;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -150,32 +150,96 @@ impl From<WalkResult> for Expansion {
     }
 }
 
-/// Split the walk roots into `(stable, fresh)`. A root is stable only if,
-/// after canonicalising every path, it is not equal to, not an ancestor of and
-/// not a descendant of ANY of the writable-like paths. Stable roots cannot
-/// change under the sealed hand, so their walk is cached per session; every
-/// other root is walked fresh each call, exactly as before. A root that
-/// cannot be canonicalised is treated as fresh (never trusted as stable).
+/// Split the walk roots into `(stable, fresh)`.
+///
+/// A root is stable only if, after canonicalising, it is not equal to, not an
+/// ancestor of and not a descendant of ANY of the fresh-guard paths. The
+/// caller must pass as guards every path whose contents a sealed call of ANY
+/// tool in the session could change — not only the current call's writable
+/// paths: the scope's writables, the configured writable grants of the
+/// sandbox config (expanded the same way the shell tool's scope is built from
+/// them: `~/` -> home, `$CODEBASE` -> codebase), the codebase, the gait dir,
+/// /tmp and the per-call TMPDIR's parent. A stable root is served from the
+/// session's walk cache; every other root is walked fresh each call, exactly
+/// as before.
+///
+/// A root that cannot be canonicalised is FRESH, never stable and never
+/// cached: falling back to the uncanonicalised path would let a root that
+/// does not exist yet be cached as an empty walk, hiding everything that
+/// appears inside it later (fail closed).
 pub fn stable_roots(roots: &[PathBuf], writable_like: &[PathBuf]) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let canon = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let writable: Vec<PathBuf> = writable_like.iter().map(|p| canon(p)).collect();
+    let canon = |p: &Path| p.canonicalize().ok();
+    let guards: Vec<PathBuf> = writable_like.iter().filter_map(|p| canon(p)).collect();
     let mut stable = Vec::new();
     let mut fresh = Vec::new();
     for root in roots {
-        let rc = canon(root);
-        let is_stable = rc != Path::new("/")
-            && writable.iter().all(|w| {
-                rc != *w && !rc.starts_with(w) && !w.starts_with(&rc)
-            });
-        if is_stable {
-            stable.push(rc);
-        } else {
-            fresh.push(root.clone());
+        match canon(root) {
+            // Unresolvable root: fresh, never cached (fail closed).
+            None => fresh.push(root.clone()),
+            Some(rc) => {
+                let is_stable = rc != Path::new("/")
+                    && guards
+                        .iter()
+                        .all(|g| rc != *g && !rc.starts_with(g) && !g.starts_with(&rc));
+                if is_stable {
+                    stable.push(rc);
+                } else {
+                    fresh.push(root.clone());
+                }
+            }
         }
     }
     (stable, fresh)
 }
 
+/// The file name for one walk-cache entry: `walk-cache-<hash of key>.json`.
+/// Calls of different tools have different stable roots, so they must not
+/// share one cache file (they would overwrite each other's entry and the
+/// cache would thrash). The key stored inside the file is still checked on
+/// load, so a hash collision only costs a rebuild, never a wrong result.
+/// Any deterministic hash already in the dependency tree will do; this one
+/// is FNV-1a 64.
+pub fn cache_file_name(key: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in key.as_bytes() {
+        hash ^= u64::from(*b);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("walk-cache-{hash:016x}.json")
+}
+
+/// The cache key: the stable root list (sorted, `root:`-prefixed) and the
+/// sorted compiled deny pattern strings of the read side (`r:`-prefixed) and
+/// the write side (`w:`-prefixed), kept in separate groups so that
+/// read=[A]/write=[B] and read=[B]/write=[A] cannot collide, plus the walk
+/// limits. Anything that changes what the walk would produce changes the key.
+pub fn walk_cache_key(
+    stable_roots: &[PathBuf],
+    read_patterns: &[String],
+    write_patterns: &[String],
+    limits: &WalkLimits,
+) -> String {
+    let mut roots: Vec<String> = stable_roots
+        .iter()
+        .map(|p| format!("root:{}", p.to_string_lossy()))
+        .collect();
+    roots.sort();
+    roots.dedup();
+    let mut reads: Vec<String> = read_patterns.iter().map(|p| format!("r:{p}")).collect();
+    reads.sort();
+    reads.dedup();
+    let mut writes: Vec<String> = write_patterns.iter().map(|p| format!("w:{p}")).collect();
+    writes.sort();
+    writes.dedup();
+    format!(
+        "{}\u{1e}{}\u{1e}{}|{}/{}",
+        roots.join("\u{1f}"),
+        reads.join("\u{1f}"),
+        writes.join("\u{1f}"),
+        limits.max_entries,
+        limits.max_millis
+    )
+}
 /// The walk-cache file format: the key the entry was built under plus the
 /// walk result. A key mismatch or any deserialisation failure is a miss.
 #[derive(Debug, Serialize, Deserialize)]
@@ -193,31 +257,6 @@ pub enum CacheOutcome {
     Hit { roots: usize },
 }
 
-/// The cache key: the sorted stable root list, the sorted compiled deny
-/// pattern strings of both sides, and the walk limits. Anything that changes
-/// what the walk would produce changes the key.
-pub fn walk_cache_key(
-    stable_roots: &[PathBuf],
-    read_patterns: &[String],
-    write_patterns: &[String],
-    limits: &WalkLimits,
-) -> String {
-    let mut parts: Vec<String> = stable_roots
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    parts.extend(read_patterns.iter().cloned());
-    parts.extend(write_patterns.iter().cloned());
-    parts.sort();
-    parts.dedup();
-    format!(
-        "{}|{}/{}",
-        parts.join("\u{1f}"),
-        limits.max_entries,
-        limits.max_millis
-    )
-}
-
 /// Serve the walk of the stable roots from the session cache file, or build it
 /// fresh and write the cache. On a miss, `build` runs (a cap hit inside it
 /// fails the call loudly, as today); the result is written to a temp file in
@@ -233,32 +272,44 @@ pub fn load_or_build(
     if let Ok(text) = std::fs::read_to_string(cache_path) {
         if let Ok(cached) = serde_json::from_str::<CachedWalk>(&text) {
             if cached.key == key {
-                return Ok((cached.result, CacheOutcome::Hit { roots: cached.roots }));
+                return Ok((
+                    cached.result,
+                    CacheOutcome::Hit {
+                        roots: cached.roots,
+                    },
+                ));
             }
         }
     }
     let start = Instant::now();
     let result = build()?;
-    // Best-effort write: a failure to cache is not a failure to walk.
+    // Best-effort write: a failure to cache is not a failure to walk. The
+    // result is written to a temp file and renamed, so a reader never sees a
+    // half-written cache.
     if let Some(dir) = cache_path.parent() {
-        let _ = std::fs::create_dir_all(dir);
-        let tmp = dir.join(format!(
-            ".walk-cache-tmp-{}-{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
-        ));
-        if let Ok(text) = serde_json::to_string(&CachedWalk {
-            key: key.to_string(),
-            roots: stable_root_count,
-            result: result.clone(),
-        }) {
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, cache_path);
+        if std::fs::create_dir_all(dir).is_ok() {
+            let tmp = dir.join(format!(
+                ".walk-cache-tmp-{}-{}",
+                std::process::id(),
+                SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0)
+            ));
+            let text = serde_json::to_string(&CachedWalk {
+                key: key.to_string(),
+                roots: stable_root_count,
+                result: result.clone(),
+            });
+            let renamed = match text {
+                Ok(text) => {
+                    std::fs::write(&tmp, text).is_ok() && std::fs::rename(&tmp, cache_path).is_ok()
+                }
+                Err(_) => false,
+            };
+            if !renamed && tmp.exists() && std::fs::remove_file(&tmp).is_err() {
+                // A leftover temp file in the session dir is harmless.
             }
-            let _ = std::fs::remove_file(&tmp);
         }
     }
     Ok((
@@ -376,9 +427,7 @@ fn check_unlistable(unlistable: &[PathBuf], roots: &[PathBuf]) -> Result<(), Wal
         let canon = std::fs::canonicalize(dir).unwrap_or_else(|_| dir.clone());
         for root in roots {
             if root == &canon || root.starts_with(&canon) {
-                return Err(WalkError::UnlistableRoot {
-                    dir: dir.clone(),
-                });
+                return Err(WalkError::UnlistableRoot { dir: dir.clone() });
             }
         }
     }
@@ -403,10 +452,7 @@ pub fn expand_name_denies(
     roots: &[PathBuf],
     limits: &WalkLimits,
 ) -> Result<Expansion, WalkError> {
-    let walk_globs: Vec<&DenyGlob> = globs
-        .iter()
-        .filter(|g| !is_anchored(g.pattern()))
-        .collect();
+    let walk_globs: Vec<&DenyGlob> = globs.iter().filter(|g| !is_anchored(g.pattern())).collect();
     if walk_globs.is_empty() {
         return Ok(Expansion::default());
     }
@@ -552,10 +598,7 @@ pub fn expand_anchored(
     roots: &[PathBuf],
     limits: &WalkLimits,
 ) -> Result<Expansion, WalkError> {
-    let anchored: Vec<&DenyGlob> = globs
-        .iter()
-        .filter(|g| is_anchored(g.pattern()))
-        .collect();
+    let anchored: Vec<&DenyGlob> = globs.iter().filter(|g| is_anchored(g.pattern())).collect();
     if anchored.is_empty() {
         return Ok(Expansion::default());
     }
@@ -917,9 +960,12 @@ mod tests {
             p.set_mode(0o755);
             p
         });
-        let err =
-            expand_name_denies(&globs(&["**/.env"]), &[root.clone()], &WalkLimits::default())
-                .unwrap_err();
+        let err = expand_name_denies(
+            &globs(&["**/.env"]),
+            &[root.clone()],
+            &WalkLimits::default(),
+        )
+        .unwrap_err();
         match err {
             WalkError::UnlistableRoot { ref dir } => {
                 assert_eq!(dir, &root);
@@ -944,9 +990,7 @@ mod tests {
         // would hit the cap and fail; instead it must succeed and deny the
         // one matching file.
         let res = expand_anchored(
-            &globs(&[
-                format!("{}/.gait-*/auth.json", home.display()).as_str(),
-            ]),
+            &globs(&[format!("{}/.gait-*/auth.json", home.display()).as_str()]),
             &[],
             &WalkLimits {
                 max_entries: 99,
@@ -1025,12 +1069,8 @@ mod tests {
         // a `**/.env` under it is not denied by the tree walk. Only anchored
         // `~/...` globs reach into the home, via `expand_anchored`.
         let granted = tmp().1;
-        let res = expand_name_denies(
-            &globs(&["**/.env"]),
-            &[granted],
-            &WalkLimits::default(),
-        )
-        .unwrap();
+        let res =
+            expand_name_denies(&globs(&["**/.env"]), &[granted], &WalkLimits::default()).unwrap();
         assert!(
             !res.denied.contains(&home.join(".env")),
             "the home tree must not be walked when it is not a granted root: {:?}",
@@ -1084,11 +1124,20 @@ mod tests {
         let cache = r.join("cache.json");
         let stable = vec![r.join("stable")];
         let g = globs(&["**/.env"]);
-        let key_a = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
-        let key_b = walk_cache_key(&stable, &["**/.jwk".to_string()], &[], &WalkLimits::default());
-        let build = || {
-            expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
-        };
+        let key_a = walk_cache_key(
+            &stable,
+            &["**/.env".to_string()],
+            &[],
+            &WalkLimits::default(),
+        );
+        let key_b = walk_cache_key(
+            &stable,
+            &["**/.jwk".to_string()],
+            &[],
+            &WalkLimits::default(),
+        );
+        let build =
+            || expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from);
         let (first, outcome_a) = load_or_build(&cache, &key_a, 1, build).unwrap();
         assert!(matches!(outcome_a, CacheOutcome::Built { .. }));
         // The same key is a hit; the file is not rewritten.
@@ -1111,20 +1160,23 @@ mod tests {
         fs::write(&cache, "not json at all {{{").unwrap();
         let stable = vec![r.join("stable")];
         let g = globs(&["**/.env"]);
-        let key = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
-        let (res, outcome) =
-            load_or_build(&cache, &key, 1, || {
-                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
-            })
-            .unwrap();
+        let key = walk_cache_key(
+            &stable,
+            &["**/.env".to_string()],
+            &[],
+            &WalkLimits::default(),
+        );
+        let (res, outcome) = load_or_build(&cache, &key, 1, || {
+            expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+        })
+        .unwrap();
         assert!(matches!(outcome, CacheOutcome::Built { .. }));
         assert_eq!(res.denied, Vec::<PathBuf>::new());
         // The rewrite fixed the file: the next call is a hit.
-        let (_again, outcome2) =
-            load_or_build(&cache, &key, 1, || {
-                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
-            })
-            .unwrap();
+        let (_again, outcome2) = load_or_build(&cache, &key, 1, || {
+            expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+        })
+        .unwrap();
         assert!(matches!(outcome2, CacheOutcome::Hit { .. }));
     }
 
@@ -1136,12 +1188,16 @@ mod tests {
         let cache = r.join("cache.json");
         let stable = vec![r.join("stable")];
         let g = globs(&["**/.env"]);
-        let key = walk_cache_key(&stable, &["**/.env".to_string()], &[], &WalkLimits::default());
-        let (first, first_outcome) =
-            load_or_build(&cache, &key, 1, || {
-                expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
-            })
-            .unwrap();
+        let key = walk_cache_key(
+            &stable,
+            &["**/.env".to_string()],
+            &[],
+            &WalkLimits::default(),
+        );
+        let (first, first_outcome) = load_or_build(&cache, &key, 1, || {
+            expand_name_denies(&g, &stable, &WalkLimits::default()).map(WalkResult::from)
+        })
+        .unwrap();
         assert!(
             matches!(first_outcome, CacheOutcome::Built { .. }),
             "the first call must build: {first_outcome:?}"
@@ -1149,11 +1205,10 @@ mod tests {
         assert_eq!(first.denied, vec![r.join("stable/.env")]);
         // The second call reports a hit (the note line the hand prints comes
         // from this outcome); the walk itself is not run again.
-        let (_second, second_outcome) =
-            load_or_build(&cache, &key, 1, || {
-                panic!("the stable walk must not run again on a cache hit");
-            })
-            .unwrap();
+        let (_second, second_outcome) = load_or_build(&cache, &key, 1, || {
+            panic!("the stable walk must not run again on a cache hit");
+        })
+        .unwrap();
         assert!(
             matches!(second_outcome, CacheOutcome::Hit { .. }),
             "the second call must be a hit: {second_outcome:?}"
@@ -1165,10 +1220,7 @@ mod tests {
         let (_d, r) = tmp();
         fs::create_dir_all(r.join("w")).unwrap();
         fs::create_dir_all(r.join("ro")).unwrap();
-        let (stable, fresh) = stable_roots(
-            &[r.join("w"), r.join("ro")],
-            &[r.join("w")],
-        );
+        let (stable, fresh) = stable_roots(&[r.join("w"), r.join("ro")], &[r.join("w")]);
         assert_eq!(stable, vec![r.join("ro")]);
         assert_eq!(fresh, vec![r.join("w")]);
     }
@@ -1180,6 +1232,7 @@ mod tests {
         // under a writable `~` is not stable either.
         fs::create_dir_all(r.join("var/tmp")).unwrap();
         fs::create_dir_all(r.join("home/.config")).unwrap();
+        fs::create_dir_all(r.join("elsewhere")).unwrap();
         let (stable, fresh) = stable_roots(
             &[r.join("var"), r.join("home/.config"), r.join("elsewhere")],
             &[r.join("var/tmp"), r.join("home")],
@@ -1204,12 +1257,79 @@ mod tests {
         let g = globs(&["**/.env"]);
         let res = expand_name_denies(&g, &stable, &WalkLimits::default()).unwrap();
         assert!(
-            !res
-                .denied
-                .iter()
-                .any(|p| p.starts_with(r.join("w"))),
+            !res.denied.iter().any(|p| p.starts_with(r.join("w"))),
             "the symlink into the writable tree must not be followed: {:?}",
             res.denied
+        );
+    }
+
+    #[test]
+    fn a_root_that_cannot_be_resolved_is_walked_fresh() {
+        // A root that does not exist cannot be canonicalised: caching it
+        // would store an empty walk and hide everything that appears inside
+        // it later, so it must come back fresh, never stable.
+        let (_d, r) = tmp();
+        let (stable, fresh) = stable_roots(&[r.join("does-not-exist")], &[]);
+        assert!(
+            stable.is_empty(),
+            "an unresolvable root must not be stable: {stable:?}"
+        );
+        assert_eq!(fresh, vec![r.join("does-not-exist")]);
+    }
+
+    #[test]
+    fn read_and_write_patterns_do_not_collide_in_the_key() {
+        let roots = vec![PathBuf::from("/x")];
+        let a = walk_cache_key(
+            &roots,
+            &["**/a".to_string()],
+            &["**/b".to_string()],
+            &WalkLimits::default(),
+        );
+        let b = walk_cache_key(
+            &roots,
+            &["**/b".to_string()],
+            &["**/a".to_string()],
+            &WalkLimits::default(),
+        );
+        assert_ne!(
+            a, b,
+            "read=[A]/write=[B] and read=[B]/write=[A] must not collide"
+        );
+    }
+
+    #[test]
+    fn stable_roots_never_include_a_guard_path_or_its_ancestors_or_descendants() {
+        let (_d, r) = tmp();
+        fs::create_dir_all(r.join("guard/sub")).unwrap();
+        fs::create_dir_all(r.join("guard/sub/inside")).unwrap();
+        // The guard itself exists here; an ANCESTOR of the guard is `r/guard`.
+        fs::create_dir_all(r.join("elsewhere")).unwrap();
+        let guard = r.join("guard/sub");
+        let (stable, fresh) = stable_roots(
+            &[
+                guard.clone(),
+                r.join("guard/sub/inside"),
+                r.join("guard"),
+                r.join("elsewhere"),
+            ],
+            &[guard],
+        );
+        assert_eq!(
+            stable,
+            vec![r.join("elsewhere")],
+            "only a root unrelated to every guard is stable: {stable:?}"
+        );
+        let mut fresh_sorted = fresh.clone();
+        fresh_sorted.sort();
+        assert_eq!(
+            fresh_sorted,
+            vec![
+                r.join("guard"),
+                r.join("guard/sub"),
+                r.join("guard/sub/inside"),
+            ],
+            "a guard path, something inside it and something containing it are all fresh"
         );
     }
 }

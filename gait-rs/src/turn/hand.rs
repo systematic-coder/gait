@@ -299,6 +299,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             &config.codebase,
             &config.gait_dir,
             &config.session,
+            &local_config.sandbox,
             &gait_sandbox::glob_walk::WalkLimits::default(),
         ) {
             Ok(expanded) => expanded,
@@ -795,6 +796,45 @@ impl From<gait_sandbox::glob_walk::WalkError> for NameDenyWalkCapped {
     }
 }
 
+/// The paths whose contents a sealed call of ANY tool in the session could
+/// change, so a tree holding or inside one is never served from the walk
+/// cache: this scope's writables, the sandbox config's writable grants (tool
+/// independent; `~/` and `$CODEBASE` expanded as the shell tool's scope does),
+/// the codebase, the gait dir, /tmp and the parent of the per-call TMPDIR.
+#[cfg(target_os = "linux")]
+fn fresh_guards(
+    scope: &crate::sandbox::SandboxScope,
+    sandbox_cfg: &gait_types::config::SandboxConfig,
+    codebase: &Path,
+    gait_dir: &Path,
+) -> Vec<PathBuf> {
+    let home = gait_sandbox::sandbox::ceiling::native_home().unwrap_or_default();
+    let expand = |p: &String| -> PathBuf {
+        if let Some(rest) = p.strip_prefix("$CODEBASE/") {
+            codebase.join(rest)
+        } else if p == "$CODEBASE" {
+            codebase.to_path_buf()
+        } else if let Some(rest) = p.strip_prefix("~/") {
+            home.join(rest)
+        } else if p == "~" {
+            home.clone()
+        } else {
+            PathBuf::from(p)
+        }
+    };
+    let mut guards: Vec<PathBuf> = scope.writable.clone();
+    guards.extend(sandbox_cfg.writable.iter().map(&expand));
+    guards.push(codebase.to_path_buf());
+    guards.push(gait_dir.to_path_buf());
+    guards.push(PathBuf::from("/tmp"));
+    if let Some(tmpdir) = std::env::var_os("TMPDIR") {
+        if let Some(parent) = Path::new(&tmpdir).parent() {
+            guards.push(parent.to_path_buf());
+        }
+    }
+    guards
+}
+
 /// Linux pre-seal step: expand the scope's deny globs into exact paths by
 /// walking the granted trees (plus the codebase, the gait dir and `$HOME`),
 /// and seal with the expanded clone. The file tools (`read`, `write`,
@@ -812,6 +852,7 @@ fn expand_scope_name_denies_for_seal(
     codebase: &Path,
     gait_dir: &Path,
     session: &str,
+    sandbox_cfg: &gait_types::config::SandboxConfig,
     limits: &gait_sandbox::glob_walk::WalkLimits,
 ) -> Result<crate::sandbox::SandboxScope, NameDenyWalkCapped> {
     #[cfg(target_os = "linux")]
@@ -904,23 +945,39 @@ fn expand_scope_name_denies_for_seal(
         // writable bind mount) is not denied by name until the NEXT session.
         // The sealed hand itself cannot create one. Anchored credential denies
         // are unaffected (they never walk).
-        let (stable, fresh_roots) = stable_roots(&roots, &scope.writable);
+        // The fresh guards: every path whose contents a sealed call of ANY
+        // tool in this session could change. Not just this call's writables
+        // (a grep's scope has none, but a later shell call in the same
+        // session can create files): the codebase, the gait dir, /tmp, the
+        // per-call TMPDIR's parent, and the configured writable grants of the
+        // sandbox config — tool-independent — expanded the same way the shell
+        // tool's scope is built from them (`~/` -> home, `$CODEBASE` ->
+        // codebase).
+        let guards = fresh_guards(scope, sandbox_cfg, codebase, gait_dir);
+        let (stable, fresh_roots) = stable_roots(&roots, &guards);
         let mut merged: Option<gait_sandbox::glob_walk::WalkResult> = None;
         if !stable.is_empty() && !read_globs.is_empty() {
-            // <gait dir>/.active/<session>/walk-cache.json. A missing dir (a
-            // call with no session dir yet) or an unreadable/unwritable cache
-            // is never an error and never a skipped walk: `load_or_build`
-            // walks fresh and carries on.
-            let cache_path = gait_dir
-                .join(".active")
-                .join(session)
-                .join("walk-cache.json");
+            // <gait dir>/.active/<session>/walk-cache-<hash of key>.json —
+            // one file per key, so calls of different tools (different stable
+            // roots) do not overwrite each other's entry and thrash the
+            // cache. A missing dir (a call with no session dir yet) or an
+            // unreadable/unwritable cache is never an error and never a
+            // skipped walk: `load_or_build` walks fresh and carries on.
+            //
+            // A sealed call cannot poison this cache: the session dir sits
+            // under the gait dir, which a sealed hand cannot write (only its
+            // own outputs dir is carved back in), so no integrity check is
+            // needed.
             let key = walk_cache_key(
                 &stable,
                 &gait_sandbox::glob_walk::tree_walk_patterns(&read_globs),
                 &gait_sandbox::glob_walk::tree_walk_patterns(&write_globs),
                 limits,
             );
+            let cache_path = gait_dir
+                .join(".active")
+                .join(session)
+                .join(gait_sandbox::glob_walk::cache_file_name(&key));
             let read_globs_ref = &read_globs;
             let stable_ref = &stable;
             let limits_ref = limits;
@@ -950,8 +1007,7 @@ fn expand_scope_name_denies_for_seal(
             let mut read_exp = match &merged {
                 Some(cached) => {
                     let mut exp: gait_sandbox::glob_walk::Expansion = cached.clone().into();
-                    let fresh_exp =
-                        expand_name_denies(&read_globs, &fresh_roots, limits)?;
+                    let fresh_exp = expand_name_denies(&read_globs, &fresh_roots, limits)?;
                     exp.denied.extend(fresh_exp.denied);
                     exp.unlistable.extend(fresh_exp.unlistable);
                     exp.denied.sort();
@@ -973,8 +1029,7 @@ fn expand_scope_name_denies_for_seal(
                 match &merged {
                     Some(cached) => {
                         let mut exp: gait_sandbox::glob_walk::Expansion = cached.clone().into();
-                        let fresh_exp =
-                            expand_name_denies(&write_globs, &fresh_roots, limits)?;
+                        let fresh_exp = expand_name_denies(&write_globs, &fresh_roots, limits)?;
                         exp.denied.extend(fresh_exp.denied);
                         exp.unlistable.extend(fresh_exp.unlistable);
                         exp.denied.sort();
@@ -1684,7 +1739,9 @@ mod tests {
             subpaths: vec![base.path().join("SECRETS")],
             globs: vec![],
         };
-        assert!(classify_denial_by_path(&base.path().join("secrets/x"), &deny_upper, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&base.path().join("secrets/x"), &deny_upper, &[]).is_some()
+        );
 
         // (c) deny glob on the directory: wrong-case spelling of the target is denied.
         let deny_glob = DenyPolicy {
@@ -1698,7 +1755,9 @@ mod tests {
             subpaths: vec![],
             globs: vec!["**/secret.env".to_string()],
         };
-        assert!(classify_denial_by_path(&base.path().join("SECRET.ENV"), &deny_file, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&base.path().join("SECRET.ENV"), &deny_file, &[]).is_some()
+        );
     }
 
     #[cfg(unix)]
@@ -1780,7 +1839,8 @@ mod tests {
             "a direct child of the matched directory is denied"
         );
         assert!(
-            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob, &[]).is_some(),
+            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob, &[])
+                .is_some(),
             "a grandchild of the matched directory is denied"
         );
         assert!(
@@ -1809,7 +1869,8 @@ mod tests {
         };
 
         assert!(
-            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob, &[]).is_some(),
+            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob, &[])
+                .is_some(),
             "the symlinked spelling of the target is denied"
         );
         assert!(
@@ -1817,7 +1878,9 @@ mod tests {
                 .is_some(),
             "the canonical spelling of the target is denied"
         );
-        assert!(classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob, &[]).is_none());
+        assert!(
+            classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob, &[]).is_none()
+        );
     }
 
     #[test]
@@ -1899,7 +1962,9 @@ mod tests {
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write, &[]).is_some());
         // The whole gait dir is denied, not only its config file.
-        assert!(classify_denial_by_path(&dir.path().join("processes.jsonl"), &write, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&dir.path().join("processes.jsonl"), &write, &[]).is_some()
+        );
         let outside = tempfile::TempDir::new().unwrap();
         assert!(classify_denial_by_path(&outside.path().join("notes.txt"), &write, &[]).is_none());
     }
@@ -2120,7 +2185,9 @@ mod tests {
             classify_denial_by_path(&key, &write, &[]).is_some(),
             "write of machine dir must be denied"
         );
-        assert!(classify_denial_by_path(&machine.path().join("enrolments.json"), &read, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&machine.path().join("enrolments.json"), &read, &[]).is_some()
+        );
     }
 
     #[tokio::test]
@@ -2388,6 +2455,7 @@ mod tests {
             &root,
             ws.path(),
             "s1",
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("a small tempdir walk must not hit any cap");
@@ -2398,23 +2466,39 @@ mod tests {
         );
     }
 
+    /// A readable system tree (never a temp dir) and the name of one file in it.
+    #[cfg(target_os = "linux")]
+    fn stable_system_tree() -> (PathBuf, String) {
+        let root = ["/usr/share/zoneinfo", "/usr/share/doc", "/usr/include"]
+            .into_iter()
+            .map(PathBuf::from)
+            .find(|p| p.is_dir())
+            .expect("a system tree to use as the stable root");
+        let name = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .find(|e| e.path().is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .expect("a regular file in the system tree");
+        (root.canonicalize().unwrap(), name)
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn a_cached_stable_walk_gives_the_same_denies_as_a_full_walk() {
-        // A temp tree with a read-only (stable) part and a writable part.
+        // A real system tree is the stable part (a temp tree never is: temp is
+        // a fresh guard); a temp tree is the writable part.
+        let (sys_root, sys_name) = stable_system_tree();
         let ws = tempfile::TempDir::new().unwrap();
         let root = ws.path().canonicalize().unwrap();
-        std::fs::create_dir_all(root.join("stable/a/b")).unwrap();
-        std::fs::write(root.join("stable/a/b/.env"), "s").unwrap();
-        std::fs::write(root.join("stable/top.jwk"), "s").unwrap();
         std::fs::create_dir_all(root.join("w")).unwrap();
         std::fs::write(root.join("w/.env"), "s").unwrap();
         let deny = DenyPolicy {
             subpaths: vec![],
-            globs: vec!["**/.env".to_string(), "**/*.jwk".to_string()],
+            globs: vec!["**/.env".to_string(), format!("**/{sys_name}")],
         };
         let scope = SandboxScope {
-            readable: vec![root.clone()],
+            readable: vec![root.clone(), sys_root.clone()],
             writable: vec![root.join("w")],
             read_deny: deny.clone(),
             write_deny: deny.clone(),
@@ -2424,26 +2508,32 @@ mod tests {
         // must be built anyway (never a skipped walk, never an error).
         let gait_dir = ws.path().join("gait");
         let session = "s1";
-        let cache_path = gait_dir.join(".active").join(session).join("walk-cache.json");
-        assert!(!cache_path.exists());
+        let session_dir = gait_dir.join(".active").join(session);
+        // The old shared cache file is gone: each key gets its own file.
+        let old_cache = session_dir.join("walk-cache.json");
+        assert!(!old_cache.exists());
         let sealed = expand_scope_name_denies_for_seal(
             "shell",
             &scope,
             &root,
             &gait_dir,
             session,
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("a small temp tree walk must not hit any cap");
         assert!(
-            cache_path.exists(),
-            "the cache file must be written on a build"
+            std::fs::read_dir(&session_dir)
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .any(|e| e.file_name().to_string_lossy().starts_with("walk-cache-")),
+            "a per-key cache file must be written on a build"
         );
         // The cached result equals what a full fresh walk of every root
         // produces: the reference run uses a different gait dir and session,
         // so its cache has never been built and its walk is fully fresh.
         let fresh_scope = SandboxScope {
-            readable: vec![root.clone()],
+            readable: vec![root.clone(), sys_root.clone()],
             writable: vec![root.join("w")],
             read_deny: deny.clone(),
             write_deny: deny,
@@ -2455,6 +2545,7 @@ mod tests {
             &root,
             &ws.path().join("fresh-gait"),
             "fresh-session",
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .unwrap();
@@ -2469,8 +2560,8 @@ mod tests {
             "a cached stable walk must deny exactly what a full walk denies"
         );
         assert!(
-            cached_denies.contains(&root.join("stable/a/b/.env")),
-            "the stable tree's match must be denied: {cached_denies:?}"
+            cached_denies.iter().any(|d| d.starts_with(&sys_root)),
+            "the stable tree match must be denied: {cached_denies:?}"
         );
         assert!(
             cached_denies.contains(&root.join("w/.env")),
@@ -2484,6 +2575,7 @@ mod tests {
             &root,
             &gait_dir,
             session,
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .unwrap();
@@ -2491,6 +2583,65 @@ mod tests {
         second_denies.sort();
         second_denies.dedup();
         assert_eq!(second_denies, cached_denies);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_read_only_call_walks_the_codebase_fresh() {
+        // A read-only call (grep) has an empty `scope.writable`; the codebase,
+        // the gait dir and temp must STILL be fresh guards: a later shell call
+        // in the same session can create files there, and a grep that served
+        // them from the cache would never see the new name denies.
+        let scope = SandboxScope {
+            writable: vec![],
+            ..SandboxScope::default()
+        };
+        let codebase = PathBuf::from("/work/code");
+        let gait_dir = PathBuf::from("/work/gait");
+        let guards = fresh_guards(
+            &scope,
+            &gait_types::config::SandboxConfig::default(),
+            &codebase,
+            &gait_dir,
+        );
+        assert!(guards.contains(&codebase), "{guards:?}");
+        assert!(guards.contains(&gait_dir), "{guards:?}");
+        assert!(guards.contains(&PathBuf::from("/tmp")), "{guards:?}");
+        // The guards keep those trees out of the stable part, whatever the
+        // call's own writables are.
+        let (stable, fresh) = gait_sandbox::glob_walk::stable_roots(
+            &[codebase.clone(), gait_dir.clone(), PathBuf::from("/usr")],
+            &guards,
+        );
+        assert!(
+            !stable.contains(&codebase) && !stable.contains(&gait_dir),
+            "{stable:?}"
+        );
+        // Nonexistent test paths cannot canonicalize, so they are fresh too.
+        assert!(
+            fresh.contains(&codebase) && fresh.contains(&gait_dir),
+            "{fresh:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_config_writable_grants_are_fresh_guards_for_every_tool() {
+        let cfg = gait_types::config::SandboxConfig {
+            writable: vec!["$CODEBASE/out".to_string(), "/srv/share".to_string()],
+            ..Default::default()
+        };
+        let guards = fresh_guards(
+            &SandboxScope::default(),
+            &cfg,
+            Path::new("/work/code"),
+            Path::new("/work/gait"),
+        );
+        assert!(
+            guards.contains(&PathBuf::from("/work/code/out")),
+            "{guards:?}"
+        );
+        assert!(guards.contains(&PathBuf::from("/srv/share")), "{guards:?}");
     }
 
     #[cfg(target_os = "linux")]
@@ -2517,6 +2668,7 @@ mod tests {
             &root,
             ws.path(),
             "s1",
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .unwrap();
@@ -2548,6 +2700,7 @@ mod tests {
             &root,
             ws.path(),
             "s1",
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits {
                 max_entries: 1,
                 max_millis: 5_000,
@@ -2608,6 +2761,7 @@ mod tests {
             &root,
             ws.path(),
             "s1",
+            &gait_types::config::SandboxConfig::default(),
             &gait_sandbox::glob_walk::WalkLimits::default(),
         )
         .expect("an unlistable directory must not fail the call");

@@ -223,7 +223,15 @@ impl Run {
     /// A run whose gait dir sits inside `base`, and `base` is a writable root of
     /// the sealed shell: the gait dir floor must still hold inside that root.
     pub(super) fn start_writable_base(plan: HashMap<(Role, usize), Reply>, base: &Path) -> Self {
-        Self::construct_full(base, plan, None, &[], None, Some(base), &[])
+        Self::construct_full(
+            base,
+            plan,
+            None,
+            &[],
+            None,
+            Some(serde_json::json!({"writable": [base.to_str().unwrap()]})),
+            &[],
+        )
     }
 
     /// [`Run::start_writable_base`] with `dirs` (relative to the gait dir) created
@@ -233,7 +241,31 @@ impl Run {
         base: &Path,
         dirs: &[&str],
     ) -> Self {
-        Self::construct_full(base, plan, None, &[], None, Some(base), dirs)
+        Self::construct_full(
+            base,
+            plan,
+            None,
+            &[],
+            None,
+            Some(serde_json::json!({"writable": [base.to_str().unwrap()]})),
+            dirs,
+        )
+    }
+
+    /// A run whose gait.jsonc `sandbox` section is `sandbox` (readable, writable, deny).
+    pub(super) fn start_with_sandbox(
+        plan: HashMap<(Role, usize), Reply>,
+        sandbox: serde_json::Value,
+    ) -> Self {
+        Self::construct_full(
+            &std::env::temp_dir(),
+            plan,
+            None,
+            &[],
+            None,
+            Some(sandbox),
+            &[],
+        )
     }
 
     pub(super) fn start_args(plan: HashMap<(Role, usize), Reply>, extra_args: &[&str]) -> Self {
@@ -277,7 +309,7 @@ impl Run {
         brain_exe: Option<&Path>,
         extra_args: &[&str],
         config: Option<(&str, &str)>,
-        sandbox_root: Option<&Path>,
+        sandbox: Option<serde_json::Value>,
         dirs: &[&str],
     ) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
@@ -330,10 +362,10 @@ impl Run {
             .unwrap()
             .success());
         fs::write(gd.join("gait.jsonc"), providers_config(model.port)).unwrap();
-        if let Some(root) = sandbox_root {
+        if let Some(sandbox) = sandbox {
             let mut cfg: serde_json::Value =
                 serde_json::from_str(&providers_config(model.port)).unwrap();
-            cfg["sandbox"] = serde_json::json!({"writable": [root.to_str().unwrap()]});
+            cfg["sandbox"] = sandbox;
             fs::write(gd.join("gait.jsonc"), cfg.to_string()).unwrap();
         }
         if let Some((key, value)) = config {

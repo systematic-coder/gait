@@ -686,11 +686,13 @@ pub async fn run_tool_as_spine(
     tmark!("hand_waited");
     // The hand's own phase timing goes to its stderr, which the spine captures;
     // re-emit just those lines so one run yields the whole table.
-    if timing {
-        for line in String::from_utf8_lossy(&out.stderr).lines() {
-            if line.starts_with("[timing]") {
-                crate::err_line!("{line}");
-            }
+    // The walk cache's built/hit note is re-emitted on every call: it is the
+    // observable that tests (and a reader of the stream) use to see whether a
+    // sealed call re-walked the stable trees.
+    for line in String::from_utf8_lossy(&out.stderr).lines() {
+        let walk_cache_note = line.contains("gait.sandbox.walk_cache:");
+        if walk_cache_note || (timing && line.starts_with("[timing]")) {
+            crate::err_line!("{line}");
         }
     }
     let exit_detail = format!(
