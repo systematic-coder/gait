@@ -52,6 +52,8 @@ fn line_of(span: proc_macro2::Span) -> usize {
 /// a cfg(test)-shaped gate, recursively.
 /// Whether a cfg body expression is a cfg(test)-shaped gate: `test`,
 /// `all(test, ..)` or `all(.., test)` — but not `test_foo` or `testing`.
+/// `all(test, ..)` parses as a CALL whose callee is the one-segment path
+/// `all`, with `test` among its ARGUMENTS (not as a two-segment callee).
 fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
     match expr {
         syn::Expr::Paren(inner) => expr_is_cfg_test(&inner.expr),
@@ -69,7 +71,9 @@ fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
-            segments.len() == 2 && segments[0] == "all" && segments[1] == "test"
+            let callee_is_all = segments.last().map(String::as_str) == Some("all")
+                && segments.len() <= 2;
+            callee_is_all && call.args.iter().any(expr_is_cfg_test)
         }
         syn::Expr::Path(p) => p.path.is_ident("test"),
         _ => false,
@@ -209,12 +213,8 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
     let parsed: syn::File = match syn::parse_str(&file_source) {
         Ok(f) => f,
         Err(e) => {
-            // Fail closed: a real file syn cannot parse is not silently
-            // skipped. Only the planted-snippet wrap is lenient — its
-            // failure means the source was never Rust to begin with.
-            if is_snippet {
-                return Vec::new();
-            }
+            // Fail closed: ANY source — snippet-wrapped or not — that syn
+            // cannot parse is not silently skipped.
             panic!("{path_label}: source does not parse: {e}");
         }
     };
@@ -301,6 +301,30 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
                 _ => false,
             }
         }
+        /// Visit the children of a DIRECT closing-build argument of a
+        /// `run_result::State::{Complete,Cancelled,Failed}` call. The node
+        /// itself is exempt, but everything inside it is scanned normally
+        /// (a nested build is flagged).
+        fn visit_direct_arg(&mut self, arg: &syn::Expr) {
+            match arg {
+                syn::Expr::Struct(e) => {
+                    for field in e.fields.iter() {
+                        self.visit_expr(&field.expr);
+                    }
+                    if let Some(rest) = &e.rest {
+                        self.visit_expr(rest);
+                    }
+                }
+                syn::Expr::Call(c) => {
+                    self.visit_expr(&c.func);
+                    for inner in &c.args {
+                        self.visit_expr(inner);
+                    }
+                }
+                syn::Expr::Path(_) => {} // a bare path has no children
+                _ => self.visit_expr(arg),
+            }
+        }
         fn line_is_test(&self, line: usize) -> bool {
             self.is_test_file
                 || self
@@ -333,6 +357,18 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
                 if segment_is_closing(self.imports, &seg) {
                     let span = path.segments.last().unwrap().ident.span();
                     self.flag(&seg, span);
+                }
+            }
+        }
+        /// A fn returning `CloseRun` outside run_machine.rs is a closer,
+        /// whichever kind of fn it is (item, impl method, trait method,
+        /// closure).
+        fn returns_close_run(&mut self, ret: &syn::ReturnType, span: proc_macro2::Span) {
+            if let syn::ReturnType::Type(_, ty) = ret {
+                if let syn::Type::Path(tp) = ty.as_ref() {
+                    if last_segment(&tp.path).as_deref() == Some("CloseRun") {
+                        self.flag_close_run("fn returns `CloseRun`", span);
+                    }
                 }
             }
         }
@@ -394,7 +430,10 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
                     let _pats = syn::Pat::parse_multi_with_leading_vert(input)?;
                     if input.peek(syn::Token![if]) {
                         input.parse::<syn::Token![if]>()?;
-                        let _guard: syn::Expr = input.parse()?;
+                        let guard: syn::Expr = input.parse()?;
+                        // A guard expression is scanned too: a closing build
+                        // hidden in `matches!(.., .. if guard)` is flagged.
+                        self.visit_expr(&guard);
                     }
                     Ok(expr)
                 });
@@ -464,14 +503,17 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
             }
             if Self::is_state_ctor_call(&i.func) {
                 // The narrow `RunResult` allowance: a closing-kind build is
-                // allowed only as the DIRECT argument; anything deeper is
-                // visited normally (and flagged).
+                // allowed only as the DIRECT argument — and only that ONE
+                // node is exempt. Its children are scanned normally, so a
+                // build hidden inside it (e.g. `State::Complete(
+                // run_complete(g(pb::RunFailed { .. })))`) is still flagged.
                 self.visit_expr(&i.func);
                 for arg in &i.args {
                     if self.direct_closing_build(arg) {
-                        continue;
+                        self.visit_direct_arg(arg);
+                    } else {
+                        self.visit_expr(arg);
                     }
-                    self.visit_expr(arg);
                 }
                 return;
             }
@@ -487,21 +529,25 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
             self.visit_macro_body(&i.mac, syn::spanned::Spanned::span(i));
         }
         fn visit_item_fn(&mut self, i: &syn::ItemFn) {
-            // A fn returning `CloseRun` outside run_machine.rs is a closer.
-            if let syn::ReturnType::Type(_, ty) = &i.sig.output {
-                if let syn::Type::Path(tp) = ty.as_ref() {
-                    if last_segment(&tp.path).as_deref() == Some("CloseRun") {
-                        self.flag_close_run("fn returns `CloseRun`", i.sig.fn_token.span());
-                    }
-                }
-            }
+            self.returns_close_run(&i.sig.output, i.sig.fn_token.span());
             visit::visit_item_fn(self, i);
         }
-        fn visit_pat_struct(&mut self, i: &syn::PatStruct) {
-            if last_segment(&i.path).as_deref() == Some("CloseRun") {
-                self.flag_close_run("CloseRun { .. }", i.path.span());
+        fn visit_impl_item_fn(&mut self, i: &syn::ImplItemFn) {
+            // `impl` methods returning `CloseRun` are closers too.
+            self.returns_close_run(&i.sig.output, i.sig.fn_token.span());
+            visit::visit_impl_item_fn(self, i);
+        }
+        fn visit_trait_item_fn(&mut self, i: &syn::TraitItemFn) {
+            if !matches!(i.sig.output, syn::ReturnType::Default) {
+                self.returns_close_run(&i.sig.output, i.sig.fn_token.span());
             }
-            visit::visit_pat_struct(self, i);
+            visit::visit_trait_item_fn(self, i);
+        }
+        fn visit_expr_closure(&mut self, i: &syn::ExprClosure) {
+            if let syn::ReturnType::Type(_, _) = &i.output {
+                self.returns_close_run(&i.output, i.output.span());
+            }
+            visit::visit_expr_closure(self, i);
         }
     }
 
@@ -621,23 +667,22 @@ fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
     // file `foo.rs` hosts submodules under `foo/`.
     let owns_dir = matches!(stem, "mod" | "lib" | "main");
 
-    fn resolve(mod_name: &str, dir: &Path, owns_dir: bool) -> Option<PathBuf> {
-        if owns_dir {
-            let direct = dir.join(format!("{mod_name}.rs"));
-            if direct.is_file() {
-                return Some(direct);
-            }
-            let nested = dir.join(mod_name).join("mod.rs");
-            nested.is_file().then_some(nested)
+    /// Resolve a `mod name;` child of the file at `dir` with stem `stem`.
+    /// A `mod.rs` / `lib.rs` / `main.rs` owns its directory: children live
+    /// in `dir`. A named module file `foo.rs` hosts its submodules under
+    /// `dir/foo/` — that is what the parent's STEM is for.
+    fn resolve(mod_name: &str, dir: &Path, owns_dir: bool, stem: &str) -> Option<PathBuf> {
+        let base = if owns_dir {
+            dir.to_path_buf()
         } else {
-            let sub = dir.join(mod_name);
-            let direct = sub.join(format!("{mod_name}.rs"));
-            if direct.is_file() {
-                return Some(direct);
-            }
-            let nested = sub.join("mod.rs");
-            nested.is_file().then_some(nested)
+            dir.join(stem)
+        };
+        let direct = base.join(format!("{mod_name}.rs"));
+        if direct.is_file() {
+            return Some(direct);
         }
+        let nested = base.join(mod_name).join("mod.rs");
+        nested.is_file().then_some(nested)
     }
 
     fn walk_items(
@@ -667,26 +712,36 @@ fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
             });
             match &m.content {
                 Some((_, inner)) => {
-                    // An inline module extends the directory used to resolve
-                    // nested `mod y;` / `#[path]` declarations (a named
-                    // module file hosts submodules under `name/`). Its
-                    // cfg(test)-ness passes down to those files; cfg(test)
-                    // line regions inside the file are handled in
-                    // violations_in.
-                    // A named module (inline here, a `foo.rs` file
-                    // otherwise) hosts its own submodules under
-                    // `<dir>/<name>/`, so keep `dir` and set `owns_dir`
-                    // false with the module name as stem — the same
-                    // resolution shape resolve()/#[path] use for a file
-                    // module.
-                    walk_items(inner, dir, false, &m.ident.to_string(), mod_is_test, out);
+                    // An inline module is a named module: it hosts its own
+                    // submodules under `<owning dir>/<name>/`, where the
+                    // owning dir is `dir` for a mod.rs-style file and
+                    // `dir/<stem>/` for a named module file. The parent
+                    // stem is therefore passed down so a `mod y;` inside
+                    // the inline module resolves under the hosting file's
+                    // own directory. The cfg(test)-ness passes down to
+                    // those files; cfg(test) line regions inside the file
+                    // are handled in violations_in.
+                    let base = if owns_dir {
+                        dir.to_path_buf()
+                    } else {
+                        dir.join(stem)
+                    };
+                    walk_items(
+                        inner,
+                        &base,
+                        true,
+                        &m.ident.to_string(),
+                        mod_is_test,
+                        out,
+                    );
                 }
                 None => {
                     let name = m.ident.to_string();
                     let resolved = if let Some(p) = path_attr {
                         // `#[path]` is relative to the owning directory: the
                         // module's own directory for mod.rs-style files, the
-                        // parent module's directory otherwise.
+                        // parent module file's own directory (`dir` when it
+                        // owns the directory, `dir/<stem>/` otherwise).
                         let base = if owns_dir {
                             dir.to_path_buf()
                         } else {
@@ -695,7 +750,7 @@ fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
                         let p = base.join(p);
                         p.is_file().then_some(p)
                     } else {
-                        resolve(&name, &dir, owns_dir)
+                        resolve(&name, &dir, owns_dir, stem)
                     };
                     if let Some(path) = resolved {
                         classify_from(&path, mod_is_test, out);
@@ -1035,3 +1090,114 @@ pub(crate) fn sneaky(ctx: &Ctx) -> anyhow::Result<()> {
         "src/turn/run_machine.rs:21: run-closing `run_failed` built outside `close_run`"
     );
 }
+
+#[test]
+fn a_nested_build_inside_a_run_result_state_value_is_flagged() {
+    // The RunResult allowance exempts only the DIRECT argument node; a
+    // closing build nested inside it is still flagged.
+    let nested_ctor =
+        "fn f() { let _ = pb::run_result::State::Complete(run_complete(g(pb::RunFailed { }))); }";
+    let bad = violations_in("src/turn/run_lifecycle.rs", nested_ctor, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    let nested_field =
+        "fn f() { let _ = pb::run_result::State::Cancelled(pb::RunComplete { x: pb::RunFailed::default() }); }";
+    let bad = violations_in("src/turn/run_lifecycle.rs", nested_field, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_closing_build_in_a_matches_guard_is_flagged() {
+    // The guard of a matches! arm is scanned, not discarded.
+    let source = "fn f(kind: Option<pb::payload::Kind>) { assert!(matches!(kind, Some(_) if flag_set == pb::RunComplete::default())); }";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn an_impl_method_returning_close_run_is_flagged() {
+    let source = r#"
+impl Builder {
+    fn close(&self) -> CloseRun { CloseRun { } }
+}
+"#;
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert!(
+        bad.iter().any(|v| v.contains("fn returns `CloseRun`")),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn a_cfg_all_test_item_is_recognised_as_test() {
+    // `cfg(all(test, ..))` items and mods are test code — the callee is the
+    // one-segment path `all` with `test` as an ARGUMENT.
+    let source = r#"
+#[cfg(all(test, feature = "x"))]
+fn helper() { let _ = pb::RunFailed::default(); }
+
+#[cfg(all(feature = "x", test))]
+mod m {
+    fn g() { let _ = crate::proto::events::run_complete(Default::default()); }
+}
+
+#[cfg(not(all(test, feature = "x")))]
+fn not_test() { let _ = pb::RunFailed::default(); }
+"#;
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    // Only the `not(...)` item is non-test code and flagged.
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    // …and it is the `not_test` item (line 11), not the cfg(all(test, ..))
+    // items above.
+    assert!(bad[0].contains("elsewhere.rs:11"), "{bad:?}");
+}
+
+#[test]
+fn the_module_walk_classifies_plain_mod_tests_files_as_non_test() {
+    // `classify_from`/`walk_roots` decide test code, not file names: a plain
+    // `mod foo_tests;` is NON-test, `#[cfg(test)] mod bar;` is test, a
+    // `#[path]` child of a cfg(test) module is test, a cfg(test) mod inside
+    // a named-module file is test transitively, and an unreached file
+    // defaults to non-test.
+    let dir = std::env::temp_dir().join(format!(
+        "gait-close-guard-walk-{}",
+        std::process::id()
+    ));
+    let src = dir.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("lib.rs"), "mod foo_tests;\n#[cfg(test)] mod bar;\nmod host;\n").unwrap();
+    fs::write(src.join("foo_tests.rs"), "").unwrap();
+    fs::write(src.join("bar.rs"), "").unwrap();
+    fs::write(src.join("unreached.rs"), "").unwrap();
+    // `host.rs` declares a cfg(test) submodule AND a plain submodule;
+    // children of a named-module file live under `host/`.
+    fs::create_dir_all(src.join("host")).unwrap();
+    fs::write(
+        src.join("host.rs"),
+        "#[cfg(test)] mod inner;\nmod plain;\n",
+    )
+    .unwrap();
+    fs::write(src.join("host").join("inner.rs"), "").unwrap();
+    fs::write(src.join("host").join("plain.rs"), "").unwrap();
+
+    let mut classified = HashMap::new();
+    classify_from(&src.join("lib.rs"), false, &mut classified);
+    let is_test = |name: &str| {
+        classified
+            .get(&src.join(name))
+            .copied()
+            .unwrap_or(false)
+    };
+    assert!(!is_test("foo_tests.rs"), "plain mod is not test");
+    assert!(is_test("bar.rs"), "cfg(test) mod is test");
+    assert!(is_test("host/inner.rs"), "cfg(test) inside named file is test");
+    assert!(
+        !is_test("host/plain.rs"),
+        "plain mod inside named file is not test"
+    );
+    assert!(
+        !classified.contains_key(&src.join("unreached.rs")),
+        "unreached files are not classified (they default to non-test)"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
