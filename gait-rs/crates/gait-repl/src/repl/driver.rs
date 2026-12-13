@@ -205,7 +205,9 @@ impl ReplSource {
                     .collect(),
                 Err(_) => vec![],
             };
-        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+        // A parked turn holds the session lock in this process: route via
+        // `unlock_auto` to the lock-proofed body.
+        match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,

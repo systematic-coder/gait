@@ -193,6 +193,38 @@ pub(crate) fn reply_through_door(
     gait_ops::permission::reply_for_items(gait_dir, session_id, items.to_vec(), item_choices)
 }
 
+/// Route [`reply_through_door`] by the caller's lock state: a caller whose
+/// OWN process already holds the session lock (it runs inside a live, parked
+/// turn) writes its reply via the lock-proofed body; any other caller takes
+/// the locking door, which refuses with a Conflict when another process
+/// holds the lock and acquires it when the lock is free.
+pub(crate) fn reply_through_door_auto(
+    gait_dir: &std::path::Path,
+    session_id: &str,
+    items: &[gait_core::proto::gait::log::v1::PermissionItem],
+    choices: &[gait_core::permissions::PermissionChoice],
+) -> anyhow::Result<gait_ops::permission::ReplyOutcome> {
+    let session_dir = gait_core::session::live::worktree_dir(gait_dir, session_id);
+    match gait_core::session::SessionLock::assume_held(&session_dir) {
+        Ok(lock) => {
+            if items.len() != choices.len() {
+                return Err(anyhow::anyhow!(
+                    "permission reply mismatch: {} items but {} choices",
+                    items.len(),
+                    choices.len()
+                ));
+            }
+            let item_choices = items
+                .iter()
+                .zip(choices)
+                .map(|(item, choice)| item_choice(&item.id, choice))
+                .collect();
+            gait_ops::permission::reply_locked_by_caller(gait_dir, session_id, &lock, item_choices)
+        }
+        Err(_) => reply_through_door(gait_dir, session_id, items, choices),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -20,6 +20,10 @@ pub struct AlreadyRunning {
 
 pub struct SessionLock {
     path: PathBuf,
+    /// `true` for a lock this handle acquired: `Drop` removes the pid file.
+    /// `false` for a non-owning view of a lock a live turn already holds —
+    /// the turn's own handle owns (and later removes) the file.
+    owns_file: bool,
 }
 
 /// Read-only: does a live process currently hold this session's lock?
@@ -104,13 +108,47 @@ impl SessionLock {
             None => pid.to_string(),
         };
         std::fs::write(&path, contents)?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            owns_file: true,
+        })
+    }
+
+    /// A non-owning proof that THIS process already holds the session's lock:
+    /// a caller running inside a live turn (the turn engine acquired the lock
+    /// on its behalf and is parked waiting for the answer, so a second
+    /// `acquire` would self-conflict) uses the returned handle as the
+    /// `&SessionLock` proof for a `*_locked_by_caller` op. Fails when the
+    /// lock file is missing/stale (the lock is free — use [`Self::acquire`])
+    /// or when another process holds it. `Drop` does NOT remove the pid file:
+    /// the turn's own handle owns it.
+    pub fn assume_held(session_dir: &Path) -> anyhow::Result<Self> {
+        let path = session_dir.join("lock");
+        let raw = std::fs::read_to_string(&path)?;
+        if !lock_is_held(&raw) {
+            anyhow::bail!(
+                "no live session lock at {} — the lock is free; acquire it instead",
+                session_dir.display()
+            );
+        }
+        if raw.split_whitespace().next() != Some(std::process::id().to_string().as_str()) {
+            anyhow::bail!(
+                "the session lock at {} is held by another process",
+                session_dir.display()
+            );
+        }
+        Ok(Self {
+            path,
+            owns_file: false,
+        })
     }
 }
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
+        if self.owns_file {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 
@@ -185,5 +223,28 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("lock"), "not-a-pid").unwrap();
         assert!(!SessionLock::is_running(dir.path()));
+    }
+
+    #[test]
+    fn assume_held_proves_own_process_lock_and_leaves_the_file() {
+        let dir = TempDir::new().unwrap();
+        // Free lock: no proof exists; the caller must acquire instead.
+        assert!(SessionLock::assume_held(dir.path()).is_err());
+        let owner = SessionLock::acquire(dir.path()).unwrap();
+        let proof = SessionLock::assume_held(dir.path()).unwrap();
+        assert!(SessionLock::is_running(dir.path()));
+        // A non-owning proof does not release the owner's lock.
+        drop(proof);
+        assert!(SessionLock::is_running(dir.path()));
+        drop(owner);
+        assert!(!SessionLock::is_running(dir.path()));
+    }
+
+    #[test]
+    fn assume_held_refuses_another_process_lock() {
+        let dir = TempDir::new().unwrap();
+        // A live pid that is not ours.
+        std::fs::write(dir.path().join("lock"), "999999999").unwrap();
+        assert!(SessionLock::assume_held(dir.path()).is_err());
     }
 }

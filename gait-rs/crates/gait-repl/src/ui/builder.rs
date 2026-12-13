@@ -266,7 +266,9 @@ impl ReplBuilder {
             UnlockScope::Session => gait_ops::permission::GrantScope::Session,
             UnlockScope::Global => gait_ops::permission::GrantScope::Global,
         };
-        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+        // A parked turn holds the session lock in this process: route via
+        // `unlock_auto` to the lock-proofed body.
+        match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
             gait_dir: gait_dir.to_path_buf(),
             session_id: session_id.to_string(),
             scope: op_scope,
@@ -544,7 +546,9 @@ impl ReplBuilder {
         // writes the PermissionsReply to the session log and emits
         // PermissionDecided. A failed save surfaces here and nothing is
         // logged.
-        crate::ui::permission::reply_through_door(gait_dir, session_id, &items, &choices)?;
+        // A parked turn holds the session lock in this process: route via
+        // the auto door to the lock-proofed body.
+        crate::ui::permission::reply_through_door_auto(gait_dir, session_id, &items, &choices)?;
         let muted = self.renderer.theme().muted.fg();
         for line in crate::ui::permission::saved_lines(&choices) {
             eprint!("  {}{}{}\r\n", muted, line, RESET);
