@@ -688,14 +688,11 @@ mod replay_tests {
                 );
 
                 // A zero-turn Opened or Running run has no RunResult
-                // (validate_run_result requires at least one turn), and a
-                // Closed run has none either (fold_run_result carries the
-                // closing event's state, not Closed); every other state must
-                // agree.
-                if matches!(
-                    from_state,
-                    State::Opened(_) | State::Running(_) | State::Closed(_)
-                ) || latest_run_index(prefix).is_none()
+                // (validate_run_result requires at least one turn); every
+                // other state — including Closed — must agree with
+                // fold_run_result.
+                if matches!(from_state, State::Opened(_) | State::Running(_))
+                    || latest_run_index(prefix).is_none()
                 {
                     continue;
                 }
@@ -716,6 +713,49 @@ mod replay_tests {
                                 | Some(payload::Kind::RunFailed(_))
                         )
                 });
+                // A closed run must be closed by the kind matching the final
+                // turn's outcome, and the fold must carry that kind back.
+                if closed {
+                    let final_outcome = prefix
+                        .iter()
+                        .filter(|event| event.run == Some(run))
+                        .filter_map(|event| match crate::turn::event_kind(event) {
+                            Some(payload::Kind::TurnResult(result)) => {
+                                result.outcome.clone()
+                            }
+                            _ => None,
+                        })
+                        .next_back()
+                        .expect("a closed run has a final turn outcome");
+                    let closing_kind = prefix
+                        .iter()
+                        .rev()
+                        .find_map(|event| {
+                            if event.run != Some(run) {
+                                return None;
+                            }
+                            match crate::turn::event_kind(event) {
+                                Some(payload::Kind::RunComplete(_)) => Some("Complete"),
+                                Some(payload::Kind::RunCancelled(_)) => Some("Cancelled"),
+                                Some(payload::Kind::RunFailed(_)) => Some("Failed"),
+                                _ => None,
+                            }
+                        })
+                        .expect("a closed run has a closing event");
+                    let outcome_kind = match final_outcome {
+                        pb::turn_result::Outcome::Done(_) => "Complete",
+                        pb::turn_result::Outcome::Cancelled(_) => "Cancelled",
+                        pb::turn_result::Outcome::Failed(_) => "Failed",
+                        pb::turn_result::Outcome::Pause(_) => {
+                            panic!("{} prefix {n}: a closed run's final turn is a Pause", path.display())
+                        }
+                    };
+                    assert_eq!(
+                        closing_kind, outcome_kind,
+                        "{} prefix {n}: the closing event's kind does not match the final turn's outcome",
+                        path.display()
+                    );
+                }
                 let folded_state = match folded.state.as_ref().expect("folded run has a state") {
                     _ if closed => State::Closed(Closed),
                     pb::run_result::State::Paused(_) => State::Paused(Paused),
