@@ -131,8 +131,9 @@ message Scope {
 }
 
 message DenyPolicy {
+  reserved 2;
+  reserved "globs"; // glob denies no longer exist; never reuse the number or name
   repeated string subpaths = 1;
-  repeated string globs = 2;
 }
 
 message NetworkScope {

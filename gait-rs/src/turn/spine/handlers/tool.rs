@@ -830,8 +830,6 @@ pub fn scope_to_proto(s: &SandboxScope) -> Scope {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            // Glob deny entries no longer exist; the wire field stays, always empty.
-            globs: Vec::new(),
         }),
         write_deny: Some(ProtoDenyPolicy {
             subpaths: s
@@ -840,7 +838,6 @@ pub fn scope_to_proto(s: &SandboxScope) -> Scope {
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            globs: Vec::new(),
         }),
     }
 }
@@ -1123,7 +1120,6 @@ mod tests {
         let proto = scope_to_proto(&scope);
         let read_deny = proto.read_deny.expect("read_deny must be populated");
         assert_eq!(read_deny.subpaths, vec!["/home/user/.ssh".to_string()]);
-        assert!(read_deny.globs.is_empty(), "the glob field is always empty");
     }
 
     #[test]
