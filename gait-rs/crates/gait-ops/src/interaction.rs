@@ -53,11 +53,13 @@ pub fn reply(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Resu
             }
             if items.len() > 1 {
                 let ids: Vec<String> = items.iter().map(|it| it.id.clone()).collect();
-                return Err(coded_error::into_anyhow(OpError::Conflict(format!(
-                    "session {session_id} has {} pending clarify items ({}); `gait reply` only answers a single pending item",
+                return Err(crate::permission::ReplyRuleError::MultiItemClarifyReply(
+                    session_id.to_string(),
                     items.len(),
-                    ids.join(", ")
-                ))));
+                    "clarify".to_string(),
+                    ids.join(", "),
+                )
+                .into_anyhow());
             }
             let id = items[0].id.clone();
             write_clarify_reply(
@@ -81,11 +83,13 @@ pub fn reply(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Resu
             }
             if items.len() > 1 {
                 let ids: Vec<String> = items.iter().map(|it| it.id.clone()).collect();
-                return Err(coded_error::into_anyhow(OpError::Conflict(format!(
-                    "session {session_id} has {} pending inform items ({}); `gait reply` only answers a single pending item",
+                return Err(crate::permission::ReplyRuleError::MultiItemClarifyReply(
+                    session_id.to_string(),
                     items.len(),
-                    ids.join(", ")
-                ))));
+                    "inform".to_string(),
+                    ids.join(", "),
+                )
+                .into_anyhow());
             }
             let id = items[0].id.clone();
             write_inform_reply(

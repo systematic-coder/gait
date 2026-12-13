@@ -12,6 +12,212 @@ use crate::OpError;
 use coded_error::ResultExt;
 use std::path::{Path, PathBuf};
 
+/// One rule a reply can violate. One variant per rule; the module maps each
+/// onto today's `OpError` wording (keeping the NotFound / Invalid / Conflict
+/// codes), so front ends keep rendering the same messages.
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.op.reply")]
+pub enum ReplyRuleError {
+    /// A choice names no pending item.
+    #[error("no pending permission item '{0}' for session {1}")]
+    #[coded(code = "unknown_id", class = Logical)]
+    UnknownId(String, String),
+    /// A pending item was not answered.
+    #[error("incomplete reply: pending item '{0}' for session {1} was not answered")]
+    #[coded(code = "uncovered_pending_id", class = Logical)]
+    UncoveredPendingId(String, String),
+    /// An Allow choice carries no pattern.
+    #[error("allow choice for item '{0}' is missing a pattern")]
+    #[coded(code = "allow_without_pattern", class = Logical)]
+    AllowWithoutPattern(String),
+    /// A session-scoped deny choice carries no pattern.
+    #[error("session-scoped deny choice for item '{0}' is missing a pattern")]
+    #[coded(code = "session_deny_without_pattern", class = Logical)]
+    SessionDenyWithoutPattern(String),
+    /// The reply uses the agent scope.
+    #[error("scope 'agent' is not supported for reply/allow; use 'mode'")]
+    #[coded(code = "agent_scope", class = Logical)]
+    AgentScope,
+    /// An unlock choice names a resource the item does not offer.
+    #[error("resource {2:?} is not offered by item '{0}'; allowed entries: {1}")]
+    #[coded(code = "resource_not_offered", class = Logical)]
+    ResourceNotOffered(String, String, String),
+    /// A multi-item pause is exact only.
+    #[error(
+        "a pause with more than one item is exact only: item '{0}' can only be granted at its own resource {1:?}"
+    )]
+    #[coded(code = "exact_only", class = Logical)]
+    ExactOnly(String, String),
+    /// A single-message clarify/inform reply hit a multi-item batch.
+    #[error("session {0} has {1} pending {2} items ({3}); `gait reply` only answers a single pending item")]
+    #[coded(code = "multi_item_clarify_reply", class = Logical)]
+    MultiItemClarifyReply(String, usize, String, String),
+    /// An unlock choice's id matches no pending item.
+    #[error("no pending unlock item '{0}' for session {1}")]
+    #[coded(code = "unmatched_unlock_choice_id", class = Logical)]
+    UnmatchedUnlockChoiceId(String, String),
+}
+
+impl From<ReplyRuleError> for OpError {
+    fn from(e: ReplyRuleError) -> Self {
+        match e {
+            ReplyRuleError::UnknownId(..) => OpError::NotFound(e.to_string()),
+            ReplyRuleError::UnmatchedUnlockChoiceId(..) => OpError::NotFound(e.to_string()),
+            ReplyRuleError::MultiItemClarifyReply(..) => OpError::Conflict(e.to_string()),
+            ReplyRuleError::UncoveredPendingId(..) => OpError::Invalid(e.to_string()),
+            ReplyRuleError::AllowWithoutPattern(_) => OpError::Invalid(e.to_string()),
+            ReplyRuleError::SessionDenyWithoutPattern(_) => OpError::Invalid(e.to_string()),
+            ReplyRuleError::AgentScope => OpError::Invalid(
+                "scope 'agent' is not supported for reply/allow; use 'mode'".to_string(),
+            ),
+            ReplyRuleError::ResourceNotOffered(..) => OpError::Invalid(e.to_string()),
+            ReplyRuleError::ExactOnly(..) => OpError::Invalid(e.to_string()),
+        }
+    }
+}
+
+impl ReplyRuleError {
+    /// The typed failure as an `anyhow::Error` that keeps its code and today's
+    /// `OpError` wording.
+    pub fn into_anyhow(self) -> anyhow::Error {
+        coded_error::into_anyhow(OpError::from(self))
+    }
+}
+
+/// The checked reply ready to write: for permissions, the (item id, decision,
+/// pattern, scope) choices that `save_choice` and the reply event are built
+/// from; for unlock, the resolved (item, resource) pairs.
+#[derive(Debug)]
+pub enum ValidatedReply {
+    /// Per-item permission choices, validated against the pending items.
+    Permissions(Vec<ValidatedChoice>),
+    /// Resolved unlock grants: (pending item, chosen resource). An item
+    /// without a choice keeps its own resource (exact, the last entry of its
+    /// list).
+    Unlock(Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)>),
+}
+
+/// One validated per-item permission choice.
+#[derive(Debug)]
+pub struct ValidatedChoice {
+    pub id: String,
+    pub decision: pb::Decision,
+    /// The chosen pattern (present for Allow and session-scoped Deny).
+    pub pattern: Option<String>,
+    pub scope: GrantScope,
+}
+
+/// Validate per-item permission choices against the pending items. Pure: no
+/// reads, no writes, no state — the caller decides when to persist. The rules
+/// fire in order: unknown id, uncovered pending id, agent scope, allow without
+/// a pattern, session deny without a pattern. Every rule runs before any
+/// result is produced, so a refused reply saves nothing.
+pub fn reply_answers_request(
+    items: &[pb::PermissionItem],
+    choices: &[ItemChoice],
+    session_id: &str,
+) -> Result<Vec<ValidatedChoice>, ReplyRuleError> {
+    let pending: std::collections::HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
+    let answered: std::collections::HashSet<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+
+    // Reject unknown ids first: a choice naming no pending item is always a
+    // caller error, and must be diagnosed *before* the completeness check —
+    // otherwise a single mistargeted choice would be misreported as
+    // "incomplete" (it leaves the real pending item unanswered too).
+    for c in choices {
+        if !pending.contains(c.id.as_str()) {
+            return Err(ReplyRuleError::UnknownId(c.id.clone(), session_id.to_string()));
+        }
+    }
+
+    // Completeness: every unique pending id must be answered. An omitted id is
+    // permanently unanswerable (session_state flips to Idle after this reply)
+    // and silently denied at resume — reject rather than half-answer.
+    for it in items {
+        if !answered.contains(it.id.as_str()) {
+            return Err(ReplyRuleError::UncoveredPendingId(
+                it.id.clone(),
+                session_id.to_string(),
+            ));
+        }
+    }
+
+    for c in choices {
+        if c.scope == GrantScope::Agent {
+            return Err(ReplyRuleError::AgentScope);
+        }
+    }
+    for c in choices {
+        if c.decision == pb::Decision::Allow && c.pattern.is_none() {
+            return Err(ReplyRuleError::AllowWithoutPattern(c.id.clone()));
+        }
+        if c.decision == pb::Decision::Deny
+            && c.scope == GrantScope::Session
+            && c.pattern.is_none()
+        {
+            return Err(ReplyRuleError::SessionDenyWithoutPattern(c.id.clone()));
+        }
+    }
+
+    Ok(choices
+        .iter()
+        .map(|c| ValidatedChoice {
+            id: c.id.clone(),
+            decision: c.decision,
+            pattern: c.pattern.clone(),
+            scope: c.scope,
+        })
+        .collect())
+}
+
+/// Validate unlock per-item resource choices against the pending items. Pure.
+/// Rules: an unmatched choice id, a resource the item does not offer, and —
+/// for a pause with more than one item — any non-exact resource.
+pub fn unlock_answers_request(
+    items: &[gait_state::proto::gait::log::v1::SandboxUnlockItem],
+    choices: &[UnlockChoice],
+    session_id: &str,
+) -> Result<ValidatedReply, ReplyRuleError> {
+    let exact_only = items.len() > 1;
+    let mut resolved: Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)> =
+        Vec::with_capacity(items.len());
+    for choice in choices {
+        let Some(item) = items.iter().find(|it| it.id == choice.id) else {
+            return Err(ReplyRuleError::UnmatchedUnlockChoiceId(
+                choice.id.clone(),
+                session_id.to_string(),
+            ));
+        };
+        if exact_only && choice.resource != item.resource {
+            return Err(ReplyRuleError::ExactOnly(
+                item.id.clone(),
+                item.resource.clone(),
+            ));
+        }
+        let allowed = gait_state::permissions::item_resources(item);
+        if !allowed.iter().any(|a| a == &choice.resource) {
+            return Err(ReplyRuleError::ResourceNotOffered(
+                item.id.clone(),
+                allowed
+                    .iter()
+                    .map(|a| format!("{a:?}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                choice.resource.clone(),
+            ));
+        }
+        resolved.push((item.clone(), choice.resource.clone()));
+    }
+    // Items without a choice keep their own resource (exact, the last entry
+    // of their list).
+    for item in items {
+        if !resolved.iter().any(|(it, _)| it.id == item.id) {
+            resolved.push((item.clone(), item.resource.clone()));
+        }
+    }
+    Ok(ValidatedReply::Unlock(resolved))
+}
+
 // -----------------------------------------------------------------------------
 // allow
 // -----------------------------------------------------------------------------
@@ -370,79 +576,40 @@ pub fn reply_for_items(
     use gait_state::permissions::{save_choice, PermissionChoice};
     use gait_state::session::log::write_permissions_reply;
 
+    // Validate everything up front — before any write — so a reply that
+    // breaks any rule persists nothing (no grant, no reply event).
+    let validated = reply_answers_request(&items, &choices, session_id)
+        .map_err(|e| coded_error::into_anyhow(OpError::from(e)))?;
+
     let tx_path = gait_state::session::live::log_path(gait_dir, session_id);
-    let pending: std::collections::HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
-    let answered: std::collections::HashSet<&str> = choices.iter().map(|c| c.id.as_str()).collect();
-
-    // Reject unknown ids first: a choice naming no pending item is always a
-    // caller error, and must be diagnosed *before* the completeness check —
-    // otherwise a single mistargeted choice would be misreported as "incomplete"
-    // (it leaves the real pending item unanswered too).
-    for c in &choices {
-        if !pending.contains(c.id.as_str()) {
-            return Err(coded_error::into_anyhow(OpError::NotFound(format!(
-                "no pending permission item '{}' for session {session_id}",
-                c.id
-            ))));
-        }
-    }
-
-    // Completeness: every unique pending id must be answered. An omitted id is
-    // permanently unanswerable (session_state flips to Idle after this reply) and
-    // silently denied at resume — reject rather than half-answer.
-    for it in &items {
-        if !answered.contains(it.id.as_str()) {
-            return Err(coded_error::into_anyhow(OpError::Invalid(format!(
-                "incomplete reply: pending item '{}' for session {session_id} was not answered",
-                it.id
-            ))));
-        }
-    }
-
-    let mut reply_items: Vec<pb::PermissionsReplyItem> = Vec::with_capacity(choices.len());
-    for c in &choices {
-        let item = if c.decision == pb::Decision::Allow {
-            let Some(pattern) = c.pattern.clone() else {
-                return Err(coded_error::into_anyhow(OpError::Invalid(format!(
-                    "allow choice for item '{}' is missing a pattern",
-                    c.id
-                ))));
-            };
-            let mode_name = resolve_active_mode_name(gait_dir, session_id);
-            let (choice, scope_tag) = match c.scope {
-                GrantScope::Global => {
-                    (PermissionChoice::Global(pattern.clone()), pb::Scope::Global)
-                }
+    let mode_name = resolve_active_mode_name(gait_dir, session_id);
+    let mut reply_items: Vec<pb::PermissionsReplyItem> = Vec::with_capacity(validated.len());
+    for v in validated {
+        let item = if v.decision == pb::Decision::Allow {
+            let pattern = v.pattern.expect("validator guarantees an Allow pattern");
+            let (choice, scope_tag) = match v.scope {
+                GrantScope::Global => (PermissionChoice::Global(pattern.clone()), pb::Scope::Global),
                 GrantScope::Mode => (PermissionChoice::Mode(pattern.clone()), pb::Scope::Mode),
                 GrantScope::Session => (
                     PermissionChoice::Session(pattern.clone()),
                     pb::Scope::Session,
                 ),
                 GrantScope::Once => (PermissionChoice::Once(pattern.clone()), pb::Scope::Once),
-                GrantScope::Agent => {
-                    return Err(coded_error::into_anyhow(OpError::Invalid(
-                        "scope 'agent' is not supported for reply/allow; use 'mode'".to_string(),
-                    )));
-                }
+                GrantScope::Agent => unreachable!("validator rejects the agent scope"),
             };
             save_choice(&choice, gait_dir, session_id, mode_name.as_deref())?;
             pb::PermissionsReplyItem {
-                id: c.id.clone(),
+                id: v.id.clone(),
                 decision: pb::Decision::Allow as i32,
                 text: Some(pattern),
                 scope: scope_tag as i32,
             }
-        } else if c.scope == GrantScope::Session {
+        } else if v.scope == GrantScope::Session {
             // Mirrors the Allow/Session branch above: requires a pattern,
             // persists via save_choice (log-only, see DenySession's doc
             // comment), and carries the pattern in `text` so the
             // ActivePermissions fold picks it up into `deny_session`.
-            let Some(pattern) = c.pattern.clone() else {
-                return Err(coded_error::into_anyhow(OpError::Invalid(format!(
-                    "session-scoped deny choice for item '{}' is missing a pattern",
-                    c.id
-                ))));
-            };
+            let pattern = v.pattern.expect("validator guarantees a session-deny pattern");
             save_choice(
                 &PermissionChoice::DenySession(pattern.clone()),
                 gait_dir,
@@ -450,7 +617,7 @@ pub fn reply_for_items(
                 None,
             )?;
             pb::PermissionsReplyItem {
-                id: c.id.clone(),
+                id: v.id.clone(),
                 decision: pb::Decision::Deny as i32,
                 text: Some(pattern),
                 scope: pb::Scope::Session as i32,
@@ -458,7 +625,7 @@ pub fn reply_for_items(
         } else {
             // Plain "reject once" — no persistence, matches today's behavior.
             pb::PermissionsReplyItem {
-                id: c.id.clone(),
+                id: v.id.clone(),
                 decision: pb::Decision::Deny as i32,
                 text: None,
                 scope: pb::Scope::Unspecified as i32,
@@ -575,36 +742,22 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
         });
     }
 
-    // Resolve the chosen resource per item up front so an invalid choice is
-    // rejected before any state is written. An item without a choice keeps
-    // its own resource (exact, the last entry of its list).
-    let exact_only = items.len() > 1;
-    let mut chosen: Vec<(usize, String)> = Vec::new();
-    for (i, item) in items.iter().enumerate() {
-        let Some(choice) = params.choices.iter().find(|c| c.id == item.id) else {
-            continue;
-        };
-        if exact_only && choice.resource != item.resource {
-            return Err(coded_error::into_anyhow(OpError::Invalid(format!(
-                "a pause with more than one item is exact only: item '{}' can only be granted at its own resource {:?}",
-                item.id, item.resource
-            ))));
-        }
-        let allowed = gait_state::permissions::item_resources(item);
-        if !allowed.iter().any(|a| a == &choice.resource) {
-            return Err(coded_error::into_anyhow(OpError::Invalid(format!(
-                "resource {:?} is not offered by item '{}'; allowed entries: {}",
-                choice.resource,
-                item.id,
-                allowed
-                    .iter()
-                    .map(|a| format!("{a:?}"))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))));
-        }
-        chosen.push((i, choice.resource.clone()));
-    }
+    // Validate the choices up front so an invalid choice is rejected before
+    // any state is written. An item without a choice keeps its own resource
+    // (exact, the last entry of its list); a choice whose id matches no item
+    // is refused (after a request was replaced between two reads it would
+    // otherwise grant the new item at its exact resource).
+    let validated = unlock_answers_request(&items, &params.choices, &params.session_id)
+        .map_err(|e| coded_error::into_anyhow(OpError::from(e)))?;
+    let resolved = match validated {
+        ValidatedReply::Unlock(resolved) => resolved,
+        ValidatedReply::Permissions(_) => unreachable!("unlock_answers_request returns Unlock"),
+    };
+    let chosen: Vec<(usize, String)> = resolved
+        .iter()
+        .enumerate()
+        .map(|(i, (_, r))| (i, r.clone()))
+        .collect();
 
     let mut warnings: Vec<String> = Vec::new();
     let mut persisted: Vec<String> = Vec::new();
@@ -1396,6 +1549,74 @@ mod tests {
         // No PermissionsReply was written — the session is still AwaitingPermission.
         assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
     }
+
+    #[test]
+    fn a_bad_second_choice_saves_no_grant() {
+        // The validator runs before any write: a Global allow that is valid
+        // must NOT be persisted when a later choice breaks a rule. Today the
+        // pattern checks live inside the write loop, so choice 1 lands in
+        // gait.jsonc before the call fails on choice 2.
+        use gait_state::proto::gait::log::v1 as pb;
+        let ws = ws();
+        let tx = make_session(ws.path(), "srep05");
+        let body = gait_state::proto::events::permissions(&[
+            pb::PermissionItem {
+                id: "p1".into(),
+                tool_name: "shell".into(),
+                cmd: "cargo build".into(),
+                patterns: vec!["shell:cargo *".into()],
+                reason: String::new(),
+                preview: None,
+                tool_args: None,
+            },
+            pb::PermissionItem {
+                id: "p2".into(),
+                tool_name: "shell".into(),
+                cmd: "ls".into(),
+                patterns: vec!["shell:ls".into()],
+                reason: String::new(),
+                preview: None,
+                tool_args: None,
+            },
+        ]);
+        gait_state::proto::wire::append(&tx, body).unwrap();
+        let config_before = std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap();
+
+        let err = reply(
+            ws.path(),
+            "srep05",
+            vec![
+                ItemChoice {
+                    id: "p1".into(),
+                    decision: pb::Decision::Allow,
+                    scope: GrantScope::Global,
+                    pattern: Some("shell:cargo *".into()),
+                },
+                ItemChoice {
+                    id: "p2".into(),
+                    decision: pb::Decision::Allow,
+                    scope: GrantScope::Once,
+                    pattern: None,
+                },
+            ],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Invalid(_))
+            ),
+            "got {err:?}"
+        );
+        let config_after = std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap();
+        assert_eq!(
+            config_before, config_after,
+            "a refused reply must save no grant"
+        );
+        // No PermissionsReply was written either.
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
+    }
+
     #[test]
     fn a_reply_resource_is_always_set_on_allow() {
         let ws = ws();
@@ -1496,6 +1717,39 @@ mod tests {
             coded_error::downcast_ref::<OpError>(&err),
             Some(OpError::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn an_unmatched_unlock_choice_is_refused() {
+        // A choice whose id matches no pending item was skipped silently
+        // (after a request was replaced between two reads it would grant the
+        // new item at its exact resource). It is now refused.
+        let ws = ws();
+        let tx = make_session(ws.path(), "sunc09");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "/tmp/a.txt"));
+
+        let err = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "sunc09".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            choices: vec![UnlockChoice {
+                id: "nope".into(),
+                resource: "/tmp".into(),
+            }],
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::NotFound(_))
+            ),
+            "got {err:?}"
+        );
+        let msg = format!("{err}");
+        assert!(msg.contains("'nope'"), "{msg}");
+        // No SandboxUnlockReply was written.
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
     }
 
     #[test]
