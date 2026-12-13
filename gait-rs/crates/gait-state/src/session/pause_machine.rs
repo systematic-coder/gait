@@ -207,11 +207,53 @@ mod tests {
 
     fn write(path: &std::path::Path, bodies: &[pb::event::Body]) {
         let mut prev: Option<Event> = None;
+        // Scope tracking, the way the recorder stamps coordinates: run bodies
+        // carry the run index, turn bodies the run+turn, replies inherit the
+        // open coordinates, and anything before the first RunStart is
+        // session-level.
+        let mut last_run: Option<u32> = None;
+        let mut last_turn: Option<u32> = None;
         for body in bodies {
+            use pb::event::Body;
+            use pb::payload::Kind;
+            let kind = match &body {
+                Body::Payload(p) => p.kind.as_ref(),
+                _ => None,
+            };
+            let scope = match kind {
+                Some(Kind::RunStart(start)) => {
+                    last_run = Some(start.index);
+                    last_turn = None;
+                    crate::proto::envelope::EventScope::Run { run: start.index }
+                }
+                Some(Kind::TurnStart(turn)) => {
+                    last_turn = Some(turn.index);
+                    crate::proto::envelope::EventScope::Turn {
+                        run: last_run.unwrap_or(0),
+                        turn: turn.index,
+                    }
+                }
+                Some(Kind::TurnResult(result)) => crate::proto::envelope::EventScope::Turn {
+                    run: last_run.unwrap_or(0),
+                    turn: result.index,
+                },
+                Some(Kind::RunComplete(_)) | Some(Kind::RunCancelled(_)) | Some(Kind::RunFailed(_)) => {
+                    crate::proto::envelope::EventScope::Run {
+                        run: last_run.unwrap_or(0),
+                    }
+                }
+                _ => match (last_run, last_turn) {
+                    (Some(run), Some(turn)) => {
+                        crate::proto::envelope::EventScope::Turn { run, turn }
+                    }
+                    (Some(run), None) => crate::proto::envelope::EventScope::Run { run },
+                    (None, _) => crate::proto::envelope::EventScope::Session,
+                },
+            };
             let ev = crate::proto::envelope::mint(
                 body.clone(),
                 prev.as_ref(),
-                crate::proto::envelope::EventScope::Session,
+                scope,
             );
             let json = serde_json::to_string(&ev).unwrap();
             use std::io::Write;
@@ -674,7 +716,7 @@ mod tests {
                 ("built-inform-pause.jsonl", &[(0, "Idle"), (3, "AwaitingInform")]),
                 (
                     "built-permissions-answered-then-run-closed.jsonl",
-                    &[(0, "Idle"), (2, "AwaitingPermission"), (3, "Idle")],
+                    &[(0, "Idle"), (4, "AwaitingPermission"), (6, "Idle")],
                 ),
                 (
                     "built-unlock-pause.jsonl",
@@ -809,13 +851,52 @@ mod tests {
                 "built-permissions-answered-then-run-closed",
                 vec![
                     events::session_start("sbuilt4".into(), None, None, false),
+                    events::run_start(pb::RunStart {
+                        run_id: "built4-run".into(),
+                        index: 0,
+                        ..Default::default()
+                    }),
+                    events::turn_start(pb::TurnStart {
+                        turn_id: "built4-t0".into(),
+                        index: 0,
+                        ..Default::default()
+                    }),
                     events::permissions(&[permission_item("p1")]),
+                    events::turn_result(pb::TurnResult {
+                        turn_id: "built4-t0".into(),
+                        index: 0,
+                        steps: vec![pb::StepResult {
+                            index: 0,
+                            ..Default::default()
+                        }],
+                        outcome: Some(pb::turn_result::Outcome::Pause(pb::TurnPause {
+                            reason: pb::PauseReason::Permissions as i32,
+                            request_event_id: "built4-perm".into(),
+                        })),
+                        ..Default::default()
+                    }),
                     events::permissions_reply(&[pb::PermissionsReplyItem {
                         id: "p1".into(),
                         decision: pb::Decision::Allow as i32,
                         text: None,
                         scope: pb::Scope::Once as i32,
                     }]),
+                    events::turn_start(pb::TurnStart {
+                        turn_id: "built4-t1".into(),
+                        index: 1,
+                        ..Default::default()
+                    }),
+                    events::turn_result(pb::TurnResult {
+                        turn_id: "built4-t1".into(),
+                        index: 1,
+                        steps: vec![pb::StepResult {
+                            index: 0,
+                            ..Default::default()
+                        }],
+                        usage: Some(pb::TurnTokenUsage::default()),
+                        outcome: Some(pb::turn_result::Outcome::Done(Default::default())),
+                        ..Default::default()
+                    }),
                     events::run_complete(pb::RunComplete::default()),
                 ],
             ),
