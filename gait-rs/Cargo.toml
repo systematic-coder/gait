@@ -14,6 +14,8 @@ repository = "https://github.com/systematic-coder/gait"
 # lists it.
 [workspace.dependencies]
 coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
+state-graph = { git = "https://github.com/systematic-coder/state-graph.git", rev = "0350f527e6570283395ef3ccf6469beeafc06f54" }
+state-graph-diagram = { git = "https://github.com/systematic-coder/state-graph.git", rev = "0350f527e6570283395ef3ccf6469beeafc06f54" }
 concord-telemetry = { git = "https://github.com/systematic-coder/concord-telemetry.git", rev = "061772505a0c8c18104c03cc65e9e5b0333c6287" }
 concord-telemetry-proto = { git = "https://github.com/systematic-coder/concord-telemetry-proto.git", rev = "3d8f871946d8326980a262a4882709c170d8bfe1" }
 identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "dd28d8fd4b8961c6288d17756d2818c92d45d6cd" }
@@ -56,6 +58,7 @@ tokio-stream       = "0.1"
 tokio-util         = "0.7"
 thiserror          = "1"
 coded-error        = { workspace = true, features = ["anyhow"] }
+state-graph        = { workspace = true }
 concord-telemetry  = { workspace = true, optional = true }
 tracing            = { version = "0.1", optional = true }
 eventsource-stream = "0.2"
@@ -127,6 +130,7 @@ gait-auth = { path = "crates/gait-auth", features = ["testing"] }
 gait-state = { path = "crates/gait-state", features = ["testing"] }
 gait-repl = { path = "crates/gait-repl", features = ["dev-harness"] }
 concord-telemetry = { workspace = true, features = ["testing"] }
+state-graph-diagram = { workspace = true }
 
 [[bin]]
 name = "mock_brain"

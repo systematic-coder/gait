@@ -1,0 +1,805 @@
+{
+  "graph": {
+    "edges": {
+      "Cancelled__BeginTurn__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn: unclosed_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Cancelled"
+      },
+      "Cancelled__RunClosed__Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed"
+          }
+        ],
+        "source": "Cancelled",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Closed"
+      },
+      "Cancelled__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: unclosed_run"
+          }
+        ],
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Cancelled"
+      },
+      "Cancelled__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_turn"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Cancelled"
+      },
+      "Cancelled__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_turn"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Cancelled"
+      },
+      "Cancelled__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_turn"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Cancelled"
+      },
+      "Cancelled__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_turn"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Cancelled",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Cancelled"
+      },
+      "Closed__BeginTurn__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn: no_run"
+          }
+        ],
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Closed"
+      },
+      "Closed__RunClosed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed: no_run_to_close"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run_to_close"
+        },
+        "target": "Closed"
+      },
+      "Closed__RunOpened__Opened": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened"
+          }
+        ],
+        "source": "Closed",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Opened"
+      },
+      "Closed__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_run"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Closed"
+      },
+      "Closed__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_run"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Closed"
+      },
+      "Closed__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_run"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Closed"
+      },
+      "Closed__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Closed"
+      },
+      "Done__BeginTurn__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn: unclosed_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Done"
+      },
+      "Done__RunClosed__Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed"
+          }
+        ],
+        "source": "Done",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Closed"
+      },
+      "Done__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: unclosed_run"
+          }
+        ],
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Done"
+      },
+      "Done__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_turn"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Done"
+      },
+      "Done__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_turn"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Done"
+      },
+      "Done__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_turn"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Done"
+      },
+      "Done__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_turn"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Done",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Done"
+      },
+      "Failed__BeginTurn__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn: unclosed_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Failed"
+      },
+      "Failed__RunClosed__Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed"
+          }
+        ],
+        "source": "Failed",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Closed"
+      },
+      "Failed__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: unclosed_run"
+          }
+        ],
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "unclosed_run"
+        },
+        "target": "Failed"
+      },
+      "Failed__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_turn"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Failed"
+      },
+      "Failed__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_turn"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Failed"
+      },
+      "Failed__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_turn"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Failed"
+      },
+      "Failed__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_turn"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Failed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_turn"
+        },
+        "target": "Failed"
+      },
+      "Opened__BeginTurn__Running": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn"
+          }
+        ],
+        "source": "Opened",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Running"
+      },
+      "Opened__RunClosed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed: no_run_to_close"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run_to_close"
+        },
+        "target": "Opened"
+      },
+      "Opened__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: run_open"
+          }
+        ],
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "run_open"
+        },
+        "target": "Opened"
+      },
+      "Opened__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_run"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Opened"
+      },
+      "Opened__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_run"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Opened"
+      },
+      "Opened__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_run"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Opened"
+      },
+      "Opened__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Opened",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Opened"
+      },
+      "Paused__BeginTurn__Running": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn"
+          }
+        ],
+        "source": "Paused",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Running"
+      },
+      "Paused__RunClosed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed: no_run_to_close"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run_to_close"
+        },
+        "target": "Paused"
+      },
+      "Paused__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: run_open"
+          }
+        ],
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "run_open"
+        },
+        "target": "Paused"
+      },
+      "Paused__TurnCancelled__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled: no_run"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Paused"
+      },
+      "Paused__TurnDone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone: no_run"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Paused"
+      },
+      "Paused__TurnFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed: no_run"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Paused"
+      },
+      "Paused__TurnPaused__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused: no_run"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Paused",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run"
+        },
+        "target": "Paused"
+      },
+      "Running__BeginTurn__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "BeginTurn: turn_open"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "turn_open"
+        },
+        "target": "Running"
+      },
+      "Running__RunClosed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunClosed: no_run_to_close"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "no_run_to_close"
+        },
+        "target": "Running"
+      },
+      "Running__RunOpened__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "RunOpened: run_open"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "run_open"
+        },
+        "target": "Running"
+      },
+      "Running__TurnCancelled__Cancelled": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnCancelled"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Cancelled"
+      },
+      "Running__TurnDone__Done": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnDone"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Done"
+      },
+      "Running__TurnFailed__Failed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnFailed"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Failed"
+      },
+      "Running__TurnPaused__Paused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "TurnPaused"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Paused"
+      }
+    },
+    "elements": {
+      "Cancelled": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Cancelled"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Closed"
+          }
+        ],
+        "tags": {
+          "kind": "state",
+          "start": "true"
+        }
+      },
+      "Done": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Done"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Failed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Failed"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Opened": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Opened"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Paused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Paused"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Running": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Running"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      }
+    }
+  },
+  "id": "RunLifecycle",
+  "metadata": {
+    "generator": "state-graph-diagram"
+  },
+  "schemaVersion": 2,
+  "title": [
+    {
+      "locale": "en",
+      "source": "RunLifecycle"
+    }
+  ]
+}
