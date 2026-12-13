@@ -150,25 +150,46 @@ pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
     Ok(state)
 }
 
-/// What a state move obliges the caller to DO, beyond appending the move's own
-/// record. Only one move carries commands: a run ending (Done/Cancelled/Failed
-/// + RunClosed => Closed) must be closed with the run-closing block — the ONE
-/// owner below, `close_run`, shared by the normal path and the recovery path.
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum RunCommand {
-    CloseRun { ending: State },
+/// The one thing a state move can oblige the caller to do: a run ending
+/// (Done/Cancelled/Failed + RunClosed => Closed) must be closed with the
+/// run-closing block — the ONE owner below, `close_run`, shared by the normal
+/// path and the recovery path.
+///
+/// A `CloseRun` is a token, not a value: it is not `Clone` or `Copy` (one token
+/// closes one run), its field is private, and it can only be minted by
+/// [`close_command`], which runs the machine's own RunClosed transition first.
+/// Carrying one therefore proves a RunClosed transition happened — but NOT
+/// that the state was read from the log.
+#[derive(Debug)]
+pub(crate) struct CloseRun {
+    ending: State,
 }
 
-/// `actions(old, new) -> Vec<RunCommand>`, pure. Keyed on the state LEFT
-/// (`ending`): a recovered unclosed tail never re-enters Done/Cancelled/Failed,
-/// so both the normal and the recovery path reach this through RunClosed.
-pub(crate) fn actions(old: State, new: State) -> Vec<RunCommand> {
+impl CloseRun {
+    /// The ending state the token was minted from.
+    pub(crate) fn ending(&self) -> &State {
+        &self.ending
+    }
+}
+
+/// `actions(old, new)`, pure. Keyed on the state LEFT (`ending`): a recovered
+/// unclosed tail never re-enters Done/Cancelled/Failed, so both the normal and
+/// the recovery path reach this through RunClosed.
+fn actions(old: State, new: State) -> Option<CloseRun> {
     match (&old, &new) {
         (State::Done(_) | State::Cancelled(_) | State::Failed(_), State::Closed(_)) => {
-            vec![RunCommand::CloseRun { ending: old }]
+            Some(CloseRun { ending: old })
         }
-        _ => Vec::new(),
+        _ => None,
     }
+}
+
+/// The one door to a close token: run the machine's own RunClosed transition
+/// from `ending` (a non-ending state is refused with the machine's refusal),
+/// then mint the token from `actions(old, new)`.
+pub(crate) fn close_command(ending: State) -> anyhow::Result<CloseRun> {
+    let closed = transition_or_err(ending.clone(), Input::RunClosed(RunClosed))?;
+    Ok(actions(ending, closed).expect("an ending + RunClosed always yields a CloseRun command"))
 }
 
 /// Everything `close_run` needs: it holds none of it itself (the machine has no
@@ -191,10 +212,26 @@ pub(crate) struct CloseRunCtx<'a> {
 
 /// The run-closing block, in one place: RunFinal checkpoint, RunEndState with
 /// dirty files, the summary for Done, then RunComplete / RunCancelled /
-/// RunFailed. Perform it for the `actions(old, new)` CloseRun command: the
-/// normal path (spine `settle_turn`) and the recovery path
-/// (`repair_incomplete_tail`) both reach it through RunClosed.
-pub(crate) fn close_run(ctx: &CloseRunCtx<'_>) -> anyhow::Result<()> {
+/// RunFailed. Perform it for the CloseRun command: the normal path (spine
+/// `settle_turn`) and the recovery path (`repair_incomplete_tail`) both reach
+/// it through RunClosed (see `close_command`).
+pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Result<()> {
+    // First, before any side effect: the token's ending must match the
+    // outcome the log records (Done/Cancelled/Failed, never Pause).
+    let ending = command.ending();
+    let outcome_matches = match (&ctx.outcome, ending) {
+        (pb::turn_result::Outcome::Done(_), State::Done(_))
+        | (pb::turn_result::Outcome::Cancelled(_), State::Cancelled(_))
+        | (pb::turn_result::Outcome::Failed(_), State::Failed(_)) => true,
+        _ => false,
+    };
+    if !outcome_matches {
+        anyhow::bail!(
+            "the close token's ending ({}) does not match the run's outcome ({:?})",
+            ending.name(),
+            ctx.outcome
+        );
+    }
     let checkpoint = ctx
         .git
         .checkpoint(
@@ -889,7 +926,7 @@ mod replay_tests {
 
 #[cfg(test)]
 mod close_tests {
-    use super::{actions, RunCommand, State, Closed, Cancelled, Done, Failed, Opened, Paused, Running};
+    use super::{actions, close_command, State, Closed, Cancelled, Done, Failed, Opened, Paused, Running};
     use crate::proto::gait::log::v1 as pb;
     use crate::proto::envelope::EventScope;
     use std::path::Path;
@@ -908,46 +945,72 @@ mod close_tests {
 
     #[test]
     fn actions_close_run_stories() {
-        // Only Done/Cancelled/Failed -> Closed moves; it yields exactly one
-        // CloseRun keyed on the state LEFT. Every other pair yields nothing.
+        use coded_error::CodedError;
+
         for old in all_states() {
             for new in all_states() {
                 let expected = match (&old, &new) {
                     (
                         State::Done(_) | State::Cancelled(_) | State::Failed(_),
                         State::Closed(_),
-                    ) => vec![RunCommand::CloseRun {
-                        ending: old.clone(),
-                    }],
-                    _ => vec![],
+                    ) => true,
+                    _ => false,
                 };
+                let command = actions(old.clone(), new.clone());
                 assert_eq!(
-                    actions(old.clone(), new.clone()),
+                    command.is_some(),
                     expected,
                     "{} -> {}",
                     old.name(),
                     new.name()
                 );
+                if let Some(command) = command {
+                    assert_eq!(command.ending(), &old, "{} -> {}", old.name(), new.name());
+                }
             }
         }
         // The named stories, spelled out.
         assert_eq!(
-            actions(State::Done(Done), State::Closed(Closed)),
-            vec![RunCommand::CloseRun { ending: State::Done(Done) }]
+            actions(State::Done(Done), State::Closed(Closed))
+                .unwrap()
+                .ending()
+                .name(),
+            "Done"
         );
         assert_eq!(
-            actions(State::Cancelled(Cancelled), State::Closed(Closed)),
-            vec![RunCommand::CloseRun {
-                ending: State::Cancelled(Cancelled)
-            }]
+            actions(State::Cancelled(Cancelled), State::Closed(Closed))
+                .unwrap()
+                .ending()
+                .name(),
+            "Cancelled"
         );
         assert_eq!(
-            actions(State::Failed(Failed), State::Closed(Closed)),
-            vec![RunCommand::CloseRun {
-                ending: State::Failed(Failed)
-            }]
+            actions(State::Failed(Failed), State::Closed(Closed))
+                .unwrap()
+                .ending()
+                .name(),
+            "Failed"
         );
-        assert!(actions(State::Running(Running), State::Paused(Paused)).is_empty());
+        assert!(actions(State::Running(Running), State::Paused(Paused)).is_none());
+
+        // The one door mints the same tokens, and refuses every non-ending.
+        for state in all_states() {
+            let command = close_command(state.clone());
+            match &state {
+                State::Done(_) | State::Cancelled(_) | State::Failed(_) => {
+                    assert_eq!(command.unwrap().ending().name(), state.name());
+                }
+                _ => {
+                    let err = command.expect_err("a non-ending state is refused");
+                    assert_eq!(
+                        coded_error::facts_anyhow(&err).code,
+                        "gait.run_lifecycle.no_run_to_close",
+                        "{} is refused with the machine's refusal: {err}",
+                        state.name()
+                    );
+                }
+            }
+        }
     }
 
     fn base_log(outcome: pb::turn_result::Outcome) -> (crate::turn::SessionLog, u64) {
@@ -998,6 +1061,56 @@ mod close_tests {
     }
 
     #[test]
+    fn a_token_for_one_ending_cannot_close_another() {
+        use super::{close_command, close_run, CloseRunCtx};
+        use crate::turn::SessionGit;
+
+        let codebase = tempfile::TempDir::new().unwrap();
+        let git = SessionGit::null();
+        let path: &Path = codebase.path();
+
+        // The tail is a Cancelled run, but the token says Done.
+        let outcome = outcome_of("Cancelled");
+        let (log, start_seq) = base_log(outcome.clone());
+        let end_seq = log.last_event().unwrap().seq;
+        let before = log.events().len();
+        let token = close_command(State::Done(Done)).unwrap();
+        let err = super::close_run(
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+                run: 0,
+                baseline_checkpoint: None,
+                start_seq,
+                end_seq,
+                outcome: &outcome,
+            },
+            token,
+        )
+        .expect_err("a Done token must not close a Cancelled run");
+        assert!(
+            err.to_string().contains("Done") && err.to_string().contains("Cancelled"),
+            "the refusal names both endings: {err}"
+        );
+        assert_eq!(
+            log.events().len(),
+            before,
+            "a refused close appends nothing and takes no checkpoint"
+        );
+    }
+
+    #[test]
+    fn close_command_refuses_a_state_that_is_not_an_ending() {
+        let err = super::close_command(State::Running(Running))
+            .expect_err("Running is not an ending state");
+        assert!(
+            err.to_string().contains("gait.run_lifecycle.no_run_to_close"),
+            "the error carries the machine's own refusal: {err}"
+        );
+    }
+
+    #[test]
     fn the_normal_close_and_the_recovery_close_write_the_same_closing_event() {
         use crate::turn::run_lifecycle::{repair_incomplete_tail, ActiveRun};
         use crate::turn::SessionGit;
@@ -1012,16 +1125,27 @@ mod close_tests {
             let outcome = outcome_of(ending);
             let (log, start_seq) = base_log(outcome.clone());
             let end_seq = log.last_event().unwrap().seq;
-            super::close_run(&super::CloseRunCtx {
-                log: &log,
-                git: &git,
-                codebase: path,
-                run: 0,
-                baseline_checkpoint: None,
-                start_seq,
-                end_seq,
-                outcome: &outcome,
+            // Both paths take the token through the machine's own
+            // RunClosed transition (`close_command`).
+            let token = super::close_command(match ending {
+                "Done" => State::Done(Done),
+                "Cancelled" => State::Cancelled(Cancelled),
+                _ => State::Failed(Failed),
             })
+            .unwrap();
+            super::close_run(
+                &super::CloseRunCtx {
+                    log: &log,
+                    git: &git,
+                    codebase: path,
+                    run: 0,
+                    baseline_checkpoint: None,
+                    start_seq,
+                    end_seq,
+                    outcome: &outcome,
+                },
+                token,
+            )
             .unwrap();
 
             // Recovery path: the same final turn found unclosed after a
@@ -1048,12 +1172,19 @@ mod close_tests {
                 unmatched_turn: None,
                 start_seq,
             };
+            let token = super::close_command(match ending {
+                "Done" => State::Done(Done),
+                "Cancelled" => State::Cancelled(Cancelled),
+                _ => State::Failed(Failed),
+            })
+            .unwrap();
             repair_incomplete_tail(
                 &log2,
                 &git,
                 path,
                 &active,
                 &crate::turn::run_lifecycle::FailureCause::recovery(),
+                token,
             )
             .unwrap();
 

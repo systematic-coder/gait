@@ -30,8 +30,8 @@ pub(crate) fn begin_turn(
 ) -> anyhow::Result<StartedTurn> {
     use crate::proto::envelope::EventScope;
     use crate::turn::run_machine::{
-        state_of_events, transition_or_err, BeginTurn, Input, RunClosed, RunOpened, State,
-        TurnFailed,
+        close_command, state_of_events, transition_or_err, BeginTurn, Input, RunClosed, RunOpened,
+        State, TurnFailed,
     };
 
     let mut events = log.events();
@@ -48,8 +48,18 @@ pub(crate) fn begin_turn(
         let active = latest_active_run(&events)?.ok_or_else(|| {
             anyhow::anyhow!("repairable state {state:?} but the log holds no open run")
         })?;
+        // The token proves the RunClosed transition below happened: the
+        // machine mints it from the ending state itself.
+        let command = close_command(state.clone())?;
         state = transition_or_err(state, Input::RunClosed(RunClosed))?;
-        repair_incomplete_tail(log, git, codebase, &active, &FailureCause::recovery())?;
+        repair_incomplete_tail(
+            log,
+            git,
+            codebase,
+            &active,
+            &FailureCause::recovery(),
+            command,
+        )?;
         events = log.events();
     }
     let run = match state {
@@ -169,6 +179,7 @@ pub(crate) fn fail_open_turn(
 ) -> anyhow::Result<Option<u64>> {
     let events = log.events();
     use crate::turn::run_machine::{state_of_events, transition_or_err, Input, RunClosed, State, TurnFailed};
+    use crate::turn::run_machine::close_command;
     let state = state_of_events(&events)?;
     let State::Running(_) = state else {
         return Ok(None);
@@ -180,8 +191,12 @@ pub(crate) fn fail_open_turn(
         return Ok(None);
     };
     let started_ms = turn_start_ms(&events, active.index, unmatched.index).unwrap_or_else(wall_ms);
-    transition_or_err(state, Input::TurnFailed(TurnFailed))?;
-    repair_incomplete_tail(log, git, codebase, &active, cause)?;
+    // The machine's own TurnFailed transition decides the ending — the token
+    // carries that state, not a hard-coded Failed.
+    let failed = transition_or_err(state, Input::TurnFailed(TurnFailed))?;
+    let command = close_command(failed.clone())?;
+    debug_assert_eq!(failed.name(), "Failed", "Running + TurnFailed => Failed");
+    repair_incomplete_tail(log, git, codebase, &active, cause, command)?;
     transition_or_err(State::Failed(crate::turn::run_machine::Failed), Input::RunClosed(RunClosed))?;
     Ok(Some(started_ms))
 }
@@ -207,6 +222,7 @@ pub(crate) fn repair_incomplete_tail(
     codebase: &std::path::Path,
     active: &ActiveRun,
     cause: &FailureCause,
+    command: crate::turn::run_machine::CloseRun,
 ) -> anyhow::Result<()> {
     use crate::proto::envelope::EventScope;
     use pb::turn_result::Outcome;
@@ -251,18 +267,23 @@ pub(crate) fn repair_incomplete_tail(
             .ok_or_else(|| anyhow::anyhow!("run {} has no recoverable tail", active.run_id))?
     };
 
-    // The recovery path reaches the ONE owner of the run-closing block through
-    // the same CloseRun command (`actions`) the normal path takes via RunClosed.
-    crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
-        log,
-        git,
-        codebase,
-        run: active.index,
-        baseline_checkpoint: active.baseline_checkpoint.clone(),
-        start_seq: active.start_seq,
-        end_seq,
-        outcome: &final_outcome,
-    })
+    // The recovery path reaches the ONE owner of the run-closing block with
+    // the same RunClosed-minted token the normal path uses. Every close passed
+    // RunClosed and the token's ending must match the outcome; it does not
+    // prove the state was read from the log.
+    crate::turn::run_machine::close_run(
+        &crate::turn::run_machine::CloseRunCtx {
+            log,
+            git,
+            codebase,
+            run: active.index,
+            baseline_checkpoint: active.baseline_checkpoint.clone(),
+            start_seq: active.start_seq,
+            end_seq,
+            outcome: &final_outcome,
+        },
+        command,
+    )
 }
 
 fn wall_ms() -> u64 {

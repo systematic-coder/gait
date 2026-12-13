@@ -582,17 +582,18 @@ fn settle_turn(
         crate::turn::run_machine::State::Done(_)
         | crate::turn::run_machine::State::Cancelled(_)
         | crate::turn::run_machine::State::Failed(_) => {
-            // The machine's `actions` say CloseRun: the ONE owner of the
-            // run-closing block performs it (RunFinal checkpoint, RunEndState,
-            // summary for Done, then RunComplete/RunCancelled/RunFailed).
-            let closed = crate::turn::run_machine::transition_or_err(
-                after.clone(),
-                crate::turn::run_machine::Input::RunClosed(crate::turn::run_machine::RunClosed),
-            )?;
-            for command in crate::turn::run_machine::actions(after.clone(), closed) {
-                let crate::turn::run_machine::RunCommand::CloseRun { ending } = command;
-                debug_assert_eq!(ending.name(), after.name(), "CloseRun keys on the state LEFT");
-                crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
+            // The ONE owner of the run-closing block performs it (RunFinal
+            // checkpoint, RunEndState, summary for Done, then
+            // RunComplete/RunCancelled/RunFailed), with the token minted
+            // through the machine's own RunClosed transition.
+            let command = crate::turn::run_machine::close_command(after.clone())?;
+            debug_assert_eq!(
+                command.ending().name(),
+                after.name(),
+                "CloseRun keys on the state LEFT"
+            );
+            crate::turn::run_machine::close_run(
+                &crate::turn::run_machine::CloseRunCtx {
                     log,
                     git,
                     codebase,
@@ -601,8 +602,9 @@ fn settle_turn(
                     start_seq: started.run.start_seq,
                     end_seq: turn_event.seq,
                     outcome,
-                })?;
-            }
+                },
+                command,
+            )?;
         }
         other => anyhow::bail!("turn ending left the run in state {other:?}"),
     }
