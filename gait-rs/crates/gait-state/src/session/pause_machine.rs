@@ -94,6 +94,8 @@ pub struct PauseView {
 
 /// Fold the events through the machine and return the pause state plus the
 /// open request's items. Pure; `session_state(path)` = read events + this.
+/// Not for resume pairing: `src/turn/resume.rs` keeps its own pairing because
+/// it needs the paired reply event itself, not the state.
 pub fn pause_state_of_events(events: &[Event]) -> PauseView {
     let mut state = State::Idle(Idle);
     let mut items = None;
@@ -449,77 +451,97 @@ mod tests {
         );
     }
 
-    // ── log replay against the old backward walk ─────────────────────────
+    // ── log replay against the recorded state table ──────────────────────
 
-    /// The old backward walk of `session_state`, kept only as the p1 oracle
-    /// (deleted in p2 when every caller goes through the machine).
-    fn old_session_state_of(events: &[Event]) -> SessionState {
-        for event in events.iter().rev() {
-            match crate::proto::event_kind(event) {
-                Some(Kind::Permissions(p)) => {
-                    return SessionState::AwaitingPermission {
-                        items: p.items.clone(),
-                    };
-                }
-                Some(Kind::PermissionsReply(_)) => return SessionState::Idle,
-                Some(Kind::Clarify(c)) => {
-                    return SessionState::AwaitingClarify {
-                        items: c.items.clone(),
-                    };
-                }
-                Some(Kind::ClarifyReply(_)) => return SessionState::Idle,
-                Some(Kind::Inform(i)) => {
-                    return SessionState::AwaitingInform {
-                        items: i.items.clone(),
-                    };
-                }
-                Some(Kind::InformReply(_)) => return SessionState::Idle,
-                Some(Kind::SandboxUnlock(u)) => {
-                    return SessionState::AwaitingSandboxUnlock {
-                        items: u.items.clone(),
-                    };
-                }
-                Some(Kind::SandboxUnlockReply(_)) => return SessionState::Idle,
-                Some(Kind::RunComplete(_))
-                | Some(Kind::RunCancelled(_))
-                | Some(Kind::RunFailed(_)) => return SessionState::Idle,
-                _ => continue,
-            }
-        }
-        SessionState::Idle
+    /// The recorded state of each fixture log at each transition point: for
+    /// every log, `(event_index_at_which_the_state_changed, state_name)`
+    /// pairs, starting at the empty prefix. Baked by replaying the fixtures
+    /// prefix by prefix when this table was written; the machine must keep
+    /// agreeing with it, and a fixture change that moves a boundary must
+    /// update the table on purpose.
+    fn recorded_state_table() -> &'static [(&'static str, &'static [(usize, &'static str)])] {
+        use std::sync::OnceLock;
+        static TABLE: OnceLock<Vec<(&'static str, &'static [(usize, &'static str)])>> =
+            OnceLock::new();
+        TABLE
+            .get_or_init(|| {
+            let idle: &[(usize, &'static str)] = &[(0, "Idle")];
+            vec![
+                ("built-clarify-pause.jsonl", &[(0, "Idle"), (3, "AwaitingClarify")]),
+                ("built-inform-pause.jsonl", &[(0, "Idle"), (3, "AwaitingInform")]),
+                (
+                    "built-permissions-answered-then-run-closed.jsonl",
+                    &[(0, "Idle"), (2, "AwaitingPermission"), (3, "Idle")],
+                ),
+                (
+                    "built-unlock-pause.jsonl",
+                    &[(0, "Idle"), (2, "AwaitingSandboxUnlock")],
+                ),
+                ("session-s1d887e7b.jsonl", idle),
+                ("session-s3953b425.jsonl", idle),
+                ("session-s5572da43.jsonl", idle),
+                ("session-s965891f1.jsonl", idle),
+                ("session-s998c4d7d.jsonl", idle),
+                ("session-sc57df458.jsonl", idle),
+                ("session-sf24f2235.jsonl", idle),
+                (
+                    "session-sf45eee3e.jsonl",
+                    &[
+                        (0, "Idle"),
+                        (9, "AwaitingPermission"),
+                        (11, "Idle"),
+                        (21, "AwaitingPermission"),
+                        (23, "Idle"),
+                        (38, "AwaitingPermission"),
+                        (40, "Idle"),
+                    ],
+                ),
+            ]
+            })
+            .as_slice()
     }
 
-    /// The hand-built logs below are BUILT, not recorded: a lane worker cannot
-    /// record a clarify / inform / sandbox-unlock pause, so these log files
-    /// are minted here (same event kinds and chaining as a real session, but
-    /// every value is synthetic; no real local values of any kind). They get
-    /// `.shape` snapshots like the recorded fixtures (tests/real_logs.rs).
-    /// The prefix gate over all logs is green when written: the machine is by
-    /// construction an exact restatement of the old walk (the m2 table == the
-    /// old walk), and the eight recorded fixtures were replayed while writing
-    /// this test.
+    /// Every log in tests/fixtures/logs/ — the 8 recorded fixtures and the
+    /// 4 hand-built ones — folded prefix by prefix: each prefix's state must
+    /// match the recorded transition table baked when this test was written
+    /// (the old backward walk's answer, recorded before its deletion).
     #[test]
-    fn every_prefix_of_every_recorded_log_agrees_with_the_old_walk() {
-        // Every log in tests/fixtures/logs/ — the 8 recorded fixtures and the
-        // 4 hand-built ones — folded prefix by prefix through both the machine
-        // and the oracle.
+    fn every_prefix_of_every_recorded_log_has_its_recorded_state() {
         let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/logs");
+        let table = recorded_state_table();
         let mut seen = 0;
-        for entry in std::fs::read_dir(&fixtures).unwrap() {
-            let path = entry.unwrap().path();
-            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
-                continue;
-            }
+        for (name, transitions) in table {
+            let path = fixtures.join(name);
             seen += 1;
             let events = read_events(&path).expect("the log reads");
+            let mut boundaries = transitions.iter();
+            let (mut at, mut want) = {
+                let first = boundaries.next().expect("a table starts at the empty prefix");
+                (first.0, first.1)
+            };
+            let mut current = want;
             for n in 0..=events.len() {
-                let prefix = &events[..n];
-                let machine_view = pause_state_of_events(prefix);
+                if n == at {
+                    current = want;
+                    if let Some(next) = boundaries.next() {
+                        at = next.0;
+                        want = next.1;
+                    } else {
+                        at = usize::MAX;
+                    }
+                }
+                let view = pause_state_of_events(&events[..n]);
+                let got = match view.state {
+                    SessionState::Idle => "Idle",
+                    SessionState::AwaitingPermission { .. } => "AwaitingPermission",
+                    SessionState::AwaitingClarify { .. } => "AwaitingClarify",
+                    SessionState::AwaitingInform { .. } => "AwaitingInform",
+                    SessionState::AwaitingSandboxUnlock { .. } => "AwaitingSandboxUnlock",
+                };
                 assert_eq!(
-                    machine_view.state,
-                    old_session_state_of(prefix),
-                    "{} prefix {n}: machine and old walk disagree",
+                    got, current,
+                    "{} prefix {n}: machine and recorded state disagree",
                     path.display()
                 );
             }

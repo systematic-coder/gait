@@ -111,56 +111,13 @@ pub enum SessionState {
     AwaitingSandboxUnlock { items: Vec<pb::SandboxUnlockItem> },
 }
 
-/// Walk the transcript backwards to determine the current session state.
-///
-/// A reply event encountered before its corresponding request means the
-/// request is already resolved (e.g. resumed after a previous run wrote
-/// the reply). The first unresolved request encountered wins.
+/// The current session state: read the log's events and fold them through the
+/// `PauseRequests` machine (`session::pause_machine::pause_state_of_events`).
+/// A reply or run-ending event returns the session to Idle; a newer request
+/// shadows an older one.
 pub fn session_state(tx_path: &std::path::Path) -> Result<SessionState, SessionError> {
     let events = read_events(tx_path)?;
-    for event in events.iter().rev() {
-        match crate::proto::event_kind(event) {
-            Some(payload::Kind::Permissions(p)) => {
-                return Ok(SessionState::AwaitingPermission {
-                    items: p.items.clone(),
-                });
-            }
-            Some(payload::Kind::PermissionsReply(_)) => {
-                return Ok(SessionState::Idle);
-            }
-            Some(payload::Kind::Clarify(c)) => {
-                return Ok(SessionState::AwaitingClarify {
-                    items: c.items.clone(),
-                });
-            }
-            Some(payload::Kind::ClarifyReply(_)) => {
-                return Ok(SessionState::Idle);
-            }
-            Some(payload::Kind::Inform(i)) => {
-                return Ok(SessionState::AwaitingInform {
-                    items: i.items.clone(),
-                });
-            }
-            Some(payload::Kind::InformReply(_)) => {
-                return Ok(SessionState::Idle);
-            }
-            Some(payload::Kind::SandboxUnlock(u)) => {
-                return Ok(SessionState::AwaitingSandboxUnlock {
-                    items: u.items.clone(),
-                });
-            }
-            Some(payload::Kind::SandboxUnlockReply(_)) => {
-                return Ok(SessionState::Idle);
-            }
-            Some(payload::Kind::RunComplete(_))
-            | Some(payload::Kind::RunCancelled(_))
-            | Some(payload::Kind::RunFailed(_)) => {
-                return Ok(SessionState::Idle);
-            }
-            _ => continue,
-        }
-    }
-    Ok(SessionState::Idle)
+    Ok(crate::session::pause_machine::pause_state_of_events(&events).state)
 }
 
 /// Append a `PermissionsReply` event to the transcript and stdout.

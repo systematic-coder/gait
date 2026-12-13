@@ -356,8 +356,11 @@ pub fn reply(
 /// event in a live brain stream before terminal bookkeeping is appended to the
 /// log. `reply` deliberately keeps its stricter `session_state` check for the
 /// ordinary CLI/API path; ACP supplies the request it just presented to its
-/// client and therefore must not lose it merely because a `RunComplete` event
-/// followed the pause event.
+/// client. A run only ever ends while a request is open when the turn failed
+/// or was cancelled after the request was written (the machine refuses closing
+/// a paused run), and a run ending hides the request — the pause view reports
+/// Idle, exactly as `session_state` always did — so a caller reading the view
+/// before answering finds nothing to answer.
 pub fn reply_for_items(
     gait_dir: &Path,
     session_id: &str,

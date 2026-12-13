@@ -759,40 +759,21 @@ enum PendingInteraction {
 }
 
 /// A paused turn can leave terminal bookkeeping after its interaction event.
-/// Inspect the request/reply sequence directly so bookkeeping does not hide
-/// an unanswered request from the next ACP source round. Mirrors the
-/// original `pending_permissions`' event-replay approach, generalized to
-/// all four pause reasons.
+/// The pause view decides what is open (a run ending hides an unanswered
+/// request, as `session_state` always did), so bookkeeping does not wrongly
+/// hide an unanswered request from the next ACP source round. Generalizes the
+/// old `pending_permissions` to all four pause reasons.
 fn pending_interaction(path: &std::path::Path) -> Option<PendingInteraction> {
-    let events = gait_core::session::log::read_events(path).ok()?;
-    let mut pending = None;
-    for event in events {
-        match gait_core::proto::event_kind(&event) {
-            Some(payload::Kind::Permissions(r)) => {
-                pending = Some(PendingInteraction::Permission(r.items.clone()))
-            }
-            Some(payload::Kind::PermissionsReply(_)) => pending = None,
-            Some(payload::Kind::Clarify(r)) => {
-                pending = Some(PendingInteraction::Clarify(r.items.clone()))
-            }
-            Some(payload::Kind::ClarifyReply(_)) => pending = None,
-            Some(payload::Kind::Inform(r)) => {
-                pending = Some(PendingInteraction::Inform(r.items.clone()))
-            }
-            Some(payload::Kind::InformReply(_)) => pending = None,
-            Some(payload::Kind::SandboxUnlock(r)) => {
-                pending = Some(PendingInteraction::SandboxUnlock(r.items.clone()))
-            }
-            Some(payload::Kind::SandboxUnlockReply(_)) => pending = None,
-            _ => {}
+    match session_state(path) {
+        Ok(SessionState::AwaitingPermission { items }) => {
+            Some(PendingInteraction::Permission(items))
         }
-    }
-    match &pending {
-        Some(PendingInteraction::Permission(items)) if items.is_empty() => None,
-        Some(PendingInteraction::Clarify(items)) if items.is_empty() => None,
-        Some(PendingInteraction::Inform(items)) if items.is_empty() => None,
-        Some(PendingInteraction::SandboxUnlock(items)) if items.is_empty() => None,
-        _ => pending,
+        Ok(SessionState::AwaitingClarify { items }) => Some(PendingInteraction::Clarify(items)),
+        Ok(SessionState::AwaitingInform { items }) => Some(PendingInteraction::Inform(items)),
+        Ok(SessionState::AwaitingSandboxUnlock { items }) => {
+            Some(PendingInteraction::SandboxUnlock(items))
+        }
+        _ => None,
     }
 }
 
@@ -820,22 +801,7 @@ impl TurnSource for AcpTurnSource {
         // a short, bounded wait and the normal no-permission path is unchanged.
         let mut interaction: Option<PendingInteraction> = None;
         for _ in 0..20 {
-            interaction =
-                pending_interaction(&log_path).or_else(|| match session_state(&log_path) {
-                    Ok(SessionState::AwaitingPermission { items }) => {
-                        Some(PendingInteraction::Permission(items))
-                    }
-                    Ok(SessionState::AwaitingClarify { items }) => {
-                        Some(PendingInteraction::Clarify(items))
-                    }
-                    Ok(SessionState::AwaitingInform { items }) => {
-                        Some(PendingInteraction::Inform(items))
-                    }
-                    Ok(SessionState::AwaitingSandboxUnlock { items }) => {
-                        Some(PendingInteraction::SandboxUnlock(items))
-                    }
-                    _ => None,
-                });
+            interaction = pending_interaction(&log_path);
             if interaction.is_some() {
                 break;
             }
@@ -1549,6 +1515,30 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("session.jsonl");
         assert!(pending_interaction(&path).is_none());
+    }
+
+    #[test]
+    fn a_request_followed_by_a_failed_run_is_no_longer_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("session.jsonl");
+        gait_state::proto::wire::append(
+            &path,
+            gait_state::proto::events::permissions(&[gait_core::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                cmd: "ls".into(),
+                ..Default::default()
+            }]),
+        )
+        .unwrap();
+        gait_state::proto::wire::append(
+            &path,
+            gait_state::proto::events::run_failed(gait_core::proto::gait::log::v1::RunFailed::default()),
+        )
+        .unwrap();
+        assert!(
+            pending_interaction(&path).is_none(),
+            "a run ending hides an unanswered request, as session_state always did"
+        );
     }
 
     #[tokio::test]
