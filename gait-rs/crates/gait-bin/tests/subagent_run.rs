@@ -252,22 +252,6 @@ impl Run {
         )
     }
 
-    /// A run whose gait.jsonc `sandbox` section is `sandbox` (readable, writable, deny).
-    pub(super) fn start_with_sandbox(
-        plan: HashMap<(Role, usize), Reply>,
-        sandbox: serde_json::Value,
-    ) -> Self {
-        Self::construct_full(
-            &std::env::temp_dir(),
-            plan,
-            None,
-            &[],
-            None,
-            Some(sandbox),
-            &[],
-        )
-    }
-
     pub(super) fn start_args(plan: HashMap<(Role, usize), Reply>, extra_args: &[&str]) -> Self {
         Self::construct(&std::env::temp_dir(), plan, None, extra_args)
     }

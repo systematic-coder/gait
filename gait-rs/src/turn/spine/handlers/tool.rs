@@ -451,25 +451,6 @@ pub async fn run_tool_as_spine(
             crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))
                 .unwrap_or_default();
         let unlock_state = crate::session::retrace::active_unlock_state(&events);
-        // Record every existing write grant for the walk cache BEFORE the hand
-        // runs: from then on no tool's hand serves a tree holding or inside it
-        // from the cache (the shell can create files there at any time, a
-        // detached one even after this call).
-        let write_grants: Vec<std::path::PathBuf> = unlock_state
-            .granted()
-            .filter(|(p, d)| matches!(d, crate::types::Dimension::Write) && p.exists())
-            .map(|(p, _)| p.to_path_buf())
-            .collect();
-        let write_grants_recorded = gait_sandbox::glob_walk::record_write_guards(
-            &gait_dir.join(".active").join(session_id),
-            &write_grants,
-        );
-        if !write_grants_recorded {
-            crate::err_line!(
-                "[spine] warning: gait.sandbox.walk_guards_unrecorded: could not record the \
-                 session's write grants for the walk cache; they are not applied to this call"
-            );
-        }
         for (granted_path, dimension) in unlock_state.granted() {
             // Skip paths that do not exist: Landlock `carve` silently drops a
             // missing path, so adding it to the scope would do nothing (and a
@@ -478,10 +459,6 @@ pub async fn run_tool_as_spine(
                 continue;
             }
             match dimension {
-                // A write grant that could not be recorded for the walk cache
-                // is not applied: the cache must never serve a tree the shell
-                // can write.
-                crate::types::Dimension::Write if !write_grants_recorded => {}
                 crate::types::Dimension::Write => {
                     // A write grant admits reads too (write implies read).
                     scope.writable.push(granted_path.to_path_buf());
@@ -709,12 +686,8 @@ pub async fn run_tool_as_spine(
     tmark!("hand_waited");
     // The hand's own phase timing goes to its stderr, which the spine captures;
     // re-emit just those lines so one run yields the whole table.
-    // The walk cache's built/hit note is re-emitted on every call: it is the
-    // observable that tests (and a reader of the stream) use to see whether a
-    // sealed call re-walked the stable trees.
     for line in String::from_utf8_lossy(&out.stderr).lines() {
-        let walk_cache_note = line.starts_with("[hand] note: gait.sandbox.walk_cache:");
-        if walk_cache_note || (timing && line.starts_with("[timing]")) {
+        if timing && line.starts_with("[timing]") {
             crate::err_line!("{line}");
         }
     }
@@ -1403,16 +1376,6 @@ mod tests {
             "the retry must succeed under the session grant: {retried:?}"
         );
         assert!(target.exists(), "the retry must write under the grant");
-        // The spine recorded the grant for the walk cache before the hand ran.
-        let recorded = gait_sandbox::glob_walk::read_write_guards(
-            &ws.path().join(".active").join(session),
-        )
-        .unwrap();
-        assert!(
-            recorded.iter().any(|p| p == &outside.path().canonicalize().unwrap()
-                || p == outside.path()),
-            "the session write grant must be recorded: {recorded:?}"
-        );
     }
 
     #[cfg(target_os = "linux")]
