@@ -62,7 +62,10 @@ fn cmd_reply_answers_pending_clarify_via_subprocess() {
 #[test]
 fn cmd_reply_errors_when_nothing_pending_via_subprocess() {
     let ws = tempfile::TempDir::new().unwrap();
-    let _tx = make_session(ws.path(), "scli03");
+    // A session that exists (it has a log) with nothing pending. A session
+    // with no log at all is "no such session" now that reply takes the lock.
+    let tx = make_session(ws.path(), "scli03");
+    std::fs::write(&tx, "").unwrap();
     let exe = env!("CARGO_BIN_EXE_gait");
     let output = std::process::Command::new(exe)
         .args([
