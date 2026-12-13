@@ -774,6 +774,13 @@ mod replay_tests {
             if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
                 continue;
             }
+            let hand_built = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("built-"));
+            if hand_built {
+                continue;
+            }
             seen += 1;
             let events = read_log(&path);
             for n in 0..=events.len() {

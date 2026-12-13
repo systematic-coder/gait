@@ -168,8 +168,7 @@ mod tests {
     use super::*;
     use crate::proto::events;
     use crate::session::log::read_events;
-    use pb::payload::Kind;
-    use state_graph::{Machine, Step};
+    use state_graph::Machine;
 
     /// Mint an event the way the log tests do (chaining is irrelevant here).
     fn mint(body: pb::event::Body) -> Event {
