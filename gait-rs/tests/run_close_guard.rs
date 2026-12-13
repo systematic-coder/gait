@@ -50,39 +50,44 @@ fn line_of(span: proc_macro2::Span) -> usize {
 
 /// Inclusive (start_line, end_line) of each item whose attributes mark it as
 /// a cfg(test)-shaped gate, recursively.
+/// Whether a cfg body expression is a cfg(test)-shaped gate: `test`,
+/// `all(test, ..)` or `all(.., test)` — but not `test_foo` or `testing`.
+fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
+    match expr {
+        syn::Expr::Paren(inner) => expr_is_cfg_test(&inner.expr),
+        syn::Expr::Binary(bin) => {
+            matches!(bin.op, syn::BinOp::And(_))
+                && (expr_is_cfg_test(&bin.left) || expr_is_cfg_test(&bin.right))
+        }
+        syn::Expr::Call(call) => {
+            let syn::Expr::Path(p) = &*call.func else {
+                return false;
+            };
+            let segments: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segments.len() == 2 && segments[0] == "all" && segments[1] == "test"
+        }
+        syn::Expr::Path(p) => p.path.is_ident("test"),
+        _ => false,
+    }
+}
+
+/// Whether one attribute declares a cfg(test)-shaped gate.
+fn attr_is_cfg_test(attr: &syn::Attribute) -> bool {
+    if !attr.path().is_ident("cfg") {
+        return false;
+    }
+    let Ok(nested) = attr.parse_args_with(<syn::Expr as syn::parse::Parse>::parse) else {
+        return false;
+    };
+    expr_is_cfg_test(&nested)
+}
+
 fn cfg_test_regions(items: &[syn::Item], lines: &[&str]) -> Vec<(usize, usize)> {
-    fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
-        match expr {
-            syn::Expr::Paren(inner) => expr_is_cfg_test(&inner.expr),
-            syn::Expr::Binary(bin) => {
-                matches!(bin.op, syn::BinOp::And(_))
-                    && (expr_is_cfg_test(&bin.left) || expr_is_cfg_test(&bin.right))
-            }
-            syn::Expr::Call(call) => {
-                let syn::Expr::Path(p) = &*call.func else {
-                    return false;
-                };
-                let segments: Vec<String> = p
-                    .path
-                    .segments
-                    .iter()
-                    .map(|s| s.ident.to_string())
-                    .collect();
-                segments.len() == 2 && segments[0] == "all" && segments[1] == "test"
-            }
-            syn::Expr::Path(p) => p.path.is_ident("test"),
-            _ => false,
-        }
-    }
-    fn attr_is_cfg_test(attr: &syn::Attribute) -> bool {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        let Ok(nested) = attr.parse_args_with(<syn::Expr as syn::parse::Parse>::parse) else {
-            return false;
-        };
-        expr_is_cfg_test(&nested)
-    }
     fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
         match item {
             syn::Item::Const(i) => &i.attrs,
@@ -203,7 +208,15 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
     let line_offset = if is_snippet { 1 } else { 0 };
     let parsed: syn::File = match syn::parse_str(&file_source) {
         Ok(f) => f,
-        Err(_) => return Vec::new(), // not Rust / not ours to judge
+        Err(e) => {
+            // Fail closed: a real file syn cannot parse is not silently
+            // skipped. Only the planted-snippet wrap is lenient — its
+            // failure means the source was never Rust to begin with.
+            if is_snippet {
+                return Vec::new();
+            }
+            panic!("{path_label}: source does not parse: {e}");
+        }
     };
     let in_events = path_label.ends_with("crates/gait-state/src/proto/events.rs");
     let in_run_machine = path_label.ends_with("src/turn/run_machine.rs");
@@ -573,19 +586,17 @@ fn walk_roots(crate_dir: &Path) -> Vec<(PathBuf, bool)> {
     roots
 }
 
+/// Is this path test code by location: anything under a `tests/` directory
+/// (`tests/` at a crate root or `crates/*/tests/`).
+fn path_is_in_tests_dir(path: &Path) -> bool {
+    path.ancestors()
+        .skip(1)
+        .any(|a| a.file_name().and_then(|n| n.to_str()) == Some("tests"))
+}
+
 /// Whether an attribute list declares a cfg(test)-shaped gate.
 fn attrs_are_cfg_test(attrs: &[syn::Attribute]) -> bool {
-    attrs.iter().any(|attr| {
-        if !attr.path().is_ident("cfg") {
-            return false;
-        }
-        let body = match &attr.meta {
-            syn::Meta::List(list) => list.tokens.to_string(),
-            _ => return false,
-        };
-        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
-        compact.starts_with("(test") || compact.starts_with("(all(test")
-    })
+    attrs.iter().any(attr_is_cfg_test)
 }
 
 /// Walk the module tree from `file`. Every `.rs` file reached is recorded as
@@ -656,11 +667,19 @@ fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
             });
             match &m.content {
                 Some((_, inner)) => {
-                    // Inline module: its file-level classification cannot
-                    // change (one file, one classification); cfg(test) line
-                    // regions are handled inside violations_in.
-                    let _ = mod_is_test;
-                    walk_items(inner, dir, owns_dir, stem, is_test, out);
+                    // An inline module extends the directory used to resolve
+                    // nested `mod y;` / `#[path]` declarations (a named
+                    // module file hosts submodules under `name/`). Its
+                    // cfg(test)-ness passes down to those files; cfg(test)
+                    // line regions inside the file are handled in
+                    // violations_in.
+                    // A named module (inline here, a `foo.rs` file
+                    // otherwise) hosts its own submodules under
+                    // `<dir>/<name>/`, so keep `dir` and set `owns_dir`
+                    // false with the module name as stem — the same
+                    // resolution shape resolve()/#[path] use for a file
+                    // module.
+                    walk_items(inner, dir, false, &m.ident.to_string(), mod_is_test, out);
                 }
                 None => {
                     let name = m.ident.to_string();
@@ -735,7 +754,10 @@ fn violations() -> Vec<String> {
         // A file the module walk did not reach is scanned as NON-test
         // (fail closed). `crates/*/tests/` and `tests/` contents are reached
         // through `[[test]]` roots; anything else there stays non-test.
-        let is_test = classified.get(&file).copied().unwrap_or(false);
+        // `crates/*/tests/` and `tests/` are test code regardless of whether
+        // the module walk reaches them through a `[[test]]` root.
+        let is_test = classified.get(&file).copied().unwrap_or(false)
+            || path_is_in_tests_dir(&file);
         bad.extend(violations_in(&file.to_string_lossy(), &source, is_test));
     }
     bad.sort();
