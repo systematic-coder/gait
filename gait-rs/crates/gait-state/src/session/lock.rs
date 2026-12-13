@@ -268,7 +268,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let first = SessionLock::acquire(dir.path()).unwrap();
         let err = SessionLock::acquire(dir.path()).err().expect("second acquire fails");
-        assert!(err.downcast_ref::<AlreadyRunning>().is_some());
+        assert!(err.downcast_ref::<super::AlreadyRunning>().is_some());
         drop(first);
         assert!(SessionLock::acquire(dir.path()).is_ok());
     }
