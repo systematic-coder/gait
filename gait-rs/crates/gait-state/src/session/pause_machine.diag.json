@@ -1,11 +1,11 @@
 {
   "graph": {
     "edges": {
-      "AwaitingClarify__AnswerGiven__Idle": {
+      "AwaitingClarify__ClarifyAnswered__Idle": {
         "label": [
           {
             "locale": "en",
-            "source": "AnswerGiven"
+            "source": "ClarifyAnswered"
           }
         ],
         "source": "AwaitingClarify",
@@ -27,6 +27,21 @@
         },
         "target": "AwaitingClarify"
       },
+      "AwaitingClarify__InformAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "InformAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 2,
+        "source": "AwaitingClarify",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingClarify"
+      },
       "AwaitingClarify__InformAsked__AwaitingInform": {
         "label": [
           {
@@ -39,6 +54,21 @@
           "kind": "transition"
         },
         "target": "AwaitingInform"
+      },
+      "AwaitingClarify__PermissionsAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "PermissionsAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 1,
+        "source": "AwaitingClarify",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingClarify"
       },
       "AwaitingClarify__PermissionsAsked__AwaitingPermission": {
         "label": [
@@ -67,6 +97,21 @@
         },
         "target": "Idle"
       },
+      "AwaitingClarify__UnlockAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "UnlockAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 3,
+        "source": "AwaitingClarify",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingClarify"
+      },
       "AwaitingClarify__UnlockAsked__AwaitingSandboxUnlock": {
         "label": [
           {
@@ -80,18 +125,20 @@
         },
         "target": "AwaitingSandboxUnlock"
       },
-      "AwaitingInform__AnswerGiven__Idle": {
+      "AwaitingInform__ClarifyAnswered__refused": {
         "label": [
           {
             "locale": "en",
-            "source": "AnswerGiven"
+            "source": "ClarifyAnswered: wrong_answer"
           }
         ],
+        "ordinal": 2,
         "source": "AwaitingInform",
         "tags": {
-          "kind": "transition"
+          "kind": "refused",
+          "reasons": "wrong_answer"
         },
-        "target": "Idle"
+        "target": "AwaitingInform"
       },
       "AwaitingInform__ClarifyAsked__AwaitingClarify": {
         "label": [
@@ -106,6 +153,19 @@
         },
         "target": "AwaitingClarify"
       },
+      "AwaitingInform__InformAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "InformAnswered"
+          }
+        ],
+        "source": "AwaitingInform",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
+      },
       "AwaitingInform__InformAsked__AwaitingInform": {
         "label": [
           {
@@ -116,6 +176,21 @@
         "source": "AwaitingInform",
         "tags": {
           "kind": "transition"
+        },
+        "target": "AwaitingInform"
+      },
+      "AwaitingInform__PermissionsAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "PermissionsAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 1,
+        "source": "AwaitingInform",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
         },
         "target": "AwaitingInform"
       },
@@ -146,6 +221,21 @@
         },
         "target": "Idle"
       },
+      "AwaitingInform__UnlockAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "UnlockAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 3,
+        "source": "AwaitingInform",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingInform"
+      },
       "AwaitingInform__UnlockAsked__AwaitingSandboxUnlock": {
         "label": [
           {
@@ -159,18 +249,20 @@
         },
         "target": "AwaitingSandboxUnlock"
       },
-      "AwaitingPermission__AnswerGiven__Idle": {
+      "AwaitingPermission__ClarifyAnswered__refused": {
         "label": [
           {
             "locale": "en",
-            "source": "AnswerGiven"
+            "source": "ClarifyAnswered: wrong_answer"
           }
         ],
+        "ordinal": 1,
         "source": "AwaitingPermission",
         "tags": {
-          "kind": "transition"
+          "kind": "refused",
+          "reasons": "wrong_answer"
         },
-        "target": "Idle"
+        "target": "AwaitingPermission"
       },
       "AwaitingPermission__ClarifyAsked__AwaitingClarify": {
         "label": [
@@ -185,6 +277,21 @@
         },
         "target": "AwaitingClarify"
       },
+      "AwaitingPermission__InformAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "InformAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 2,
+        "source": "AwaitingPermission",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingPermission"
+      },
       "AwaitingPermission__InformAsked__AwaitingInform": {
         "label": [
           {
@@ -197,6 +304,19 @@
           "kind": "transition"
         },
         "target": "AwaitingInform"
+      },
+      "AwaitingPermission__PermissionsAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "PermissionsAnswered"
+          }
+        ],
+        "source": "AwaitingPermission",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
       },
       "AwaitingPermission__PermissionsAsked__AwaitingPermission": {
         "label": [
@@ -225,6 +345,21 @@
         },
         "target": "Idle"
       },
+      "AwaitingPermission__UnlockAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "UnlockAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 3,
+        "source": "AwaitingPermission",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingPermission"
+      },
       "AwaitingPermission__UnlockAsked__AwaitingSandboxUnlock": {
         "label": [
           {
@@ -238,18 +373,20 @@
         },
         "target": "AwaitingSandboxUnlock"
       },
-      "AwaitingSandboxUnlock__AnswerGiven__Idle": {
+      "AwaitingSandboxUnlock__ClarifyAnswered__refused": {
         "label": [
           {
             "locale": "en",
-            "source": "AnswerGiven"
+            "source": "ClarifyAnswered: wrong_answer"
           }
         ],
+        "ordinal": 2,
         "source": "AwaitingSandboxUnlock",
         "tags": {
-          "kind": "transition"
+          "kind": "refused",
+          "reasons": "wrong_answer"
         },
-        "target": "Idle"
+        "target": "AwaitingSandboxUnlock"
       },
       "AwaitingSandboxUnlock__ClarifyAsked__AwaitingClarify": {
         "label": [
@@ -264,6 +401,21 @@
         },
         "target": "AwaitingClarify"
       },
+      "AwaitingSandboxUnlock__InformAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "InformAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 3,
+        "source": "AwaitingSandboxUnlock",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingSandboxUnlock"
+      },
       "AwaitingSandboxUnlock__InformAsked__AwaitingInform": {
         "label": [
           {
@@ -276,6 +428,21 @@
           "kind": "transition"
         },
         "target": "AwaitingInform"
+      },
+      "AwaitingSandboxUnlock__PermissionsAnswered__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "PermissionsAnswered: wrong_answer"
+          }
+        ],
+        "ordinal": 1,
+        "source": "AwaitingSandboxUnlock",
+        "tags": {
+          "kind": "refused",
+          "reasons": "wrong_answer"
+        },
+        "target": "AwaitingSandboxUnlock"
       },
       "AwaitingSandboxUnlock__PermissionsAsked__AwaitingPermission": {
         "label": [
@@ -304,6 +471,19 @@
         },
         "target": "Idle"
       },
+      "AwaitingSandboxUnlock__UnlockAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "UnlockAnswered"
+          }
+        ],
+        "source": "AwaitingSandboxUnlock",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
+      },
       "AwaitingSandboxUnlock__UnlockAsked__AwaitingSandboxUnlock": {
         "label": [
           {
@@ -317,13 +497,14 @@
         },
         "target": "AwaitingSandboxUnlock"
       },
-      "Idle__AnswerGiven__Idle": {
+      "Idle__ClarifyAnswered__Idle": {
         "label": [
           {
             "locale": "en",
-            "source": "AnswerGiven"
+            "source": "ClarifyAnswered"
           }
         ],
+        "ordinal": 1,
         "source": "Idle",
         "tags": {
           "kind": "transition"
@@ -343,6 +524,20 @@
         },
         "target": "AwaitingClarify"
       },
+      "Idle__InformAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "InformAnswered"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Idle",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
+      },
       "Idle__InformAsked__AwaitingInform": {
         "label": [
           {
@@ -355,6 +550,19 @@
           "kind": "transition"
         },
         "target": "AwaitingInform"
+      },
+      "Idle__PermissionsAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "PermissionsAnswered"
+          }
+        ],
+        "source": "Idle",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
       },
       "Idle__PermissionsAsked__AwaitingPermission": {
         "label": [
@@ -376,7 +584,21 @@
             "source": "RunEnded"
           }
         ],
-        "ordinal": 1,
+        "ordinal": 4,
+        "source": "Idle",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Idle"
+      },
+      "Idle__UnlockAnswered__Idle": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "UnlockAnswered"
+          }
+        ],
+        "ordinal": 3,
         "source": "Idle",
         "tags": {
           "kind": "transition"

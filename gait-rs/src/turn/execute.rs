@@ -770,8 +770,17 @@ pub(crate) async fn run_tools(
     // (In auto mode gated_ids is always empty — this block is never reached.)
     if !pending_permissions.is_empty() {
         attach_near_miss_hints(&mut pending_permissions, env.effective_allow);
-        env.emitter
-            .record(events::permissions(&pending_permissions))?;
+        let body = events::permissions(&pending_permissions);
+        if let Err(error) = super::session_log::SessionLog::refuse_repeated_item_ids(&body) {
+            // A request whose items repeat an id is unanswerable; refuse it
+            // like any refused relay: record the error, the turn goes on.
+            crate::turn::spine::error::record(
+                crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
+                env.session_id,
+            );
+            return Ok(StepOutcome::Continue);
+        }
+        env.emitter.record(body)?;
         return Ok(StepOutcome::Pause(PauseKind::Permissions));
     }
 
@@ -956,7 +965,17 @@ pub(crate) async fn verify_completion(
                     // Record permissions and pause
                     let mut pending = items;
                     attach_near_miss_hints(&mut pending, env.effective_allow);
-                    env.emitter.record(events::permissions(&pending))?;
+                    let body = events::permissions(&pending);
+                    if let Err(error) =
+                        super::session_log::SessionLog::refuse_repeated_item_ids(&body)
+                    {
+                        crate::turn::spine::error::record(
+                            crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
+                            env.session_id,
+                        );
+                        return Ok(StepOutcome::Continue);
+                    }
+                    env.emitter.record(body)?;
                     return Ok(StepOutcome::Pause(PauseKind::Permissions));
                 }
                 Ok(super::exec::VerifierDispatchOutcome::NeedsSandboxUnlock(denial)) => {

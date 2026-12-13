@@ -84,6 +84,9 @@ impl SessionLog {
         if is_run_closing(evt) {
             anyhow::bail!("a brain cannot close a run: refused a run-closing event");
         }
+        if let Some(body) = &evt.body {
+            Self::refuse_repeated_item_ids(body)?;
+        }
         match self {
             Self::Persistent { log_path, .. } => wire::append_with_id(log_path, evt),
             Self::Ephemeral { events } => {
@@ -91,6 +94,33 @@ impl SessionLog {
                 Ok(evt.clone())
             }
         }
+    }
+
+    /// A request whose items repeat an id is refused before it is appended:
+    /// two pending items of one id would both resolve to the first item's
+    /// resource and the exact-only check compares only against the first, so
+    /// the request is unanswerable and must never reach the log.
+    pub(crate) fn refuse_repeated_item_ids(body: &event::Body) -> anyhow::Result<()> {
+        use crate::proto::gait::log::v1::payload;
+        let p = match body {
+            event::Body::Payload(p) => p,
+            _ => return Ok(()),
+        };
+        let repeated = match p.kind.as_ref() {
+            Some(payload::Kind::Permissions(req)) => {
+                let mut seen = std::collections::HashSet::new();
+                req.items.iter().any(|it| !seen.insert(it.id.as_str()))
+            }
+            Some(payload::Kind::SandboxUnlock(req)) => {
+                let mut seen = std::collections::HashSet::new();
+                req.items.iter().any(|it| !seen.insert(it.id.as_str()))
+            }
+            _ => false,
+        };
+        if repeated {
+            anyhow::bail!("refused a request whose items repeat an id");
+        }
+        Ok(())
     }
 
     /// Mint and append a fresh spine-side event.
@@ -354,5 +384,57 @@ mod tests {
         let log = SessionLog::ephemeral(seed);
         assert_eq!(log.events().len(), 1);
         assert!(log.last_event().is_some());
+    }
+
+    #[test]
+    fn a_permission_request_with_two_items_of_one_id_is_refused() {
+        use crate::proto::events;
+        let log = SessionLog::ephemeral(vec![]);
+        let evt = envelope_mint(events::permissions(&[
+            crate::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                cmd: "edit a.rs".into(),
+                ..Default::default()
+            },
+            crate::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                cmd: "edit b.rs".into(),
+                ..Default::default()
+            },
+        ]));
+        let err = log.relay_event(&evt).unwrap_err();
+        assert!(format!("{err}").contains("repeat"), "{err}");
+        assert!(log.events().is_empty(), "a refused request is never appended");
+    }
+
+    #[test]
+    fn an_unlock_request_with_two_items_of_one_id_is_refused() {
+        use crate::proto::events;
+        let log = SessionLog::ephemeral(vec![]);
+        let evt = envelope_mint(events::sandbox_unlock(&[
+            crate::proto::gait::log::v1::SandboxUnlockItem {
+                id: "u1".into(),
+                tool_name: "write".into(),
+                resource: "/a.txt".into(),
+                dimension: "write".into(),
+                preview: None,
+                config_key: None,
+                config_value: None,
+                resources: vec![],
+            },
+            crate::proto::gait::log::v1::SandboxUnlockItem {
+                id: "u1".into(),
+                tool_name: "write".into(),
+                resource: "/b.txt".into(),
+                dimension: "write".into(),
+                preview: None,
+                config_key: None,
+                config_value: None,
+                resources: vec![],
+            },
+        ]));
+        let err = log.relay_event(&evt).unwrap_err();
+        assert!(format!("{err}").contains("repeat"), "{err}");
+        assert!(log.events().is_empty(), "a refused request is never appended");
     }
 }
