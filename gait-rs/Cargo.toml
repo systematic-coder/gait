@@ -181,3 +181,8 @@ path = "tests/landlock_seal.rs"
 [[test]]
 name = "seatbelt_seal"
 path = "tests/seatbelt_seal.rs"
+
+# Separate: a structural guard over the whole workspace's sources (no harness state).
+[[test]]
+name = "run_close_guard"
+path = "tests/run_close_guard.rs"

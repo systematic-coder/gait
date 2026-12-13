@@ -561,7 +561,7 @@ fn settle_turn(
     // Done/Cancelled/Failed and the turn-ending input would be refused.
     let before = crate::turn::run_machine::state_of_events(&log.events())?;
     let after = crate::turn::run_machine::transition_or_err(
-        before,
+        before.clone(),
         crate::turn::run_machine::input_of_outcome(
             turn.outcome.as_ref().expect("durable turn always has outcome"),
         ),
@@ -576,27 +576,29 @@ fn settle_turn(
     #[cfg(feature = "telemetry")]
     crate::turn::spine::relay::emit_turn_completed(session_id, turn_id, model, &draft_for_event);
 
-    use crate::proto::gait::log::v1 as pb;
-    use pb::turn_result::Outcome;
     let outcome = turn.outcome.as_ref().expect("durable turn always has outcome");
-    match after {
+    match &after {
         crate::turn::run_machine::State::Paused(_) => {}
         crate::turn::run_machine::State::Done(_)
         | crate::turn::run_machine::State::Cancelled(_)
         | crate::turn::run_machine::State::Failed(_) => {
-            // The machine says CloseRun: the ONE owner of the run-closing
-            // block performs it (RunFinal checkpoint, RunEndState, summary for
-            // Done, then RunComplete/RunCancelled/RunFailed).
-            crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
-                log,
-                git,
-                codebase,
-                run: started.run.index,
-                baseline_checkpoint: started.run.baseline_checkpoint.clone(),
-                start_seq: started.run.start_seq,
-                end_seq: turn_event.seq,
-                outcome,
-            })?;
+            // The machine's `actions` say CloseRun: the ONE owner of the
+            // run-closing block performs it (RunFinal checkpoint, RunEndState,
+            // summary for Done, then RunComplete/RunCancelled/RunFailed).
+            for command in crate::turn::run_machine::actions(before, after.clone()) {
+                let crate::turn::run_machine::RunCommand::CloseRun { ending } = command;
+                debug_assert_eq!(ending.name(), after.name(), "CloseRun keys on the state LEFT");
+                crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
+                    log,
+                    git,
+                    codebase,
+                    run: started.run.index,
+                    baseline_checkpoint: started.run.baseline_checkpoint.clone(),
+                    start_seq: started.run.start_seq,
+                    end_seq: turn_event.seq,
+                    outcome,
+                })?;
+            }
         }
         other => anyhow::bail!("turn ending left the run in state {other:?}"),
     }
