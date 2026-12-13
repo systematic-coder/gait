@@ -1067,4 +1067,232 @@ mod tests {
                 )
         }));
     }
+
+    // ── begin_turn from every start state, exact log events ────────────
+
+    /// A log whose state, read by `state_of_events`, is the named one.
+    fn log_in_state(state: &str) -> crate::turn::SessionLog {
+        use crate::proto::events;
+        let log = crate::turn::SessionLog::ephemeral(Vec::new());
+        let mut push = |body: pb::event::Body, scope: EventScope| {
+            log.append_body(body, scope).unwrap();
+        };
+        let run_scope = EventScope::Run { run: 0 };
+        let turn_scope = |turn: u32| EventScope::Turn { run: 0, turn };
+        match state {
+            "Closed" => {}
+            "Opened" => push(
+                events::run_start(pb::RunStart {
+                    run_id: "run-a".into(),
+                    index: 0,
+                    ..Default::default()
+                }),
+                run_scope,
+            ),
+            "Paused" | "Running" | "Done" | "Cancelled" | "Failed" => {
+                push(
+                    events::run_start(pb::RunStart {
+                        run_id: "run-a".into(),
+                        index: 0,
+                        ..Default::default()
+                    }),
+                    run_scope,
+                );
+                push(
+                    events::turn_start(pb::TurnStart {
+                        turn_id: "t0".into(),
+                        index: 0,
+                        ..Default::default()
+                    }),
+                    turn_scope(0),
+                );
+                if state != "Running" {
+                    let outcome = match state {
+                        "Paused" => pb::turn_result::Outcome::Pause(pb::TurnPause {
+                            reason: pb::PauseReason::Clarify as i32,
+                            request_event_id: "q".into(),
+                        }),
+                        "Done" => pb::turn_result::Outcome::Done(Default::default()),
+                        "Cancelled" => pb::turn_result::Outcome::Cancelled(Default::default()),
+                        "Failed" => pb::turn_result::Outcome::Failed(pb::TurnFailed {
+                            reason: "error".into(),
+                            message: "boom".into(),
+                            ..Default::default()
+                        }),
+                        other => unreachable!("{other}"),
+                    };
+                    push(
+                        events::turn_result(turn(0, outcome, 1)),
+                        turn_scope(0),
+                    );
+                }
+            }
+            other => unreachable!("unknown state {other}"),
+        }
+        log
+    }
+
+    /// The event kinds `begin_turn` must append, per the start state.
+    fn expected_new_events(state: &str) -> Vec<&'static str> {
+        match state {
+            // A fresh run: RunOpened then BeginTurn.
+            "Closed" => vec!["RunStart", "TurnStart"],
+            // An open, turnless run resumes: BeginTurn only.
+            "Opened" => vec!["TurnStart"],
+            // A paused run resumes: BeginTurn only.
+            "Paused" => vec!["TurnStart"],
+            // A crash is repaired first (TurnFailed, RunFailed), then a new
+            // run opens (RunOpened) and its first turn begins (BeginTurn).
+            "Running" => vec!["TurnResult", "RunFailed", "RunStart", "TurnStart"],
+            // An unclosed tail is closed with the matching kind, then a new
+            // run opens.
+            "Done" => vec!["TurnResult", "RunComplete", "RunStart", "TurnStart"],
+            "Cancelled" => vec!["TurnResult", "RunCancelled", "RunStart", "TurnStart"],
+            "Failed" => vec!["TurnResult", "RunFailed", "RunStart", "TurnStart"],
+            other => unreachable!("unknown state {other}"),
+        }
+    }
+
+    fn kind_name(event: &Event) -> &'static str {
+        match crate::turn::event_kind(event) {
+            Some(payload::Kind::RunStart(_)) => "RunStart",
+            Some(payload::Kind::TurnStart(_)) => "TurnStart",
+            Some(payload::Kind::TurnResult(_)) => "TurnResult",
+            Some(payload::Kind::RunComplete(_)) => "RunComplete",
+            Some(payload::Kind::RunCancelled(_)) => "RunCancelled",
+            Some(payload::Kind::RunFailed(_)) => "RunFailed",
+            _ => panic!("unexpected event in a lifecycle log: {event:?}"),
+        }
+    }
+
+    #[test]
+    fn begin_turn_from_closed_opens_a_run_with_exactly_run_start_and_turn_start() {
+        let log = log_in_state("Closed");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 0);
+        assert_eq!(started.turn_index, 0);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Closed"));
+    }
+
+    #[test]
+    fn begin_turn_from_opened_starts_a_turn_without_reopening_the_run() {
+        let log = log_in_state("Opened");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 0);
+        assert_eq!(started.turn_index, 0);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Opened"));
+    }
+
+    #[test]
+    fn begin_turn_from_paused_resumes_with_exactly_a_turn_start() {
+        let log = log_in_state("Paused");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 0);
+        assert_eq!(started.turn_index, 1);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Paused"));
+    }
+
+    #[test]
+    fn begin_turn_from_running_repairs_the_crash_then_opens_a_new_run() {
+        let log = log_in_state("Running");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 1);
+        assert_eq!(started.turn_index, 0);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Running"));
+        // The repaired turn's result is a Failed outcome.
+        assert!(log.events().iter().any(|event| {
+            matches!(
+                crate::turn::event_kind(event),
+                Some(payload::Kind::TurnResult(result))
+                    if matches!(result.outcome, Some(pb::turn_result::Outcome::Failed(_)))
+            )
+        }));
+    }
+
+    #[test]
+    fn begin_turn_from_done_unclosed_closes_it_complete_then_opens_a_new_run() {
+        let log = log_in_state("Done");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 1);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Done"));
+    }
+
+    #[test]
+    fn begin_turn_from_cancelled_unclosed_closes_it_cancelled_then_opens_a_new_run() {
+        let log = log_in_state("Cancelled");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 1);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Cancelled"));
+    }
+
+    #[test]
+    fn begin_turn_from_failed_unclosed_closes_it_failed_then_opens_a_new_run() {
+        let log = log_in_state("Failed");
+        let codebase = TempDir::new().unwrap();
+        let started = begin_turn(
+            &log,
+            &crate::turn::SessionGit::null(),
+            codebase.path(),
+            Vec::new(),
+            None,
+        )
+        .unwrap();
+        assert_eq!(started.run.index, 1);
+        let kinds: Vec<&str> = log.events().iter().map(kind_name).collect();
+        assert_eq!(kinds, expected_new_events("Failed"));
+    }
 }
