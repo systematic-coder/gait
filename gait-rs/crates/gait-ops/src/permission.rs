@@ -12,6 +12,25 @@ use crate::OpError;
 use coded_error::ResultExt;
 use std::path::{Path, PathBuf};
 
+/// Acquire the session's door lock: the same pid-file lock a live brain turn
+/// holds (`SessionLog::open`), so a door entry point refuses while another
+/// turn or reply is using the session instead of interleaving log appends.
+/// A held lock is a coded `OpError::Conflict`; the caller must not wait or
+/// retry.
+pub(crate) fn lock_session(
+    gait_dir: &Path,
+    session_id: &str,
+) -> anyhow::Result<gait_state::session::SessionLock> {
+    let session_dir = gait_state::session::live::worktree_dir(gait_dir, session_id);
+    // A brand-new session has no worktree yet; the pid file needs its parent.
+    std::fs::create_dir_all(&session_dir)?;
+    gait_state::session::SessionLock::acquire(&session_dir).map_err(|e| {
+        coded_error::into_anyhow(OpError::Conflict(format!(
+            "another turn or reply is using session {session_id}: {e}"
+        )))
+    })
+}
+
 /// One rule a reply can violate. One variant per rule; the module maps each
 /// onto today's `OpError` wording (keeping the NotFound / Invalid / Conflict
 /// codes), so front ends keep rendering the same messages.
@@ -395,6 +414,10 @@ pub fn allow(
     session_id: &str,
     params: AllowParams,
 ) -> anyhow::Result<AllowOutcome> {
+    // No turn is live on this path (the CLI/API door runs between turns), so
+    // the session lock must be free; a held lock means a turn or another
+    // reply is mid-write and the reply must not interleave.
+    let _lock = lock_session(gait_dir, session_id)?;
     use gait_state::permissions::{
         compute_allow_decisions, AllowParams as CoreAllowParams, AllowScope as CoreAllowScope,
     };
@@ -469,6 +492,7 @@ pub struct DenyOutcome {
 /// Deny all pending permission requests for `session_id`. Builds deny reply
 /// items and writes the `PermissionsReply` event to the session log.
 pub fn deny(gait_dir: &Path, session_id: &str) -> anyhow::Result<DenyOutcome> {
+    let _lock = lock_session(gait_dir, session_id)?;
     use gait_state::proto::gait::log::v1 as pb;
     use gait_state::session::log::{session_state, write_permissions_reply, SessionState};
 
@@ -550,6 +574,24 @@ pub struct ReplyOutcome {
 pub fn reply(
     gait_dir: &Path,
     session_id: &str,
+    choices: Vec<ItemChoice>,
+) -> anyhow::Result<ReplyOutcome> {
+    // No turn is live on this path (the CLI/API door runs between turns);
+    // `reply_locked_by_caller` is the escape hatch for a caller that already
+    // holds the session lock (proof: the `&SessionLock` argument).
+    let lock = lock_session(gait_dir, session_id)?;
+    reply_locked_by_caller(gait_dir, session_id, &lock, choices)
+}
+
+/// The body of [`reply`] for a caller that already holds the session lock —
+/// the `&SessionLock` argument is that proof. The in-turn ACP path does not
+/// go through here (it uses [`reply_for_items`]); this seam exists so a
+/// lock-holding caller never takes the locking entry point and never sees a
+/// spurious Conflict from its own lock.
+pub fn reply_locked_by_caller(
+    gait_dir: &Path,
+    session_id: &str,
+    _lock: &gait_state::session::SessionLock,
     choices: Vec<ItemChoice>,
 ) -> anyhow::Result<ReplyOutcome> {
     use gait_state::session::log::{session_state, SessionState};
@@ -726,6 +768,21 @@ pub fn pending_unlock_items(
 ///   reply. Without `--agent`, the grant is silently log-only (matching
 ///   the original CLI warning behavior).
 pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
+    // No turn is live on this path (the CLI/API door runs between turns);
+    // `unlock_locked_by_caller` is the escape hatch for a caller that already
+    // holds the session lock.
+    let lock = lock_session(&params.gait_dir, &params.session_id)?;
+    unlock_locked_by_caller(params, &lock)
+}
+
+/// The body of [`unlock`] for a caller that already holds the session lock —
+/// the `&SessionLock` argument is that proof, so a lock-holding caller never
+/// takes the locking entry point and never sees a spurious Conflict from its
+/// own lock.
+pub fn unlock_locked_by_caller(
+    params: UnlockParams,
+    _lock: &gait_state::session::SessionLock,
+) -> anyhow::Result<UnlockOutcome> {
     use gait_state::proto::gait::log::v1 as pb;
     use gait_state::session::log::{session_state, write_unlock_reply, SessionState};
 
@@ -1068,6 +1125,84 @@ mod tests {
             coded_error::downcast_ref::<OpError>(&err),
             Some(OpError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn two_unlocks_of_one_session_cannot_both_save() {
+        // A turn (or another reply) holding the session lock must refuse an
+        // unlock outright: no SandboxUnlockReply is appended and no grant is
+        // persisted to config.
+        let ws = ws();
+        let tx = make_session(ws.path(), "slocku1");
+        seed_unlock(&tx, make_unlock_item("u1", "write", "/tmp/a.txt"));
+        let session_dir = gait_state::session::live::worktree_dir(ws.path(), "slocku1");
+        let _held = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+        let config_before = std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap();
+
+        let err = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "slocku1".to_string(),
+            scope: GrantScope::Once,
+            agent: None,
+            choices: vec![],
+        })
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Conflict(_))
+            ),
+            "got {err:?}"
+        );
+        // Nothing was appended or saved.
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap(),
+            config_before
+        );
+    }
+
+    #[test]
+    fn a_reply_while_the_session_is_locked_is_refused() {
+        // Same rule for `reply`: when the session lock is held, the reply is
+        // a Conflict and nothing is appended.
+        let ws = ws();
+        let tx = make_session(ws.path(), "slockr1");
+        seed_permission(
+            &tx,
+            gait_state::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                tool_name: "shell".into(),
+                cmd: "ls".into(),
+                patterns: vec!["ls".into()],
+                reason: String::new(),
+                preview: None,
+                tool_args: None,
+            },
+        );
+        let session_dir = gait_state::session::live::worktree_dir(ws.path(), "slockr1");
+        let _held = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+
+        let err = reply(
+            ws.path(),
+            "slockr1",
+            vec![ItemChoice {
+                id: "p1".into(),
+                decision: gait_state::proto::gait::log::v1::Decision::Deny,
+                scope: GrantScope::Once,
+                pattern: None,
+            }],
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Conflict(_))
+            ),
+            "got {err:?}"
+        );
+        // No PermissionsReply was written.
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
     }
 
     // -- deny --

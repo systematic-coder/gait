@@ -37,6 +37,23 @@ pub struct ReplyOutcome {
 /// pending a `Permission` instead — that's `gait allow`/`deny`/`unlock`'s
 /// job, not this one).
 pub fn reply(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Result<ReplyOutcome> {
+    // No turn is live on this path (the CLI/API door runs between turns);
+    // `reply_locked_by_caller` is the escape hatch for a caller that already
+    // holds the session lock (proof: the `&SessionLock` argument).
+    let lock = crate::permission::lock_session(gait_dir, session_id)?;
+    reply_locked_by_caller(gait_dir, session_id, &lock, message)
+}
+
+/// The body of [`reply`] for a caller that already holds the session lock —
+/// the `&SessionLock` argument is that proof, so a lock-holding caller never
+/// takes the locking entry point and never sees a spurious Conflict from its
+/// own lock.
+pub fn reply_locked_by_caller(
+    gait_dir: &Path,
+    session_id: &str,
+    _lock: &gait_state::session::SessionLock,
+    message: String,
+) -> anyhow::Result<ReplyOutcome> {
     use gait_state::session::log::{
         session_state, write_clarify_reply, write_inform_reply, SessionState,
     };
