@@ -356,9 +356,12 @@ mod tests {
 
     #[test]
     fn a_wrong_kind_answer_does_not_close_the_open_request() {
-        for (request, wrong_reply) in [
+        for (request, request_state, wrong_reply) in [
             (
                 events::permissions(&[permission_item("p1")]),
+                SessionState::AwaitingPermission {
+                    items: vec![permission_item("p1")],
+                },
                 events::clarify_reply(&[pb::ClarifyReplyItem {
                     id: "p1".into(),
                     content: "postgres".into(),
@@ -367,6 +370,9 @@ mod tests {
             ),
             (
                 events::clarify(&[clarify_item("c1")]),
+                SessionState::AwaitingClarify {
+                    items: vec![clarify_item("c1")],
+                },
                 events::permissions_reply(&[pb::PermissionsReplyItem {
                     id: "c1".into(),
                     decision: pb::Decision::Allow as i32,
@@ -376,6 +382,9 @@ mod tests {
             ),
             (
                 events::inform(&[inform_item("i1")]),
+                SessionState::AwaitingInform {
+                    items: vec![inform_item("i1")],
+                },
                 events::sandbox_unlock_reply(&[pb::SandboxUnlockReplyItem {
                     id: "i1".into(),
                     decision: pb::Decision::Allow as i32,
@@ -385,6 +394,9 @@ mod tests {
             ),
             (
                 events::sandbox_unlock(&[unlock_item("u1")]),
+                SessionState::AwaitingSandboxUnlock {
+                    items: vec![unlock_item("u1")],
+                },
                 events::inform_reply(&[pb::InformReplyItem {
                     id: "u1".into(),
                     content: "done".into(),
@@ -393,9 +405,9 @@ mod tests {
         ] {
             let events = vec![mint(request), mint(wrong_reply)];
             let view = pause_state_of_events(&events);
-            assert!(
-                view.state != SessionState::Idle,
-                "a wrong-kind answer must not close the open request"
+            assert_eq!(
+                view.state, request_state,
+                "a wrong-kind answer must leave the open request's Awaiting state, with its items"
             );
         }
     }
