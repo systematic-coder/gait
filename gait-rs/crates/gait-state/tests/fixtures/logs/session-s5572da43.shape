@@ -1,0 +1,13 @@
+events 30
+messages 9
+User
+Assistant
+ToolResult
+Assistant
+ToolResult
+Assistant
+ToolResult
+Assistant
+ToolResult
+tools 17
+mutations 1
