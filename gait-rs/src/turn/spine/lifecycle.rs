@@ -584,73 +584,19 @@ fn settle_turn(
         crate::turn::run_machine::State::Done(_)
         | crate::turn::run_machine::State::Cancelled(_)
         | crate::turn::run_machine::State::Failed(_) => {
-            let checkpoint = git
-                .checkpoint(
-                    codebase,
-                    crate::git::checkpoint::CheckpointBoundary::RunFinal {
-                        run: started.run.index,
-                    },
-                )
-                .ok()
-                .filter(|sha| !sha.is_empty());
-            let dirty_files = crate::git::codebase::GitCodebaseRepo.dirty_files(codebase);
-            let final_state = pb::RunEndState {
-                codebase: Some(pb::CodebaseState {
-                    hash: crate::git::codebase::GitCodebaseRepo
-                        .head_hash(codebase)
-                        .unwrap_or_default(),
-                    dirty: !dirty_files.is_empty(),
-                    dirty_files,
-                }),
-                checkpoint: checkpoint.clone(),
-            };
-            let scope = crate::proto::envelope::EventScope::Run {
+            // The machine says CloseRun: the ONE owner of the run-closing
+            // block performs it (RunFinal checkpoint, RunEndState, summary for
+            // Done, then RunComplete/RunCancelled/RunFailed).
+            crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
+                log,
+                git,
+                codebase,
                 run: started.run.index,
-            };
-            match outcome {
-                Outcome::Done(_) => {
-                    let changes = match (
-                        started.run.baseline_checkpoint.as_deref(),
-                        checkpoint.as_deref(),
-                    ) {
-                        (Some(baseline), Some(final_checkpoint)) => {
-                            git.diff_between(baseline, final_checkpoint).ok().flatten()
-                        }
-                        _ => None,
-                    };
-                    let summary = crate::turn::run_summary::build(
-                        &log.events(),
-                        started.run.index,
-                        started.run.start_seq,
-                        turn_event.seq,
-                        changes,
-                    );
-                    log.append_body(
-                        crate::proto::events::run_complete(pb::RunComplete {
-                            final_state: Some(final_state),
-                            summary: Some(summary),
-                        }),
-                        scope,
-                    )?;
-                }
-                Outcome::Cancelled(_) => {
-                    log.append_body(
-                        crate::proto::events::run_cancelled(pb::RunCancelled {
-                            final_state: Some(final_state),
-                        }),
-                        scope,
-                    )?;
-                }
-                Outcome::Failed(failed) => {
-                    log.append_body(
-                        crate::proto::events::run_failed(
-                            crate::turn::run_lifecycle::run_failed_event(final_state, failed),
-                        ),
-                        scope,
-                    )?;
-                }
-                Outcome::Pause(_) => unreachable!("Paused handled above"),
-            }
+                baseline_checkpoint: started.run.baseline_checkpoint.clone(),
+                start_seq: started.run.start_seq,
+                end_seq: turn_event.seq,
+                outcome,
+            })?;
         }
         other => anyhow::bail!("turn ending left the run in state {other:?}"),
     }
