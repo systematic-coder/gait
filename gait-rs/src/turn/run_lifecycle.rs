@@ -29,22 +29,32 @@ pub(crate) fn begin_turn(
     on_durable: Option<crate::port::input::OnDurable>,
 ) -> anyhow::Result<StartedTurn> {
     use crate::proto::envelope::EventScope;
+    use crate::turn::run_machine::{
+        state_of_events, transition_or_err, BeginTurn, Input, RunClosed, RunOpened, State,
+        TurnFailed,
+    };
 
     let mut events = log.events();
-    if let Some(active) = latest_active_run(&events)? {
-        if !active.can_resume() && (!active.turns.is_empty() || active.unmatched_turn.is_some()) {
-            repair_incomplete_tail(log, git, codebase, &active, &FailureCause::recovery())?;
-            events = log.events();
-        }
+    let mut state = state_of_events(&events)?;
+    // A crash (an unmatched TurnStart) or an unclosed lifecycle tail is
+    // repaired first: the machine closes the turn as failed, then the run.
+    if matches!(state, State::Running(_)) {
+        state = transition_or_err(state, Input::TurnFailed(TurnFailed))?;
     }
-    let active = latest_active_run(&events)?;
-    let run = match active {
-        Some(active) if active.can_resume() || active.turns.is_empty() => active,
-        Some(active) => anyhow::bail!(
-            "run {} has an incomplete lifecycle tail that must be repaired",
-            active.run_id
-        ),
-        None => {
+    if matches!(
+        state,
+        State::Done(_) | State::Cancelled(_) | State::Failed(_)
+    ) {
+        let active = latest_active_run(&events)?.ok_or_else(|| {
+            anyhow::anyhow!("repairable state {state:?} but the log holds no open run")
+        })?;
+        state = transition_or_err(state, Input::RunClosed(RunClosed))?;
+        repair_incomplete_tail(log, git, codebase, &active, &FailureCause::recovery())?;
+        events = log.events();
+    }
+    let run = match state {
+        State::Closed(_) => {
+            state = transition_or_err(state, Input::RunOpened(RunOpened))?;
             let index = events
                 .iter()
                 .filter_map(|event| match crate::turn::event_kind(event) {
@@ -78,11 +88,15 @@ pub(crate) fn begin_turn(
                 start_seq: start.seq,
             }
         }
+        State::Opened(_) | State::Paused(_) => {
+            latest_active_run(&events)?.ok_or_else(|| {
+                anyhow::anyhow!("resumable state {state:?} but the log holds no open run")
+            })?
+        }
+        other => anyhow::bail!("run cannot begin a turn from state {other:?}"),
     };
-
-    if run.unmatched_turn.is_some() {
-        anyhow::bail!("run {} has an unmatched TurnStart", run.run_id);
-    }
+    state = transition_or_err(state, Input::BeginTurn(BeginTurn))?;
+    debug_assert_eq!(state.name(), "Running");
     let turn_index = run.next_turn_index();
     let turn_id = uuid::Uuid::new_v4().to_string();
     let turn_start = log.append_body(
@@ -154,14 +168,21 @@ pub(crate) fn fail_open_turn(
     cause: &FailureCause,
 ) -> anyhow::Result<Option<u64>> {
     let events = log.events();
-    let Some(active) = latest_active_run(&events)? else {
+    use crate::turn::run_machine::{state_of_events, transition_or_err, Input, RunClosed, State, TurnFailed};
+    let state = state_of_events(&events)?;
+    let State::Running(_) = state else {
         return Ok(None);
     };
+    let active = latest_active_run(&events)?.ok_or_else(|| {
+        anyhow::anyhow!("running state but the log holds no open run")
+    })?;
     let Some(unmatched) = &active.unmatched_turn else {
         return Ok(None);
     };
     let started_ms = turn_start_ms(&events, active.index, unmatched.index).unwrap_or_else(wall_ms);
+    transition_or_err(state, Input::TurnFailed(TurnFailed))?;
     repair_incomplete_tail(log, git, codebase, &active, cause)?;
+    transition_or_err(State::Failed(crate::turn::run_machine::Failed), Input::RunClosed(RunClosed))?;
     Ok(Some(started_ms))
 }
 
@@ -305,14 +326,6 @@ fn wall_ms() -> u64 {
 impl ActiveRun {
     pub fn next_turn_index(&self) -> u32 {
         self.turns.len() as u32
-    }
-
-    pub fn can_resume(&self) -> bool {
-        self.unmatched_turn.is_none()
-            && matches!(
-                self.turns.last().and_then(|turn| turn.outcome.as_ref()),
-                Some(pb::turn_result::Outcome::Pause(_))
-            )
     }
 }
 
@@ -779,7 +792,10 @@ mod tests {
         );
         let active = latest_active_run(&events).unwrap().unwrap();
         assert_eq!(active.unmatched_turn.as_ref().unwrap().turn_id, "t0");
-        assert!(!active.can_resume());
+        assert_eq!(
+            crate::turn::run_machine::state_of_events(&events).unwrap(),
+            crate::turn::run_machine::State::Running(crate::turn::run_machine::Running)
+        );
     }
 
     #[test]

@@ -556,6 +556,16 @@ fn settle_turn(
     #[cfg(feature = "telemetry")]
     let draft_for_event = draft.clone();
     let turn = durable_turn_result(log, started, draft, brain_failed);
+    // The machine decides from the state BEFORE the TurnResult is appended:
+    // the turn is still open (Running) then; after the append it would be
+    // Done/Cancelled/Failed and the turn-ending input would be refused.
+    let before = crate::turn::run_machine::state_of_events(&log.events())?;
+    let after = crate::turn::run_machine::transition_or_err(
+        before,
+        crate::turn::run_machine::input_of_outcome(
+            turn.outcome.as_ref().expect("durable turn always has outcome"),
+        ),
+    )?;
     let turn_event = log.append_body(
         crate::proto::events::turn_result(turn.clone()),
         crate::proto::envelope::EventScope::Turn {
@@ -568,13 +578,12 @@ fn settle_turn(
 
     use crate::proto::gait::log::v1 as pb;
     use pb::turn_result::Outcome;
-    match turn
-        .outcome
-        .as_ref()
-        .expect("durable turn always has outcome")
-    {
-        Outcome::Pause(_) => {}
-        outcome => {
+    let outcome = turn.outcome.as_ref().expect("durable turn always has outcome");
+    match after {
+        crate::turn::run_machine::State::Paused(_) => {}
+        crate::turn::run_machine::State::Done(_)
+        | crate::turn::run_machine::State::Cancelled(_)
+        | crate::turn::run_machine::State::Failed(_) => {
             let checkpoint = git
                 .checkpoint(
                     codebase,
@@ -640,9 +649,10 @@ fn settle_turn(
                         scope,
                     )?;
                 }
-                Outcome::Pause(_) => unreachable!(),
+                Outcome::Pause(_) => unreachable!("Paused handled above"),
             }
         }
+        other => anyhow::bail!("turn ending left the run in state {other:?}"),
     }
 
     let result = crate::turn::run_lifecycle::fold_run_result(&log.events(), started.run.index)?;

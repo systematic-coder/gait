@@ -1,6 +1,6 @@
 //! The RunLifecycle state machine: one pure table that decides what may
-//! happen next in a run. See the lane design (m1). Nothing calls it yet (r2
-//! wires the callers); until then the module is dead code on purpose.
+//! happen next in a run. See the lane design (m1); the run-lifecycle callers
+//! route every decision through `transition`.
 
 #![allow(dead_code)] // r2 wires the run-lifecycle callers to this machine.
 
@@ -111,6 +111,15 @@ pub(crate) fn state_of_events(events: &[Event]) -> anyhow::Result<State> {
             unreachable!("input_of_outcome only returns turn-ending inputs")
         }
     })
+}
+
+/// `transition`, but a refusal becomes an error carrying the refusal's
+/// stable code, for callers that treat a refusal as a bug or a misue.
+pub(crate) fn transition_or_err(state: State, input: Input) -> anyhow::Result<State> {
+    match RunLifecycle::transition(state, input) {
+        state_graph::Step::Moved(next) => Ok(next),
+        state_graph::Step::Refused(_, refusal) => Err(coded_error::into_anyhow(refusal)),
+    }
 }
 
 /// Replays a log event by event through `transition`. A refusal while
