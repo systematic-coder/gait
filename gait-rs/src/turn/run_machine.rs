@@ -1085,6 +1085,15 @@ mod close_tests {
     use crate::proto::gait::log::v1 as pb;
     use crate::proto::envelope::EventScope;
     use std::path::Path;
+    use static_assertions::assert_not_impl_any;
+
+    /// Guard, not a behaviour test: it passes on its first run. If someone
+    /// later adds `Clone`, `Copy` or `Default` to `CloseRun` — or a public
+    /// constructor outside this module — this fails to compile.
+    #[test]
+    fn close_run_token_is_not_clone_or_default() {
+        assert_not_impl_any!(super::CloseRun: Clone, Copy, Default);
+    }
 
     fn outcome_of(ending: &str) -> pb::turn_result::Outcome {
         match ending {

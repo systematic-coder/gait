@@ -119,6 +119,7 @@ code-mode = ["dep:gait-codemode"]
 min = []
 
 [dev-dependencies]
+static_assertions = "1"
 tempfile = "3"
 serial_test = "3"
 identity-keyfile = { workspace = true, features = ["testkit"] }
