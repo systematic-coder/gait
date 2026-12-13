@@ -56,6 +56,10 @@ pub enum ReplyRuleError {
     #[error("no pending unlock item '{0}' for session {1}")]
     #[coded(code = "unmatched_unlock_choice_id", class = Logical)]
     UnmatchedUnlockChoiceId(String, String),
+    /// Two choices in one reply name the same item.
+    #[error("two choices name item '{0}'; answer each item once")]
+    #[coded(code = "duplicate_choice_id", class = Logical)]
+    DuplicateChoiceId(String),
 }
 
 impl From<ReplyRuleError> for OpError {
@@ -72,6 +76,7 @@ impl From<ReplyRuleError> for OpError {
             ),
             ReplyRuleError::ResourceNotOffered(..) => OpError::Invalid(e.to_string()),
             ReplyRuleError::ExactOnly(..) => OpError::Invalid(e.to_string()),
+            ReplyRuleError::DuplicateChoiceId(_) => OpError::Invalid(e.to_string()),
         }
     }
 }
@@ -107,6 +112,20 @@ pub struct ValidatedChoice {
     pub scope: GrantScope,
 }
 
+/// One answer per item: two choices naming the same item would save two
+/// conflicting grants.
+fn refuse_duplicate_choice_ids<'a>(
+    ids: impl Iterator<Item = &'a str>,
+) -> Result<(), ReplyRuleError> {
+    let mut seen = std::collections::HashSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            return Err(ReplyRuleError::DuplicateChoiceId(id.to_string()));
+        }
+    }
+    Ok(())
+}
+
 /// Validate per-item permission choices against the pending items. Pure: no
 /// reads, no writes, no state — the caller decides when to persist. The rules
 /// fire in order: unknown id, uncovered pending id, agent scope, allow without
@@ -119,6 +138,7 @@ pub fn reply_answers_request(
 ) -> Result<Vec<ValidatedChoice>, ReplyRuleError> {
     let pending: std::collections::HashSet<&str> = items.iter().map(|it| it.id.as_str()).collect();
     let answered: std::collections::HashSet<&str> = choices.iter().map(|c| c.id.as_str()).collect();
+    refuse_duplicate_choice_ids(choices.iter().map(|c| c.id.as_str()))?;
 
     // Reject unknown ids first: a choice naming no pending item is always a
     // caller error, and must be diagnosed *before* the completeness check —
@@ -179,7 +199,8 @@ pub fn unlock_answers_request(
     session_id: &str,
 ) -> Result<ValidatedReply, ReplyRuleError> {
     let exact_only = items.len() > 1;
-    let mut resolved: Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)> =
+    refuse_duplicate_choice_ids(choices.iter().map(|c| c.id.as_str()))?;
+    let mut chosen: Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)> =
         Vec::with_capacity(items.len());
     for choice in choices {
         let Some(item) = items.iter().find(|it| it.id == choice.id) else {
@@ -206,15 +227,17 @@ pub fn unlock_answers_request(
                 choice.resource.clone(),
             ));
         }
-        resolved.push((item.clone(), choice.resource.clone()));
+        chosen.push((item.clone(), choice.resource.clone()));
     }
-    // Items without a choice keep their own resource (exact, the last entry
-    // of their list).
-    for item in items {
-        if !resolved.iter().any(|(it, _)| it.id == item.id) {
-            resolved.push((item.clone(), item.resource.clone()));
-        }
-    }
+    // One entry per item, in the order of `items`. An item without a choice
+    // keeps its own resource (exact, the last entry of its list).
+    let resolved = items
+        .iter()
+        .map(|item| match chosen.iter().find(|(it, _)| it.id == item.id) {
+            Some((_, resource)) => (item.clone(), resource.clone()),
+            None => (item.clone(), item.resource.clone()),
+        })
+        .collect();
     Ok(ValidatedReply::Unlock(resolved))
 }
 
@@ -753,10 +776,9 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
         ValidatedReply::Unlock(resolved) => resolved,
         ValidatedReply::Permissions(_) => unreachable!("unlock_answers_request returns Unlock"),
     };
-    let chosen: Vec<(usize, String)> = resolved
+    let chosen: Vec<(String, String)> = resolved
         .iter()
-        .enumerate()
-        .map(|(i, (_, r))| (i, r.clone()))
+        .map(|(item, resource)| (item.id.clone(), resource.clone()))
         .collect();
 
     let mut warnings: Vec<String> = Vec::new();
@@ -765,8 +787,7 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
     // Persist the chosen resource for Global/Agent grants.
     let granted_items: Vec<gait_state::proto::gait::log::v1::SandboxUnlockItem> = items
         .iter()
-        .enumerate()
-        .map(|(i, it)| match chosen.iter().find(|(wi, _)| *wi == i) {
+        .map(|it| match chosen.iter().find(|(id, _)| *id == it.id) {
             Some((_, r)) => gait_state::proto::gait::log::v1::SandboxUnlockItem {
                 resource: r.clone(),
                 ..it.clone()
@@ -810,11 +831,10 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
     // Always write the SandboxUnlockReply to the log.
     let reply_items: Vec<pb::SandboxUnlockReplyItem> = items
         .iter()
-        .enumerate()
-        .map(|(i, it)| {
+        .map(|it| {
             let resource = chosen
                 .iter()
-                .find(|(wi, _)| *wi == i)
+                .find(|(id, _)| *id == it.id)
                 .map(|(_, r)| r.clone())
                 // On Allow the reply ALWAYS carries the chosen entry, even
                 // when it is the item's own (exact) resource.
@@ -1551,6 +1571,44 @@ mod tests {
     }
 
     #[test]
+    fn two_choices_for_one_permission_item_are_refused_and_save_nothing() {
+        use gait_state::proto::gait::log::v1 as pb;
+        let ws = ws();
+        let tx = make_session(ws.path(), "srep06");
+        let body = gait_state::proto::events::permissions(&[pb::PermissionItem {
+            id: "p1".into(),
+            tool_name: "shell".into(),
+            cmd: "cargo build".into(),
+            patterns: vec!["shell:cargo *".into()],
+            reason: String::new(),
+            preview: None,
+            tool_args: None,
+        }]);
+        gait_state::proto::wire::append(&tx, body).unwrap();
+        let config_before = std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap();
+        let choice = |decision, pattern: Option<&str>| ItemChoice {
+            id: "p1".into(),
+            decision,
+            scope: GrantScope::Global,
+            pattern: pattern.map(String::from),
+        };
+        let err = reply(
+            ws.path(),
+            "srep06",
+            vec![
+                choice(pb::Decision::Allow, Some("shell:cargo *")),
+                choice(pb::Decision::Deny, Some("shell:cargo *")),
+            ],
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("'p1'"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap(),
+            config_before
+        );
+    }
+
+    #[test]
     fn a_bad_second_choice_saves_no_grant() {
         // The validator runs before any write: a Global allow that is valid
         // must NOT be persisted when a later choice breaks a rule. Today the
@@ -1847,6 +1905,127 @@ mod tests {
         .unwrap();
         assert_eq!(out.persisted, vec!["u1".to_string(), "u2".to_string()]);
         assert_eq!(out.persisted_grants, out.persisted.len());
+    }
+
+    fn two_item_unlock(ws: &Path, id: &str) -> std::path::PathBuf {
+        let tx = make_session(ws, id);
+        let body = gait_state::proto::events::sandbox_unlock(&[
+            make_unlock_item("u1", "write", "/tmp/a.txt"),
+            make_unlock_item("u2", "read", "/etc/hosts"),
+        ]);
+        wire::append(&tx, body).unwrap();
+        tx
+    }
+
+    fn reply_resources(tx: &Path) -> Vec<(String, String)> {
+        let events = gait_state::session::log::read_events(tx).unwrap();
+        let reply = events
+            .iter()
+            .rev()
+            .find_map(|e| match &e.body {
+                Some(gait_state::proto::gait::log::v1::event::Body::Payload(p)) => match &p.kind {
+                    Some(gait_state::proto::gait::log::v1::payload::Kind::SandboxUnlockReply(r)) => {
+                        Some(r.clone())
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .expect("a reply was written");
+        reply
+            .items
+            .iter()
+            .map(|i| (i.id.clone(), i.resource.clone().unwrap_or_default()))
+            .collect()
+    }
+
+    #[test]
+    fn choosing_only_the_second_item_keeps_each_resource_on_its_own_item() {
+        let ws = ws();
+        let tx = two_item_unlock(ws.path(), "sunca8");
+        let out = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "sunca8".to_string(),
+            scope: GrantScope::Global,
+            agent: None,
+            choices: vec![UnlockChoice {
+                id: "u2".into(),
+                resource: "/etc/hosts".into(),
+            }],
+        })
+        .unwrap();
+        assert_eq!(
+            reply_resources(&tx),
+            vec![
+                ("u1".to_string(), "/tmp/a.txt".to_string()),
+                ("u2".to_string(), "/etc/hosts".to_string()),
+            ]
+        );
+        assert_eq!(out.persisted, vec!["u1".to_string(), "u2".to_string()]);
+        let sb = reload_config(ws.path()).sandbox;
+        assert!(sb.writable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.writable);
+        assert!(!sb.writable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.writable);
+        assert!(sb.readable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.readable);
+        assert!(!sb.readable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.readable);
+    }
+
+    #[test]
+    fn choices_given_out_of_order_still_land_on_their_own_items() {
+        let ws = ws();
+        let tx = two_item_unlock(ws.path(), "sunca9");
+        unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "sunca9".to_string(),
+            scope: GrantScope::Global,
+            agent: None,
+            choices: vec![
+                UnlockChoice {
+                    id: "u2".into(),
+                    resource: "/etc/hosts".into(),
+                },
+                UnlockChoice {
+                    id: "u1".into(),
+                    resource: "/tmp/a.txt".into(),
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(
+            reply_resources(&tx),
+            vec![
+                ("u1".to_string(), "/tmp/a.txt".to_string()),
+                ("u2".to_string(), "/etc/hosts".to_string()),
+            ]
+        );
+        let sb = reload_config(ws.path()).sandbox;
+        assert!(sb.writable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.writable);
+        assert!(!sb.writable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.writable);
+    }
+
+    #[test]
+    fn two_choices_for_one_unlock_item_are_refused() {
+        let ws = ws();
+        let tx = two_item_unlock(ws.path(), "sunca10");
+        let before = read_events(&tx).unwrap().len();
+        let err = unlock(UnlockParams {
+            gait_dir: ws.path().to_path_buf(),
+            session_id: "sunca10".to_string(),
+            scope: GrantScope::Global,
+            agent: None,
+            choices: vec![
+                UnlockChoice {
+                    id: "u1".into(),
+                    resource: "/tmp/a.txt".into(),
+                },
+                UnlockChoice {
+                    id: "u1".into(),
+                    resource: "/tmp/a.txt".into(),
+                },
+            ],
+        })
+        .unwrap_err();
+        assert!(format!("{err}").contains("'u1'"), "{err}");
+        assert_eq!(read_events(&tx).unwrap().len(), before);
     }
 }
 
