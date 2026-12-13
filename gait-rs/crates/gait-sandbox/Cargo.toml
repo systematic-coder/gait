@@ -13,7 +13,6 @@ libc           = "0.2"
 anyhow         = "1"
 thiserror      = "1"
 coded-error    = { workspace = true, features = ["anyhow"] }
-glob           = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock       = "0.4"

@@ -2109,7 +2109,6 @@ dependencies = [
  "coded-error",
  "gait-platform",
  "gait-types",
- "glob",
  "landlock",
  "libc",
  "tempfile",

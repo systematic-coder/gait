@@ -17,12 +17,11 @@
 //! - Files created in an ancestor after apply are not readable.
 //! - Write denies inside the writable tree remove create/remove rights from
 //!   the ancestors of the denied path.
-//! - Glob deny patterns cannot be expressed; they are reported, not applied.
 
 use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;
 
-use crate::sandbox::{write_allows_within_denies, NetworkPolicy, SandboxScope};
+use crate::sandbox::{resolve_links, write_allows_within_denies, NetworkPolicy, SandboxScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Rights {
@@ -54,25 +53,6 @@ pub(crate) struct LandlockPlan {
     pub read: Vec<PathRule>,
     pub write: Vec<PathRule>,
     pub net: NetPlan,
-    pub skipped_globs: Vec<String>,
-}
-
-/// Canonicalize `p`; for a missing path canonicalize the nearest existing
-/// ancestor and keep the tail. `None` when no ancestor resolves.
-fn resolve(p: &Path) -> Option<PathBuf> {
-    if let Ok(c) = p.canonicalize() {
-        return Some(c);
-    }
-    let mut tail = Vec::new();
-    let mut cur = p;
-    loop {
-        tail.push(cur.file_name()?.to_owned());
-        cur = cur.parent()?;
-        if let Ok(mut c) = cur.canonicalize() {
-            c.extend(tail.iter().rev());
-            return Some(c);
-        }
-    }
 }
 
 /// Emit rules for `path` and everything beneath it except the `denies`.
@@ -149,7 +129,7 @@ fn carve_roots(roots: &[PathBuf], denies: &[PathBuf], rights: Rights) -> Vec<Pat
     let denies = deny_set(denies);
     let mut out = Vec::new();
     for root in roots {
-        if let Some(r) = resolve(root) {
+        if let Some(r) = resolve_links(root) {
             carve(&r, &denies, rights, &mut out);
         }
     }
@@ -157,15 +137,10 @@ fn carve_roots(roots: &[PathBuf], denies: &[PathBuf], rights: Rights) -> Vec<Pat
 }
 
 pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
-    let read_denies: Vec<PathBuf> = scope
-        .read_deny
-        .subpaths
-        .iter()
-        .filter_map(|p| resolve(p))
-        .collect();
+    let read_denies: Vec<PathBuf> = scope.read_deny.resolved();
     // Read denies are also carved out of the write rules, as Seatbelt denies both.
     let mut write_denies = read_denies.clone();
-    write_denies.extend(scope.write_deny.subpaths.iter().filter_map(|p| resolve(p)));
+    write_denies.extend(scope.write_deny.resolved());
 
     let read_roots = if scope.read_all {
         vec![PathBuf::from("/")]
@@ -186,7 +161,7 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
     // drops everything under a deny). Only allows that exist get a rule.
     let existing = |ps: &[PathBuf]| -> Vec<PathBuf> {
         ps.iter()
-            .filter_map(|p| resolve(p))
+            .filter_map(|p| resolve_links(p))
             .filter(|p| p.exists())
             .collect()
     };
@@ -213,24 +188,13 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
         connect_ports,
     };
 
-    let mut skipped_globs: Vec<String> = Vec::new();
-    for g in scope.read_deny.globs.iter().chain(&scope.write_deny.globs) {
-        if !skipped_globs.contains(g) {
-            skipped_globs.push(g.clone());
-        }
-    }
-    LandlockPlan {
-        read,
-        write,
-        net,
-        skipped_globs,
-    }
+    LandlockPlan { read, write, net }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sandbox::{DenyPolicy, NetworkPolicy};
+    use crate::sandbox::{DenyPaths, NetworkPolicy};
     use std::fs;
     use std::path::Path;
 
@@ -266,10 +230,9 @@ mod tests {
             .any(|r| p.starts_with(&r.path) && (including_list || r.rights != Rights::List))
     }
 
-    fn deny(p: &Path) -> DenyPolicy {
-        DenyPolicy {
-            subpaths: vec![p.to_path_buf()],
-            globs: vec![],
+    fn deny(p: &Path) -> DenyPaths {
+        DenyPaths {
+            paths: vec![p.to_path_buf()],
         }
     }
 
@@ -468,16 +431,15 @@ mod tests {
         let (_d, r) = tmp();
         mk(&r.join("home/.config/git/config"), true);
         mk(&r.join("home/work/f"), true);
-        let pattern = format!("{}/**", r.join("home/.config").display());
+        let entry = r.join("home/.config").display().to_string();
         let scope = SandboxScope {
             readable: vec![r.join("home")],
             writable: vec![r.join("home")],
-            write_deny: crate::sandbox::ceiling::split_deny_patterns(&[pattern]),
+            write_deny: crate::sandbox::ceiling::deny_paths(&[entry]),
             write_allow_in_deny: Vec::new(),
             ..Default::default()
         };
         let p = plan(&scope);
-        assert!(p.skipped_globs.is_empty());
         assert!(!covered(&p.write, &r.join("home/.config/git/config")));
         // The denied dir's parent gets only a list-only rule, so nothing new
         // can be made beside it (no Make right).
@@ -586,31 +548,6 @@ mod tests {
     }
 
     #[test]
-    fn globs_are_reported_in_skipped_globs_not_applied() {
-        let (_d, r) = tmp();
-        mk(&r.join("d/f"), true);
-        let scope = SandboxScope {
-            readable: vec![r.join("d")],
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/.hidden*".into()],
-            },
-            write_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/*.key".into()],
-            },
-            ..Default::default()
-        };
-        let p = plan(&scope);
-        assert_eq!(
-            p.skipped_globs,
-            vec!["**/.hidden*".to_string(), "**/*.key".to_string()]
-        );
-        // Not applied: the read root stays a single rule.
-        assert_eq!(paths(&p.read), vec![r.join("d")]);
-    }
-
-    #[test]
     fn nonexistent_deny_path_still_excluded() {
         let (_d, r) = tmp();
         mk(&r.join("d/real/f"), true);
@@ -701,6 +638,28 @@ mod tests {
         assert!(!covered(&p.read, &r.join("home/me/.secret")));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn an_unresolvable_deny_entry_is_kept_as_written() {
+        // `d/loop` links to itself, so `d/loop/x` cannot be resolved. It must
+        // still carve `d`: dropping the entry would grant `d` in full.
+        let (_d, r) = tmp();
+        mk(&r.join("d/f"), true);
+        std::os::unix::fs::symlink(r.join("d/loop"), r.join("d/loop")).unwrap();
+        let scope = SandboxScope {
+            readable: vec![r.join("d")],
+            read_deny: deny(&r.join("d/loop/x")),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        let rule = p
+            .read
+            .iter()
+            .find(|x| x.path == r.join("d"))
+            .expect("the root of the unresolvable deny must have a rule");
+        assert_eq!(rule.rights, Rights::List, "{:?}", p.read);
+    }
+
     fn net_of(network: NetworkPolicy, local_bind: bool) -> NetPlan {
         plan(&SandboxScope {
             network,
@@ -760,13 +719,11 @@ mod tests {
         let scope = SandboxScope {
             readable: vec![r.join("w")],
             writable: vec![r.join("w")],
-            read_deny: DenyPolicy {
-                subpaths: denied.to_vec(),
-                globs: vec![],
+            read_deny: DenyPaths {
+                paths: denied.to_vec(),
             },
-            write_deny: DenyPolicy {
-                subpaths: denied.to_vec(),
-                globs: vec![],
+            write_deny: DenyPaths {
+                paths: denied.to_vec(),
             },
             ..Default::default()
         };

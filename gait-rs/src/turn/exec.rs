@@ -2397,7 +2397,7 @@ mod sandbox_hint_tests {
         let (brain_read, spine_write_half) = tokio::io::duplex(4096);
         let (spine_read_half, brain_write) = tokio::io::duplex(4096);
         let (writer, _handle) = crate::turn::nerve::start_nerve(brain_read, brain_write);
-        let hint = "error[gait.sandbox.denied_path_read]: The sandbox denied read access to /ws/.env (**/.env). Only the user can change the sandbox config. Do not retry it; tell the user which rule blocked this call and ask.";
+        let hint = "error[gait.sandbox.denied_path_read]: The sandbox denied read access to /ws/.env (/ws/.env). Only the user can change the sandbox config. Do not retry it; tell the user which rule blocked this call and ask.";
         let canned_hint = hint.to_string();
         tokio::spawn(async move {
             let mut r = spine_read_half;
@@ -2435,7 +2435,7 @@ mod sandbox_hint_tests {
                         dimension: "read".into(),
                         matched_signature: "Permission denied".into(),
                         hint: Some(canned_hint),
-                        matched_deny_pattern: Some("**/.env".into()),
+                        matched_deny_pattern: Some("/ws/.env".into()),
                     }),
                     is_error: None,
                 })),

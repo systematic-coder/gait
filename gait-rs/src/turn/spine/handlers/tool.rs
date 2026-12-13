@@ -477,6 +477,11 @@ pub async fn run_tool_as_spine(
     // ── fs-delegation: scope-check the path, then pre-read the editor buffer ──
     // Delegation removes the kernel seal from this path, so the SPINE re-enforces the
     // same ceiling here (design §"Sandbox: the spine is the fs-scope authority").
+    //
+    // This block checks scope and unlock grants only. It does not consult
+    // read_deny/write_deny. The deny rule has one owner: the hand's
+    // classify_proactive_denial (hand.rs, via DenyPaths::covering), which runs
+    // on the same delegated target before the tool touches disk.
     let delegated_path = fs_delegate
         .as_ref()
         .and_then(|_| delegated_target(&impulse.tool, &impulse.args, codebase));
@@ -821,20 +826,21 @@ pub fn scope_to_proto(s: &SandboxScope) -> Scope {
         read_deny: Some(ProtoDenyPolicy {
             subpaths: s
                 .read_deny
-                .subpaths
+                .paths
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            globs: s.read_deny.globs.clone(),
+            // Glob deny entries no longer exist; the wire field stays, always empty.
+            globs: Vec::new(),
         }),
         write_deny: Some(ProtoDenyPolicy {
             subpaths: s
                 .write_deny
-                .subpaths
+                .paths
                 .iter()
                 .map(|p| p.to_string_lossy().into_owned())
                 .collect(),
-            globs: s.write_deny.globs.clone(),
+            globs: Vec::new(),
         }),
     }
 }
@@ -1105,20 +1111,19 @@ mod tests {
 
     #[test]
     fn scope_to_proto_round_trips_deny_policy() {
-        use crate::sandbox::DenyPolicy;
+        use crate::sandbox::DenyPaths;
         let scope = SandboxScope {
-            read_deny: DenyPolicy {
-                subpaths: vec![std::path::PathBuf::from("/home/user/.ssh")],
-                globs: vec!["**/.env*".to_string()],
+            read_deny: DenyPaths {
+                paths: vec![std::path::PathBuf::from("/home/user/.ssh")],
             },
-            write_deny: DenyPolicy::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
             ..SandboxScope::default()
         };
         let proto = scope_to_proto(&scope);
         let read_deny = proto.read_deny.expect("read_deny must be populated");
         assert_eq!(read_deny.subpaths, vec!["/home/user/.ssh".to_string()]);
-        assert_eq!(read_deny.globs, vec!["**/.env*".to_string()]);
+        assert!(read_deny.globs.is_empty(), "the glob field is always empty");
     }
 
     #[test]
