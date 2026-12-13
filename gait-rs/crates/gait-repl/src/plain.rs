@@ -400,7 +400,9 @@ impl TurnSink for PlainSink {
             {
                 let _ = writeln!(
                     self.err,
-                    "sandbox: item(s) need unlock — run: /unlock [once|session|global|agent]"
+                    "sandbox: item(s) need unlock — run: /unlock [once|session|global|agent] [1-9] \
+                     (a resource number widens a single-item block; no number = exact; \
+                     the scope asks once, for this session, or saves to gait.jsonc)"
                 );
             }
             Some(turn_result::Outcome::Pause(_)) => {
@@ -513,7 +515,9 @@ impl PlainSource {
             Pending::None => None,
             Pending::SandboxUnlock(items) => {
                 self.eprintln(&format!(
-                    "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode)",
+                    "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode) — \
+                     run: /unlock [once|session|global|agent] [1-9] (the scope asks once, \
+                     for this session, or saves to gait.jsonc)",
                     items.len()
                 ));
                 None
@@ -927,34 +931,118 @@ impl PlainSource {
         }
     }
 
-    /// `/unlock [once|session|global|agent]` in any order, the same grammar
-    /// as the driver. Returns true when the unlock was granted, so the caller
-    /// resumes the turn; a usage error or a failed unlock returns false and
-    /// the command loop reads the next line.
+    /// `/unlock [once|session|global|agent] [1-9]` in any order, the same
+    /// grammar as the driver. The optional number widens a single-item pause
+    /// to one of its listed resources (same numbering as the prompt: 1 =
+    /// exact, highest = widest). Returns true when the unlock was granted,
+    /// so the caller resumes the turn; a usage error or a failed unlock
+    /// returns false and the command loop reads the next line.
     fn dispatch_unlock(&mut self, args: &str) -> bool {
         let mut op_scope = gait_ops::permission::GrantScope::Once;
+        let mut resource: Option<String> = None;
         for tok in args.split_whitespace() {
             match tok {
                 "once" => op_scope = gait_ops::permission::GrantScope::Once,
                 "session" => op_scope = gait_ops::permission::GrantScope::Session,
                 "global" => op_scope = gait_ops::permission::GrantScope::Global,
                 "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
+                t if t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty() => {
+                    let n: usize = match t.parse() {
+                        Ok(n) if n >= 1 => n,
+                        _ => {
+                            self.eprintln(
+                                "[gait] usage: /unlock [once|session|global|agent] [1-9]",
+                            );
+                            return false;
+                        }
+                    };
+                    match gait_ops::permission::pending_unlock_items(
+                        &self.gait_dir,
+                        &self.session_id,
+                    ) {
+                        Ok(items) if items.len() == 1 => {
+                            let res = gait_ops::permission::item_resources(&items[0]);
+                            match res.len().checked_sub(n).and_then(|i| res.get(i)) {
+                                Some(r) => resource = Some(r.clone()),
+                                None => {
+                                    self.eprintln(&format!(
+                                        "[gait] /unlock: no resource {n}; this item offers {} ",
+                                        res.len()
+                                    ));
+                                    return false;
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            self.eprintln(
+                                "[gait] /unlock: a pause with more than one item is exact only",
+                            );
+                            return false;
+                        }
+                        Err(e) => {
+                            self.eprintln(&format!("[gait] unlock failed: {e}"));
+                            return false;
+                        }
+                    }
+                }
                 _ => {
-                    self.eprintln("[gait] usage: /unlock [once|session|global|agent]");
+                    self.eprintln("[gait] usage: /unlock [once|session|global|agent] [1-9]");
                     return false;
                 }
             }
+        }
+        if resource.is_some() && matches!(op_scope, gait_ops::permission::GrantScope::Agent) {
+            self.eprintln("[gait] /unlock: a resource number cannot be combined with `agent`");
+            return false;
         }
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
-            choices: vec![],
+            choices: match &resource {
+                Some(r) => match gait_ops::permission::pending_unlock_items(
+                    &self.gait_dir,
+                    &self.session_id,
+                ) {
+                    Ok(items) if items.len() == 1 => {
+                        vec![gait_ops::permission::UnlockChoice {
+                            id: items[0].id.clone(),
+                            resource: r.clone(),
+                        }]
+                    }
+                    _ => vec![],
+                },
+                None => vec![],
+            },
         }) {
             Ok(outcome) => {
-                for w in &outcome.warnings {
-                    self.eprintln(&format!("[gait] unlock: {w}"));
+                if !outcome.warnings.is_empty() {
+                    for w in &outcome.warnings {
+                        self.eprintln(&format!("[gait] unlock: {w}"));
+                    }
+                } else if matches!(op_scope, gait_ops::permission::GrantScope::Global) {
+                    for it in &outcome.reply_items {
+                        if !outcome.persisted.iter().any(|p| p == &it.id) {
+                            continue;
+                        }
+                        let key = gait_ops::permission::pending_unlock_items(
+                            &self.gait_dir,
+                            &self.session_id,
+                        )
+                        .ok()
+                        .and_then(|items| {
+                            items
+                                .iter()
+                                .find(|i| i.id == it.id)
+                                .and_then(|i| i.config_key.clone())
+                        });
+                        let line = crate::ui::unlock::saved_line(
+                            key.as_deref(),
+                            it.resource.as_deref().unwrap_or_default(),
+                        );
+                        self.eprintln(&line);
+                    }
                 }
                 true
             }
