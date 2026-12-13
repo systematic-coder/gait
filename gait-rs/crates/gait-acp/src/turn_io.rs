@@ -881,12 +881,23 @@ impl TurnSource for AcpTurnSource {
                 if self.cancel.is_cancelled() {
                     return None;
                 }
-                match gait_ops::permission::reply_for_items(
-                    &self.gait_dir,
-                    &self.sid,
-                    items,
-                    choices,
-                ) {
+                let session_dir = gait_state::session::live::worktree_dir(&self.gait_dir, &self.sid);
+                let answered = match gait_state::session::SessionLock::assume_held(&session_dir) {
+                    Ok(lock) => gait_ops::permission::reply_for_items_locked_by_caller(
+                        &self.gait_dir,
+                        &self.sid,
+                        &lock,
+                        items,
+                        choices,
+                    ),
+                    Err(_) => gait_ops::permission::reply_for_items(
+                        &self.gait_dir,
+                        &self.sid,
+                        items,
+                        choices,
+                    ),
+                };
+                match answered {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }

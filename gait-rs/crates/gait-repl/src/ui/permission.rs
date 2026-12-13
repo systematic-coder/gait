@@ -384,6 +384,8 @@ mod tests {
         .unwrap();
         let log = gait_core::session::live::log_path(dir.path(), session_id);
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        // The door takes the session lock, which needs an existing session.
+        std::fs::write(&log, "").unwrap();
         (dir, log)
     }
 
@@ -487,6 +489,29 @@ mod tests {
             assert_eq!(reply_items[0].scope, s, "kind {choice:?}");
             assert_eq!(reply_items[0].text, t, "kind {choice:?}");
         }
+    }
+
+    #[test]
+    fn a_reply_while_another_process_holds_the_session_lock_is_refused() {
+        use gait_core::permissions::PermissionChoice::Global;
+        let (dir, log) = fresh_ws("rg-held");
+        // Pid 1 is a live process that is not this one: a CLI door elsewhere.
+        let session_dir = gait_core::session::live::worktree_dir(dir.path(), "rg-held");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join("lock"), "1").unwrap();
+        let config_before = std::fs::read_to_string(dir.path().join("gait.jsonc")).unwrap();
+        let err = reply_through_door_auto(dir.path(), "rg-held", &[item()], &[Global("ls".into())])
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("another turn or reply is using session"),
+            "got {err:?}"
+        );
+        assert!(!has_permissions_reply(&log), "no reply was written");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("gait.jsonc")).unwrap(),
+            config_before,
+            "no grant was saved"
+        );
     }
 
     #[test]

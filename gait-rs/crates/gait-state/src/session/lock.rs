@@ -18,6 +18,15 @@ pub struct AlreadyRunning {
     pub pid: String,
 }
 
+/// The lock files this process holds through an owning guard. `assume_held`
+/// proves a lock only if a live guard in this process owns it, so a stale file
+/// that happens to carry this pid proves nothing.
+fn held_in_process() -> &'static std::sync::Mutex<std::collections::HashSet<PathBuf>> {
+    static HELD: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<PathBuf>>> =
+        std::sync::OnceLock::new();
+    HELD.get_or_init(Default::default)
+}
+
 pub struct SessionLock {
     path: PathBuf,
     /// `true` for a lock this handle acquired: `Drop` removes the pid file.
@@ -90,28 +99,54 @@ impl SessionLock {
         std::fs::read_to_string(&path).is_ok_and(|raw| lock_is_held(&raw))
     }
 
+    /// Take the lock. The pid file is created with `create_new` (O_EXCL), so two
+    /// callers cannot both succeed. A file left by a dead holder is removed only
+    /// if it still holds the stale contents just read, then created the same way;
+    /// whoever loses the race gets `AlreadyRunning`.
     pub fn acquire(session_dir: &Path) -> anyhow::Result<Self> {
+        use std::io::Write;
         let path = session_dir.join("lock");
-        if path.exists() {
-            let raw = std::fs::read_to_string(&path).unwrap_or_default();
-            if lock_is_held(&raw) {
-                return Err(AlreadyRunning {
-                    dir: session_dir.display().to_string(),
-                    pid: raw.split_whitespace().next().unwrap_or("?").to_owned(),
-                }
-                .into());
-            }
-        }
         let pid = std::process::id();
         let contents = match proc_starttime(pid) {
             Some(start) => format!("{pid} {start}"),
             None => pid.to_string(),
         };
-        std::fs::write(&path, contents)?;
-        Ok(Self {
-            path,
-            owns_file: true,
-        })
+        let already_running = |raw: &str| {
+            anyhow::Error::from(AlreadyRunning {
+                dir: session_dir.display().to_string(),
+                pid: raw.split_whitespace().next().unwrap_or("?").to_owned(),
+            })
+        };
+        for _ in 0..2 {
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(mut file) => {
+                    file.write_all(contents.as_bytes())?;
+                    held_in_process().lock().unwrap().insert(path.clone());
+                    return Ok(Self {
+                        path,
+                        owns_file: true,
+                    });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+                    if lock_is_held(&raw) {
+                        return Err(already_running(&raw));
+                    }
+                    // A dead holder's file: remove it only if it is still the one
+                    // we read, so a lock another caller just took is never removed.
+                    if std::fs::read_to_string(&path).unwrap_or_default() == raw {
+                        let _ = std::fs::remove_file(&path);
+                    }
+                }
+                Err(e) => return Err(e.into()),
+            }
+        }
+        let raw = std::fs::read_to_string(&path).unwrap_or_default();
+        Err(already_running(&raw))
     }
 
     /// A non-owning proof that THIS process already holds the session's lock:
@@ -131,9 +166,11 @@ impl SessionLock {
                 session_dir.display()
             );
         }
-        if raw.split_whitespace().next() != Some(std::process::id().to_string().as_str()) {
+        if raw.split_whitespace().next() != Some(std::process::id().to_string().as_str())
+            || !held_in_process().lock().unwrap().contains(&path)
+        {
             anyhow::bail!(
-                "the session lock at {} is held by another process",
+                "the session lock at {} is not held by a live turn of this process",
                 session_dir.display()
             );
         }
@@ -147,6 +184,7 @@ impl SessionLock {
 impl Drop for SessionLock {
     fn drop(&mut self) {
         if self.owns_file {
+            held_in_process().lock().unwrap().remove(&self.path);
             let _ = std::fs::remove_file(&self.path);
         }
     }
@@ -223,6 +261,24 @@ mod tests {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("lock"), "not-a-pid").unwrap();
         assert!(!SessionLock::is_running(dir.path()));
+    }
+
+    #[test]
+    fn two_acquires_cannot_both_take_the_lock() {
+        let dir = TempDir::new().unwrap();
+        let first = SessionLock::acquire(dir.path()).unwrap();
+        let err = SessionLock::acquire(dir.path()).err().expect("second acquire fails");
+        assert!(err.downcast_ref::<AlreadyRunning>().is_some());
+        drop(first);
+        assert!(SessionLock::acquire(dir.path()).is_ok());
+    }
+
+    #[test]
+    fn a_stale_file_with_our_pid_is_not_a_held_lock_proof() {
+        let dir = TempDir::new().unwrap();
+        // The file names this live process but no guard owns it.
+        std::fs::write(dir.path().join("lock"), std::process::id().to_string()).unwrap();
+        assert!(SessionLock::assume_held(dir.path()).is_err());
     }
 
     #[test]

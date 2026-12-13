@@ -167,13 +167,14 @@ pub(crate) async fn finalize(
             if let Err(error) =
                 crate::turn::session_log::SessionLog::refuse_repeated_item_ids(&body)
             {
-                // A request whose items repeat an id is unanswerable; refuse it
-                // like any refused relay: record the error, the turn goes on.
-                crate::turn::spine::error::record(
-                    crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
-                    env.session_id,
-                );
-                return Ok(TurnResult::Cancelled);
+                // A request whose items repeat an id is unanswerable: the turn
+                // fails with that reason and nothing is appended.
+                return Ok(TurnResult::Failed {
+                    ended: "error".into(),
+                    message: error.to_string(),
+                    code: None,
+                    class: None,
+                });
             }
             env.emitter.record(body)?;
             persist.commit(&build_trace_message(
@@ -672,6 +673,45 @@ mod tests {
             )]
         );
         assert!(fx.emitter.take_buffer().is_empty());
+    }
+
+    #[tokio::test]
+    async fn finalize_refuses_an_unlock_request_with_a_repeated_item_id() {
+        let fx = fixture();
+        let env = env_from(&fx);
+        let persist = unsealed(&fx);
+        let mut state = TurnState::new(&crate::profile::ResolvedProfile::for_test(
+            fx.provider.clone(),
+            vec![],
+            vec![],
+            vec![],
+        ));
+        let item = || pb::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "shell".into(),
+            resource: "/x".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+            resources: vec![],
+        };
+        let result = finalize(
+            &env,
+            &mut state,
+            &persist,
+            StepOutcome::Pause(PauseKind::SandboxUnlock(vec![item(), item()])),
+        )
+        .await
+        .unwrap();
+        match result {
+            TurnResult::Failed { ended, message, .. } => {
+                assert_eq!(ended, "error");
+                assert!(message.contains("repeat an id"), "{message}");
+            }
+            other => panic!("expected a failed turn, got {other:?}"),
+        }
+        assert_eq!(fx.emitter.take_buffer().len(), 0, "no unlock request is recorded");
     }
 
     #[tokio::test]

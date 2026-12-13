@@ -771,15 +771,10 @@ pub(crate) async fn run_tools(
     if !pending_permissions.is_empty() {
         attach_near_miss_hints(&mut pending_permissions, env.effective_allow);
         let body = events::permissions(&pending_permissions);
-        if let Err(error) = super::session_log::SessionLog::refuse_repeated_item_ids(&body) {
-            // A request whose items repeat an id is unanswerable; refuse it
-            // like any refused relay: record the error, the turn goes on.
-            crate::turn::spine::error::record(
-                crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
-                env.session_id,
-            );
-            return Ok(StepOutcome::Continue);
-        }
+        // A request whose items repeat an id is unanswerable: fail the turn (the
+        // caller records a failed TurnResult) instead of leaving the gated calls
+        // unresolved.
+        super::session_log::SessionLog::refuse_repeated_item_ids(&body)?;
         env.emitter.record(body)?;
         return Ok(StepOutcome::Pause(PauseKind::Permissions));
     }
@@ -966,15 +961,7 @@ pub(crate) async fn verify_completion(
                     let mut pending = items;
                     attach_near_miss_hints(&mut pending, env.effective_allow);
                     let body = events::permissions(&pending);
-                    if let Err(error) =
-                        super::session_log::SessionLog::refuse_repeated_item_ids(&body)
-                    {
-                        crate::turn::spine::error::record(
-                            crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
-                            env.session_id,
-                        );
-                        return Ok(StepOutcome::Continue);
-                    }
+                    super::session_log::SessionLog::refuse_repeated_item_ids(&body)?;
                     env.emitter.record(body)?;
                     return Ok(StepOutcome::Pause(PauseKind::Permissions));
                 }

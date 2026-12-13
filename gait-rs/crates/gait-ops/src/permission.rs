@@ -610,7 +610,7 @@ pub fn reply(
 pub fn reply_locked_by_caller(
     gait_dir: &Path,
     session_id: &str,
-    _lock: &gait_state::session::SessionLock,
+    lock: &gait_state::session::SessionLock,
     choices: Vec<ItemChoice>,
 ) -> anyhow::Result<ReplyOutcome> {
     use gait_state::session::log::{session_state, SessionState};
@@ -625,7 +625,7 @@ pub fn reply_locked_by_caller(
             ))));
         }
     };
-    reply_for_items(gait_dir, session_id, items, choices)
+    reply_for_items_locked_by_caller(gait_dir, session_id, lock, items, choices)
 }
 
 /// Write a permission reply for a request which is known by the caller to be
@@ -638,9 +638,26 @@ pub fn reply_locked_by_caller(
 /// a paused run), and a run ending hides the request — the pause view reports
 /// Idle, exactly as `session_state` always did — so a caller reading the view
 /// before answering finds nothing to answer.
+///
+/// This is the locking door: it takes the session lock (a held lock is a
+/// Conflict). A caller inside a live, parked turn holds that lock through the
+/// turn and uses [`reply_for_items_locked_by_caller`] with its proof instead.
 pub fn reply_for_items(
     gait_dir: &Path,
     session_id: &str,
+    items: Vec<pb::PermissionItem>,
+    choices: Vec<ItemChoice>,
+) -> anyhow::Result<ReplyOutcome> {
+    let lock = lock_session(gait_dir, session_id)?;
+    reply_for_items_locked_by_caller(gait_dir, session_id, &lock, items, choices)
+}
+
+/// The body of [`reply_for_items`] for a caller that already holds the session
+/// lock; the `&SessionLock` argument is that proof.
+pub fn reply_for_items_locked_by_caller(
+    gait_dir: &Path,
+    session_id: &str,
+    _lock: &gait_state::session::SessionLock,
     items: Vec<pb::PermissionItem>,
     choices: Vec<ItemChoice>,
 ) -> anyhow::Result<ReplyOutcome> {
