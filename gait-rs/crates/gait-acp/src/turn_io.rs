@@ -363,11 +363,7 @@ pub fn build_unlock_options(
         let resources = gait_ops::permission::item_resources(item);
         for res in resources.iter().rev() {
             for (scope, kind, tag) in [
-                (
-                    GrantScope::Once,
-                    PermissionOptionKind::AllowOnce,
-                    "once",
-                ),
+                (GrantScope::Once, PermissionOptionKind::AllowOnce, "once"),
                 (
                     GrantScope::Session,
                     PermissionOptionKind::AllowAlways,
@@ -664,19 +660,14 @@ impl AcpTurnSource {
         Option<gait_ops::permission::UnlockChoice>,
     )> {
         use agent_client_protocol::schema::v1::{
-            PermissionOption, PermissionOptionId, PermissionOptionKind, RequestPermissionOutcome,
-            RequestPermissionRequest, SelectedPermissionOutcome,
+            RequestPermissionOutcome, RequestPermissionRequest, SelectedPermissionOutcome,
         };
-        use gait_ops::permission::GrantScope;
         let (options, map) = build_unlock_options(items);
         let resources: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
         let title = match items {
             [] => "Sandbox unlock requested".to_string(),
             [item] => match item.config_key.as_deref() {
-                Some(key) => format!(
-                    "Sandbox unlock requested: {} (not in {key})",
-                    item.resource
-                ),
+                Some(key) => format!("Sandbox unlock requested: {} (not in {key})", item.resource),
                 None => format!("Sandbox unlock requested: {}", item.resource),
             },
             _ => format!("Sandbox unlock requested: {}", resources.join(", ")),
@@ -1542,7 +1533,7 @@ mod tests {
                     preview: None,
                     config_key: None,
                     config_value: None,
-                        resources: vec![],
+                    resources: vec![],
                 },
             ]),
         )
@@ -1799,7 +1790,10 @@ mod tests {
         );
         let (scope, chosen) = choice.expect("the picked option decodes");
         assert_eq!(scope, gait_ops::permission::GrantScope::Once);
-        assert!(chosen.is_none(), "exact-only: each item keeps its own resource");
+        assert!(
+            chosen.is_none(),
+            "exact-only: each item keeps its own resource"
+        );
     }
 
     fn unlock_item(
@@ -1814,7 +1808,7 @@ mod tests {
             preview: None,
             config_key: config_key.map(Into::into),
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         }
     }
 
@@ -1913,5 +1907,4 @@ mod tests {
         assert!(title.contains("/etc/x/y"), "{title}");
         assert!(title.contains("sandbox.allow_paths"), "{title}");
     }
-
 }

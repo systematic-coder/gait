@@ -186,10 +186,8 @@ impl ReplSource {
                         return Ok(false);
                     }
                     Err(e) => {
-                        self.shared
-                            .borrow_mut()
-                            .builder
-                            .write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                        let line = crate::ui::unlock::unlock_failed_line(&e, None);
+                        self.shared.borrow_mut().builder.write_raw(&(line + "\r\n"));
                         return Ok(false);
                     }
                 }
@@ -242,11 +240,11 @@ impl ReplSource {
                 Ok(true)
             }
             Err(e) => {
-                self.shared.borrow_mut().builder.write_raw(&format!(
-                    "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}\r\n",
-                    self.session_id,
-                    self.gait_dir.display()
-                ));
+                let line = crate::ui::unlock::unlock_failed_line(
+                    &e,
+                    Some((&self.session_id, self.gait_dir.as_path())),
+                );
+                self.shared.borrow_mut().builder.write_raw(&(line + "\r\n"));
                 Ok(false)
             }
         }
@@ -301,18 +299,17 @@ impl ReplSource {
                             return Ok(false);
                         }
                         Err(e) => {
-                            self.shared
-                                .borrow_mut()
-                                .builder
-                                .write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                            let line = crate::ui::unlock::unlock_failed_line(&e, None);
+                            self.shared.borrow_mut().builder.write_raw(&(line + "\r\n"));
                             return Ok(false);
                         }
                     }
                 }
                 _ => {
-                    self.shared.borrow_mut().builder.write_raw(
-                        "[gait] usage: /unlock [once|session|global|agent] [1-9]\r\n",
-                    );
+                    self.shared
+                        .borrow_mut()
+                        .builder
+                        .write_raw("[gait] usage: /unlock [once|session|global|agent] [1-9]\r\n");
                     return Ok(false);
                 }
             }
@@ -2063,7 +2060,7 @@ mod command_tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         };
         gait_core::proto::wire::append(&tx_path, events::sandbox_unlock(&[item.clone()])).unwrap();
         let ev = envelope::mint(
@@ -2242,7 +2239,7 @@ mod command_tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         };
         wire::append(&tx_path, events::sandbox_unlock(&[item])).unwrap();
 
