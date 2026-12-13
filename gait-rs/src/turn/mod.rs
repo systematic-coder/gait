@@ -63,7 +63,7 @@ mod persist;
 mod prompt;
 mod resume;
 pub(crate) mod run_lifecycle;
-mod run_machine;
+pub(crate) mod run_machine;
 mod run_summary;
 mod setup;
 pub(crate) mod spine;
