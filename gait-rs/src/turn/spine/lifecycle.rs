@@ -585,7 +585,11 @@ fn settle_turn(
             // The machine's `actions` say CloseRun: the ONE owner of the
             // run-closing block performs it (RunFinal checkpoint, RunEndState,
             // summary for Done, then RunComplete/RunCancelled/RunFailed).
-            for command in crate::turn::run_machine::actions(before, after.clone()) {
+            let closed = crate::turn::run_machine::transition_or_err(
+                after.clone(),
+                crate::turn::run_machine::Input::RunClosed(crate::turn::run_machine::RunClosed),
+            )?;
+            for command in crate::turn::run_machine::actions(after.clone(), closed) {
                 let crate::turn::run_machine::RunCommand::CloseRun { ending } = command;
                 debug_assert_eq!(ending.name(), after.name(), "CloseRun keys on the state LEFT");
                 crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
