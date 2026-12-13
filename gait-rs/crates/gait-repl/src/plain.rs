@@ -584,7 +584,10 @@ impl PlainSource {
                     };
                     choices.push(choice);
                 }
-                match crate::ui::permission::reply_through_door(
+                // A parked turn holds the session lock in this process, so
+                // route via the auto door to the lock-proofed body instead
+                // of the locking door (which would self-conflict).
+                match crate::ui::permission::reply_through_door_auto(
                     &self.gait_dir,
                     &self.session_id,
                     &items,
@@ -1004,7 +1007,9 @@ impl PlainSource {
                 Ok(items) => items.into_iter().map(|i| (i.id, i.config_key)).collect(),
                 Err(_) => vec![],
             };
-        match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+        // A parked turn holds the session lock in this process: route via
+        // `unlock_auto` to the lock-proofed body.
+        match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,

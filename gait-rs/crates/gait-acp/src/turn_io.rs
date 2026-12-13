@@ -905,7 +905,10 @@ impl TurnSource for AcpTurnSource {
                     self.cancel.cancel();
                     return None;
                 };
-                match gait_ops::interaction::reply(&self.gait_dir, &self.sid, answer) {
+                // A parked turn holds the session lock in this process, so
+                // route via `reply_auto` to the lock-proofed body instead of
+                // the locking door (which would self-conflict).
+                match gait_ops::interaction::reply_auto(&self.gait_dir, &self.sid, answer) {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }
@@ -924,7 +927,8 @@ impl TurnSource for AcpTurnSource {
                     self.cancel.cancel();
                     return None;
                 };
-                match gait_ops::interaction::reply(&self.gait_dir, &self.sid, answer) {
+                // Same parked-turn lock as the clarify arm above.
+                match gait_ops::interaction::reply_auto(&self.gait_dir, &self.sid, answer) {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }
@@ -942,7 +946,8 @@ impl TurnSource for AcpTurnSource {
                 // A multi-item pause decodes to a `None` choice (exact
                 // only); a single item decodes to the chosen listed resource.
                 let choices = unlock_choice.map(|c| vec![c]).unwrap_or_default();
-                match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+                // Same parked-turn lock: route via `unlock_auto`.
+                match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
                     gait_dir: self.gait_dir.clone(),
                     session_id: self.sid.clone(),
                     scope,

@@ -44,6 +44,20 @@ pub fn reply(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Resu
     reply_locked_by_caller(gait_dir, session_id, &lock, message)
 }
 
+/// Route a clarify/inform reply by the caller's lock state: a caller whose
+/// OWN process already holds the session lock (it runs inside a live, parked
+/// turn) goes to [`reply_locked_by_caller`] with the
+/// [`gait_state::session::SessionLock::assume_held`] proof; every other
+/// caller takes the locking [`reply`], which refuses with a Conflict when
+/// another process holds the lock and acquires it when the lock is free.
+pub fn reply_auto(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Result<ReplyOutcome> {
+    let session_dir = gait_state::session::live::worktree_dir(gait_dir, session_id);
+    match gait_state::session::SessionLock::assume_held(&session_dir) {
+        Ok(lock) => reply_locked_by_caller(gait_dir, session_id, &lock, message),
+        Err(_) => reply(gait_dir, session_id, message),
+    }
+}
+
 /// The body of [`reply`] for a caller that already holds the session lock —
 /// the `&SessionLock` argument is that proof, so a lock-holding caller never
 /// takes the locking entry point and never sees a spurious Conflict from its
@@ -258,5 +272,41 @@ mod tests {
             Some(OpError::Conflict(msg)) => assert!(msg.contains("gait allow")),
             _ => panic!("expected Conflict, got {err:?}"),
         }
+    }
+
+    #[test]
+    fn a_reply_while_the_session_is_locked_is_refused() {
+        // When the session lock is held (a live turn or another reply), the
+        // clarify/inform reply is a Conflict and nothing is appended.
+        let ws = TempDir::new().unwrap();
+        let tx = make_session(ws.path(), "slockc1");
+        seed_clarify(
+            &tx,
+            &[gait_state::proto::gait::log::v1::ClarifyItem {
+                id: "c1".into(),
+                content: "which db?".into(),
+                why: "ambiguous config".into(),
+                kind: gait_state::proto::gait::log::v1::ClarifyKind::Is as i32,
+                options: vec![],
+            }],
+        );
+        let session_dir = gait_state::session::live::worktree_dir(ws.path(), "slockc1");
+        let _held = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+
+        let err = reply(ws.path(), "slockc1", "postgres".into()).unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Conflict(_))
+            ),
+            "got {err:?}"
+        );
+        // No ClarifyReply was written.
+        assert_eq!(
+            gait_state::session::log::read_events(&tx)
+                .map(|e| e.len())
+                .unwrap_or(0),
+            1
+        );
     }
 }

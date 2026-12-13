@@ -22,6 +22,14 @@ pub(crate) fn lock_session(
     session_id: &str,
 ) -> anyhow::Result<gait_state::session::SessionLock> {
     let session_dir = gait_state::session::live::worktree_dir(gait_dir, session_id);
+    // Validate the session BEFORE creating anything: an unknown session id
+    // must come back NotFound, not leave a stray directory behind.
+    let log_path = gait_state::session::live::log_path(gait_dir, session_id);
+    if !log_path.exists() {
+        return Err(coded_error::into_anyhow(OpError::NotFound(format!(
+            "no such session {session_id}"
+        ))));
+    }
     // A brand-new session has no worktree yet; the pid file needs its parent.
     std::fs::create_dir_all(&session_dir)?;
     gait_state::session::SessionLock::acquire(&session_dir).map_err(|e| {
@@ -414,6 +422,13 @@ pub fn allow(
     session_id: &str,
     params: AllowParams,
 ) -> anyhow::Result<AllowOutcome> {
+    // Caller-input validation precedes the lock: a bad scope is a logical
+    // error regardless of the session's state.
+    if params.scope == GrantScope::Agent {
+        return Err(coded_error::into_anyhow(OpError::Invalid(
+            "scope 'agent' is not supported for allow; use --scope mode".to_string(),
+        )));
+    }
     // No turn is live on this path (the CLI/API door runs between turns), so
     // the session lock must be free; a held lock means a turn or another
     // reply is mid-write and the reply must not interleave.
@@ -428,11 +443,8 @@ pub fn allow(
         GrantScope::Mode => CoreAllowScope::Mode,
         GrantScope::Session => CoreAllowScope::Session,
         GrantScope::Once => CoreAllowScope::Once,
-        GrantScope::Agent => {
-            return Err(coded_error::into_anyhow(OpError::Invalid(
-                "scope 'agent' is not supported for allow; use --scope mode".to_string(),
-            )));
-        }
+        // Rejected above, before the lock.
+        GrantScope::Agent => unreachable!("agent scope rejected before the lock"),
     };
 
     let mode_name = resolve_active_mode_name(gait_dir, session_id);
@@ -773,6 +785,21 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
     // holds the session lock.
     let lock = lock_session(&params.gait_dir, &params.session_id)?;
     unlock_locked_by_caller(params, &lock)
+}
+
+/// Route an unlock by the caller's lock state: a caller whose OWN process
+/// already holds the session lock (it runs inside a live, parked turn) goes
+/// to [`unlock_locked_by_caller`] with the [`SessionLock::assume_held`]
+/// proof; every other caller takes the locking [`unlock`], which refuses
+/// with a Conflict when another process holds the lock and acquires it when
+/// the lock is free.
+pub fn unlock_auto(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
+    let session_dir =
+        gait_state::session::live::worktree_dir(&params.gait_dir, &params.session_id);
+    match gait_state::session::SessionLock::assume_held(&session_dir) {
+        Ok(lock) => unlock_locked_by_caller(params, &lock),
+        Err(_) => unlock(params),
+    }
 }
 
 /// The body of [`unlock`] for a caller that already holds the session lock —
@@ -1202,6 +1229,83 @@ mod tests {
             "got {err:?}"
         );
         // No PermissionsReply was written.
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
+    }
+
+    #[test]
+    fn an_allow_while_the_session_is_locked_is_refused() {
+        // Same rule for `allow`: when the session lock is held, the allow is
+        // a Conflict and nothing is appended or persisted.
+        let ws = ws();
+        let tx = make_session(ws.path(), "slocka1");
+        seed_permission(
+            &tx,
+            gait_state::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                tool_name: "shell".into(),
+                cmd: "ls".into(),
+                patterns: vec!["ls".into()],
+                reason: String::new(),
+                preview: None,
+                tool_args: None,
+            },
+        );
+        let session_dir = gait_state::session::live::worktree_dir(ws.path(), "slocka1");
+        let _held = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+        let config_before = std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap();
+
+        let err = allow(
+            ws.path(),
+            "slocka1",
+            AllowParams {
+                scope: GrantScope::Global,
+                pattern: Some("ls".into()),
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Conflict(_))
+            ),
+            "got {err:?}"
+        );
+        assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
+        assert_eq!(
+            std::fs::read_to_string(ws.path().join("gait.jsonc")).unwrap(),
+            config_before
+        );
+    }
+
+    #[test]
+    fn a_deny_while_the_session_is_locked_is_refused() {
+        // Same rule for `deny`: when the session lock is held, the deny is a
+        // Conflict and nothing is appended.
+        let ws = ws();
+        let tx = make_session(ws.path(), "slockd1");
+        seed_permission(
+            &tx,
+            gait_state::proto::gait::log::v1::PermissionItem {
+                id: "p1".into(),
+                tool_name: "shell".into(),
+                cmd: "rm -rf /".into(),
+                patterns: vec![],
+                reason: String::new(),
+                preview: None,
+                tool_args: None,
+            },
+        );
+        let session_dir = gait_state::session::live::worktree_dir(ws.path(), "slockd1");
+        let _held = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+
+        let err = deny(ws.path(), "slockd1").unwrap_err();
+        assert!(
+            matches!(
+                coded_error::downcast_ref::<OpError>(&err),
+                Some(OpError::Conflict(_))
+            ),
+            "got {err:?}"
+        );
         assert_eq!(read_events(&tx).map(|e| e.len()).unwrap_or(0), 1);
     }
 
