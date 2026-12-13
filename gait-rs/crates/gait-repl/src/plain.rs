@@ -996,6 +996,14 @@ impl PlainSource {
             self.eprintln("[gait] /unlock: a resource number cannot be combined with `agent`");
             return false;
         }
+        // Read the pending items BEFORE `unlock` writes its reply: after the
+        // write the state is Idle, so `pending_unlock_items` would find
+        // nothing and the saved line would lose each item's config key.
+        let pending_keys: Vec<(String, Option<String>)> =
+            match gait_ops::permission::pending_unlock_items(&self.gait_dir, &self.session_id) {
+                Ok(items) => items.into_iter().map(|i| (i.id, i.config_key)).collect(),
+                Err(_) => vec![],
+            };
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
@@ -1027,17 +1035,10 @@ impl PlainSource {
                         if !outcome.persisted.iter().any(|p| p == &it.id) {
                             continue;
                         }
-                        let key = gait_ops::permission::pending_unlock_items(
-                            &self.gait_dir,
-                            &self.session_id,
-                        )
-                        .ok()
-                        .and_then(|items| {
-                            items
-                                .iter()
-                                .find(|i| i.id == it.id)
-                                .and_then(|i| i.config_key.clone())
-                        });
+                        let key = pending_keys
+                            .iter()
+                            .find(|(id, _)| id == &it.id)
+                            .and_then(|(_, key)| key.clone());
                         let line = crate::ui::unlock::saved_line(
                             key.as_deref(),
                             it.resource.as_deref().unwrap_or_default(),
@@ -1316,6 +1317,66 @@ mod tests {
         assert!(
             matches!(source.next().await, Some(TurnStart::Resume)),
             "/unlock on a pending block must end with a resume"
+        );
+    }
+
+    /// `/unlock global` on a pending block with a config key must print the
+    /// saved line naming that key. The pending items must be read BEFORE
+    /// `unlock` writes its reply — after the write the state is Idle and
+    /// `pending_unlock_items` finds nothing, so the key would fall back to
+    /// the bare "saved to gait.jsonc: sandbox += ..." line.
+    #[tokio::test]
+    async fn the_saved_line_names_the_config_key_in_plain() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(
+            tmp.path().join("gait.jsonc"),
+            r#"{ "allow": [], "sandbox": { "on": true, "readable": [], "writable": [], "network": false } }"#,
+        )
+        .unwrap();
+        let sid = format!("plainkey-{}", std::process::id());
+        let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let reader = Rc::new(RefCell::new(
+            Box::new(crate::repl::ScriptedReader::lines(&["/unlock global"]))
+                as Box<dyn LineReader>,
+        ));
+        let shared: Shared = Rc::new(RefCell::new(PlainState {
+            control: None,
+            sandbox_on: true,
+            pending: Pending::None,
+            turn_text: String::new(),
+        }));
+        let mut source = PlainSource {
+            shared,
+            reader,
+            err: Box::new(SharedBuf(buf.clone())),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            session_id: sid,
+            agent_path: None,
+            repos: gait_core::git::Repos::production(),
+            model_override: None,
+            ran_turn: false,
+        };
+        let log = source.log_path();
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        let item = gait_core::proto::gait::log::v1::SandboxUnlockItem {
+            id: "u1".into(),
+            tool_name: "write".into(),
+            resource: "/tmp/a.txt".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: Some("sandbox.writable".into()),
+            config_value: Some("/tmp/a.txt".into()),
+            resources: vec![],
+        };
+        wire::append(&log, events::sandbox_unlock(&[item])).unwrap();
+
+        source.next().await;
+
+        let out = String::from_utf8(buf.borrow().clone()).unwrap();
+        assert!(
+            out.contains("saved to gait.jsonc: sandbox.writable"),
+            "the saved line must name the config key, got: {out}"
         );
     }
 

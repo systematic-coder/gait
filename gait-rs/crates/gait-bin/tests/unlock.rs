@@ -97,3 +97,57 @@ fn gait_unlock_with_a_listed_resource_grants_it_and_an_unlisted_one_is_refused()
         "must list the allowed entries: {stderr}"
     );
 }
+
+// A pause with more than one pending item accepts no --resource: whichever
+// layer says it (the CLI pre-check today, the op's exact-only validator
+// after the dedup), the refusal names the exact-only rule — so this
+// assertion holds before and after the dedup.
+#[test]
+fn unlock_with_several_items_and_no_resource_says_omit_resource() {
+    let ws = tempfile::TempDir::new().unwrap();
+    std::fs::write(
+        ws.path().join("gait.jsonc"),
+        r#"{ "allow": ["read"], "sandbox": { "on": true, "readable": [], "writable": [], "network": false } }"#,
+    )
+    .unwrap();
+    let exe = env!("CARGO_BIN_EXE_gait");
+    let item = |id: &str, resource: &str| gait_state::proto::gait::log::v1::SandboxUnlockItem {
+        id: id.into(),
+        tool_name: "write".into(),
+        resource: resource.into(),
+        dimension: "write".into(),
+        preview: None,
+        config_key: Some("sandbox.writable".into()),
+        config_value: Some(resource.into()),
+        resources: vec![],
+    };
+
+    let tx = make_session(ws.path(), "suncl03");
+    seed_unlock(
+        &tx,
+        &[item("u1", "/tmp/one.txt"), item("u2", "/tmp/two.txt")],
+    );
+    let output = std::process::Command::new(exe)
+        .args([
+            "unlock",
+            "--id",
+            "suncl03",
+            "--resource",
+            "/tmp/wider.txt",
+            "--gait-dir",
+        ])
+        .arg(ws.path())
+        .output()
+        .unwrap();
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("a pause with more than one item is exact only"),
+        "the multi-item pause must refuse --resource: {stderr}"
+    );
+}

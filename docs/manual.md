@@ -120,6 +120,21 @@ it onto `main` or `gait discard` tears it down without merging (unrecoverable).
 background processes the agent started, which are separate from the turn's own
 processes.
 
+**Pause and resume.** The four awaiting states are all the same shape in the
+log: a pause event (`Permissions`, `Clarify`, `Inform` or `SandboxUnlock`)
+carries the pending items, and the answer is a matching reply event
+(`PermissionsReply`, `ClarifyReply`, `InformReply`, `SandboxUnlockReply`) that
+must cover **every** pending id — a partial reply is refused, so an item can
+never be silently dropped. A `SandboxUnlock` pause with more than one item is
+exact only: each item is granted at its own resource, and `--resource` is
+refused by the op's validator, not just by the CLI. When the reply lands the
+session is back to `idle` and the run stays open, so the next message (or
+`gait resume`) continues from the log rather than starting a new turn. The
+REPL and plain front ends read the pending items *before* writing the reply,
+because after the write the state is already `idle` and the config key a
+`global`/`agent` grant persisted could no longer be named in the "saved to
+gait.jsonc" line.
+
 **Undo.** A "turn" in undo is one request you sent, and turn N is the state right
 after that request finished, so restoring to turn 2 after three requests rolls back
 the third. Gait snapshots the codebase at the start and end of each request in a
