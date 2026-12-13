@@ -21,6 +21,16 @@ use crate::proto::gait::log::v1::{event, payload, Event};
 use crate::proto::wire;
 use crate::session::SessionLock;
 
+/// True for the three events that close a run.
+fn is_run_closing(evt: &Event) -> bool {
+    matches!(
+        crate::turn::event_kind(evt),
+        Some(payload::Kind::RunComplete(_))
+            | Some(payload::Kind::RunCancelled(_))
+            | Some(payload::Kind::RunFailed(_))
+    )
+}
+
 pub(crate) enum SessionLog {
     /// Production: a real `log.jsonl` plus the session lock (released on drop).
     Persistent {
@@ -67,7 +77,13 @@ impl SessionLog {
 
     /// Append a brain-minted event, preserving its id (re-stamps seq/parents in the
     /// persistent case; pushes verbatim in memory).
+    ///
+    /// A run-closing event (RunComplete, RunCancelled, RunFailed) is refused: only
+    /// the spine's close door writes those, and a brain must not end a run.
     pub(crate) fn relay_event(&self, evt: &Event) -> anyhow::Result<Event> {
+        if is_run_closing(evt) {
+            anyhow::bail!("a brain cannot close a run: refused a run-closing event");
+        }
         match self {
             Self::Persistent { log_path, .. } => wire::append_with_id(log_path, evt),
             Self::Ephemeral { events } => {
@@ -246,6 +262,31 @@ mod tests {
         let evs = log.events();
         assert_eq!(evs.len(), 2, "ephemeral log accumulates appends");
         assert!(matches!(log, SessionLog::Ephemeral { .. }));
+    }
+
+    #[test]
+    fn a_brain_cannot_relay_a_run_closing_event() {
+        use crate::proto::gait::log::v1 as pb;
+        let gait_dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "rc1")).unwrap();
+        let log = SessionLog::open(gait_dir.path(), "rc1").unwrap();
+        let bodies = [
+            crate::proto::events::run_complete(pb::RunComplete::default()),
+            crate::proto::events::run_cancelled(pb::RunCancelled::default()),
+            crate::proto::events::run_failed(pb::RunFailed::default()),
+        ];
+        for body in bodies {
+            let err = log.relay_event(&envelope_mint(body)).unwrap_err();
+            assert!(format!("{err}").contains("cannot close a run"), "{err}");
+        }
+        assert!(log.events().is_empty(), "a refused event is never appended");
+        let ephemeral = SessionLog::ephemeral(vec![]);
+        let body = crate::proto::events::run_complete(pb::RunComplete::default());
+        assert!(ephemeral.relay_event(&envelope_mint(body)).is_err());
+        assert!(ephemeral.events().is_empty());
+        log.relay_event(&envelope_mint(crate::proto::events::user_text("ok".into())))
+            .unwrap();
+        assert_eq!(log.events().len(), 1, "other events still relay");
     }
 
     #[test]
