@@ -361,8 +361,7 @@ pub fn build_unlock_options(
         // Broad → specific list: index 0 is the widest rung, the last the
         // item's exact resource. Present exact first, then each wider rung.
         let resources = gait_ops::permission::item_resources(item);
-        let exact = resources.last().cloned().unwrap_or_else(|| item.resource.clone());
-        for (i, res) in resources.iter().rev().enumerate() {
+        for res in resources.iter().rev() {
             for (scope, kind, tag) in [
                 (
                     GrantScope::Once,
@@ -375,35 +374,29 @@ pub fn build_unlock_options(
                     "this session",
                 ),
             ] {
-                let label = if i == 0 {
-                    format!("Allow {tag}")
-                } else {
-                    format!("Allow {res} {tag}")
-                };
                 push(
                     &mut options,
                     &mut map,
-                    label,
+                    format!("Allow {res} {tag}"),
                     kind,
                     scope,
                     Some(gait_ops::permission::UnlockChoice {
                         id: item.id.clone(),
-                        resource: if i == 0 {
-                            exact.clone()
-                        } else {
-                            res.clone()
-                        },
+                        resource: res.clone(),
                     }),
                 );
             }
         }
     } else {
-        // Multi-item pause: the door enforces exact-only, so no resource
-        // options are offered (None choice = each item's own resource).
+        // Multi-item pause: the door enforces exact-only, so no wider options
+        // are offered (None choice = each item's own resource). The labels
+        // name each item's own resource.
+        let exact: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
+        let exact = exact.join(", ");
         push(
             &mut options,
             &mut map,
-            "Allow once".to_string(),
+            format!("Allow {exact} once"),
             PermissionOptionKind::AllowOnce,
             GrantScope::Once,
             None,
@@ -411,7 +404,7 @@ pub fn build_unlock_options(
         push(
             &mut options,
             &mut map,
-            "Allow this session".to_string(),
+            format!("Allow {exact} this session"),
             PermissionOptionKind::AllowAlways,
             GrantScope::Session,
             None,
@@ -677,13 +670,16 @@ impl AcpTurnSource {
         use gait_ops::permission::GrantScope;
         let (options, map) = build_unlock_options(items);
         let resources: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
-        let title = match items.first().and_then(|i| i.config_key.as_deref()) {
-            Some(key) => format!(
-                "Sandbox unlock requested: {} (not in {key})",
-                resources.join(", ")
-            ),
-            None if resources.is_empty() => "Sandbox unlock requested".to_string(),
-            None => format!("Sandbox unlock requested: {}", resources.join(", ")),
+        let title = match items {
+            [] => "Sandbox unlock requested".to_string(),
+            [item] => match item.config_key.as_deref() {
+                Some(key) => format!(
+                    "Sandbox unlock requested: {} (not in {key})",
+                    item.resource
+                ),
+                None => format!("Sandbox unlock requested: {}", item.resource),
+            },
+            _ => format!("Sandbox unlock requested: {}", resources.join(", ")),
         };
         let tool_call = ToolCallUpdate::new(
             ToolCallId::new("sandbox-unlock"),
@@ -1693,7 +1689,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resume_sandbox_unlock_sends_once_session_options_and_decodes_choice() {
+    async fn acp_single_item_offers_each_listed_resource_and_decodes_it() {
         use agent_client_protocol::schema::ProtocolVersion;
         use agent_client_protocol::schema::v1::{
             InitializeRequest, InitializeResponse, PermissionOptionKind, RequestPermissionOutcome,
@@ -1723,11 +1719,24 @@ mod tests {
                     |req: RequestPermissionRequest,
                      responder: Responder<RequestPermissionResponse>,
                      _cx| async move {
-                        assert_eq!(req.options.len(), 2);
+                        // Two listed resources × once/session, widest last,
+                        // each labelled with its own resource.
+                        let names: Vec<String> =
+                            req.options.iter().map(|o| o.name.clone()).collect();
+                        assert_eq!(
+                            names,
+                            vec![
+                                "Allow /srv/data once".to_string(),
+                                "Allow /srv/data this session".to_string(),
+                                "Allow /srv once".to_string(),
+                                "Allow /srv this session".to_string(),
+                            ]
+                        );
+                        // The widest session option is the last AllowAlways.
                         let session_opt = req
                             .options
                             .iter()
-                            .find(|o| o.kind == PermissionOptionKind::AllowAlways)
+                            .rfind(|o| o.kind == PermissionOptionKind::AllowAlways)
                             .unwrap();
                         responder.respond(RequestPermissionResponse::new(
                             RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(
@@ -1757,15 +1766,40 @@ mod tests {
         let items = vec![gait_core::proto::gait::log::v1::SandboxUnlockItem {
             id: "u1".into(),
             tool_name: "shell".into(),
-            resource: "/etc".into(),
+            resource: "/srv/data".into(),
             dimension: "write".into(),
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec!["/srv".into(), "/srv/data".into()],
         }];
         let choice = source.resume_sandbox_unlock(&items).await;
-        assert_eq!(choice, Some(gait_ops::permission::GrantScope::Session));
+        let (scope, chosen) = choice.expect("the picked option decodes");
+        assert_eq!(scope, gait_ops::permission::GrantScope::Session);
+        let chosen = chosen.expect("a single-item pause names the widened resource");
+        assert_eq!(chosen.id, "u1");
+        assert_eq!(chosen.resource, "/srv");
+    }
+
+    #[tokio::test]
+    async fn acp_multi_item_offers_exact_only() {
+        let mut a = unlock_item("/a/x", Some("sandbox.writable"));
+        a.resources = vec!["/a".into(), "/a/x".into()];
+        let mut b = unlock_item("/b/y", Some("sandbox.writable"));
+        b.id = "u2".into();
+        let (req, choice) = unlock_request_seen_by_client(vec![a, b], 0).await;
+        let names: Vec<String> = req.options.iter().map(|o| o.name.clone()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Allow /a/x, /b/y once".to_string(),
+                "Allow /a/x, /b/y this session".to_string(),
+            ],
+            "a multi-item pause offers only each item's own resource"
+        );
+        let (scope, chosen) = choice.expect("the picked option decodes");
+        assert_eq!(scope, gait_ops::permission::GrantScope::Once);
+        assert!(chosen.is_none(), "exact-only: each item keeps its own resource");
     }
 
     fn unlock_item(
@@ -1786,13 +1820,17 @@ mod tests {
 
     /// Runs `resume_sandbox_unlock` for `items` against a mock client that
     /// records the `session/request_permission` it receives, then answers it
-    /// with the option `pick`. Returns the recorded request and the choice.
+    /// with the option at index `pick` (option ids are opaque). Returns the
+    /// recorded request and the decoded choice.
     async fn unlock_request_seen_by_client(
         items: Vec<gait_core::proto::gait::log::v1::SandboxUnlockItem>,
-        pick: &'static str,
+        pick: usize,
     ) -> (
         agent_client_protocol::schema::v1::RequestPermissionRequest,
-        Option<gait_ops::permission::GrantScope>,
+        Option<(
+            gait_ops::permission::GrantScope,
+            Option<gait_ops::permission::UnlockChoice>,
+        )>,
     ) {
         use agent_client_protocol::schema::ProtocolVersion;
         use agent_client_protocol::schema::v1::{
@@ -1829,8 +1867,7 @@ mod tests {
                         async move {
                             let picked = req
                                 .options
-                                .iter()
-                                .find(|o| o.option_id.0.as_ref() == pick)
+                                .get(pick)
                                 .unwrap_or(&req.options[0])
                                 .option_id
                                 .clone();
@@ -1869,7 +1906,7 @@ mod tests {
     async fn acp_unlock_dialog_text_names_the_config_key() {
         let (req, _) = unlock_request_seen_by_client(
             vec![unlock_item("/etc/x/y", Some("sandbox.allow_paths"))],
-            "once",
+            0,
         )
         .await;
         let title = req.tool_call.fields.title.clone().unwrap_or_default();

@@ -32,18 +32,20 @@ pub enum UnlockScope {
 /// The user's answer at the unlock prompt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnlockAnswer {
-    /// Allow: `option` is the 1-based resource option shown in the prompt
-    /// (1 = the exact resource, the only option today), `scope` the grant scope.
+    /// Allow: `option` is the 1-based number shown in the prompt, counted from
+    /// the item's resource list in reverse (`resources[len - option]`: 1 = the
+    /// exact resource, the highest number = the widest), `scope` the grant scope.
     Allow { option: usize, scope: UnlockScope },
     /// Reject: no reply is written; the turn ends and `/unlock` still works.
     Reject,
 }
 
 /// Same grammar as the permission prompt, unlock-shaped: a number picks the
-/// option (default 1 — the exact resource, the only option), a scope letter
-/// `s` (session) / `g` (global) may accompany it in either order, and no
-/// letter means once. `r` rejects; empty input or any junk (unknown letters,
-/// out-of-range numbers) is `None` so the caller re-asks.
+/// resource option (default 1 — the exact resource; `n_options` is the count
+/// of listed resources, 0 for a multi-item pause, which is exact-only), a
+/// scope letter `s` (session) / `g` (global) may accompany it in either
+/// order, and no letter means once. `r` rejects; empty input or any junk
+/// (unknown letters, out-of-range numbers) is `None` so the caller re-asks.
 pub fn parse_unlock_response(input: &str, n_options: usize) -> Option<UnlockAnswer> {
     let s = input.trim().to_lowercase();
     if s == "r" || s == "deny" || s == "reject" {
