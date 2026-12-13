@@ -199,11 +199,12 @@ pub struct SandboxConfig {
     /// built-in default for that dimension.
     #[serde(default)]
     pub tools: std::collections::HashMap<String, ToolAccessOverride>,
-    /// Deny patterns layered inside `readable`/`writable`. Present in a user's
-    /// `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see
-    /// spec §3. Missing sub-fields (not present at all, distinct from an empty
-    /// array) fall back to `default_deny_patterns()` via the function-based
-    /// serde default above.
+    /// Exact files and directories denied inside `readable`/`writable`. Present
+    /// in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once
+    /// there — see spec §3. Every entry is a literal path or directory; a
+    /// wildcard or relative entry is a config error. Missing sub-fields (not
+    /// present at all, distinct from an empty array) fall back to
+    /// `default_deny_paths()` via the function-based serde default above.
     #[serde(default)]
     pub deny: DenyConfig,
     /// Fail a tool call instead of running it unsandboxed when the kernel seal
@@ -214,28 +215,29 @@ pub struct SandboxConfig {
     pub require: bool,
 }
 
-/// Enforcement: on Linux, a pre-seal walk of the granted trees turns each
-/// deny glob into exact paths that Landlock denies, so the `shell` tool is
-/// covered too; a file created during one shell call is denied from the next
-/// call on. On macOS, the Seatbelt profile emits regex `deny` rules that are
-/// checked at open time. The `read`, `write` and `apply_patch` tools also check
-/// this list before any disk I/O (`gait_core::turn::hand::classify_proactive_denial`).
+/// Enforcement: each entry is an exact file or directory carved out of the
+/// granted trees — a denied directory denies its whole subtree, so the `shell`
+/// tool is covered too (on Linux Landlock denies the carved paths; on macOS the
+/// Seatbelt profile emits the matching `deny` rules). The `read`, `write` and
+/// `apply_patch` tools also check this list before any disk I/O
+/// (`gait_core::turn::hand::classify_proactive_denial`).
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct DenyConfig {
-    /// Patterns denied within the read scope. This list IS the effective list —
-    /// no hidden merge with built-in defaults once present in a user's config.
-    #[serde(default = "crate::config::defaults::default_deny_patterns")]
+    /// Exact files/directories denied within the read scope. This list IS the
+    /// effective list — no hidden merge with built-in defaults once present in a
+    /// user's config.
+    #[serde(default = "crate::config::defaults::default_deny_paths")]
     pub read: Vec<String>,
-    /// Patterns denied within the write scope.
-    #[serde(default = "crate::config::defaults::default_deny_patterns")]
+    /// Exact files/directories denied within the write scope.
+    #[serde(default = "crate::config::defaults::default_deny_paths")]
     pub write: Vec<String>,
 }
 
 impl Default for DenyConfig {
     fn default() -> Self {
         Self {
-            read: crate::config::defaults::default_deny_patterns(),
-            write: crate::config::defaults::default_deny_patterns(),
+            read: crate::config::defaults::default_deny_paths(),
+            write: crate::config::defaults::default_deny_paths(),
         }
     }
 }
@@ -708,6 +710,19 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                         )));
                     }
                 }
+                for (field, entries) in [
+                    ("sandbox.deny.read", &config.sandbox.deny.read),
+                    ("sandbox.deny.write", &config.sandbox.deny.write),
+                ] {
+                    for entry in entries {
+                        if let Some(problem) = sandbox_deny_entry_problem(field, entry) {
+                            return Err(invalid(format!(
+                                "gait.jsonc at {}: {problem}",
+                                path.display()
+                            )));
+                        }
+                    }
+                }
                 if let Err(problem) = validate_providers(&config.providers) {
                     return Err(invalid(format!(
                         "gait.jsonc at {}: {problem}",
@@ -738,6 +753,17 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
     }
 }
 
+/// The path forms a sandbox entry may take: absolute, `~` (`~/...`),
+/// `$CODEBASE` (`$CODEBASE/...`). `*` is deliberately absent — only
+/// `sandbox.readable` accepts the allow-all, and a deny never does.
+fn sandbox_entry_anchored(entry: &str) -> bool {
+    entry.starts_with('/')
+        || entry == "~"
+        || entry.starts_with("~/")
+        || entry == "$CODEBASE"
+        || entry.starts_with("$CODEBASE/")
+}
+
 /// Return a problem message for sandbox path entries that could never match an absolute target:
 /// a relative entry like `src/` expands to a relative path and is silently
 /// dead at enforcement time. Accept absolute paths, `~/...`, `$CODEBASE/...`
@@ -745,20 +771,36 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
 ///
 /// Returns `None` when the entry is acceptable.
 fn sandbox_path_entry_problem(field: &str, entry: &str) -> Option<String> {
-    let ok = entry.starts_with('/')
-        || entry == "~"
-        || entry.starts_with("~/")
-        || entry == "$CODEBASE"
-        || entry.starts_with("$CODEBASE/")
-        || (field == "sandbox.readable" && entry == "*");
-    if ok {
-        None
-    } else {
-        Some(format!(
-            "{field} entry {entry:?} is relative and would never match an absolute path; \
-             use an absolute path, \"~/...\" or \"$CODEBASE/...\" instead"
-        ))
+    if sandbox_entry_anchored(entry) || (field == "sandbox.readable" && entry == "*") {
+        return None;
     }
+    Some(format!(
+        "{field} entry {entry:?} is relative and would never match an absolute path; \
+         use an absolute path, \"~/...\" or \"$CODEBASE/...\" instead"
+    ))
+}
+
+/// Return a problem message for `sandbox.deny` entries: a deny is an exact
+/// file or directory, so a glob (`*`, `?`, `[`, including a trailing `/**`)
+/// and a relative path are both refused — neither can ever name the literal
+/// target the caller meant. Same anchoring rule as
+/// [`sandbox_path_entry_problem`], minus the `*` allow-all.
+///
+/// Returns `None` when the entry is acceptable.
+pub(crate) fn sandbox_deny_entry_problem(field: &str, entry: &str) -> Option<String> {
+    if entry.contains(['*', '?', '[']) {
+        return Some(format!(
+            "{field} entry {entry:?} is a pattern; a deny is an exact file or directory; \
+             write the literal path or the directory"
+        ));
+    }
+    if !sandbox_entry_anchored(entry) {
+        return Some(format!(
+            "{field} entry {entry:?} is relative and would never match an absolute path; \
+             a deny is an exact file or directory; write the literal path or the directory"
+        ));
+    }
+    None
 }
 
 /// Infallible, lenient config load — preserves the historical signature so the

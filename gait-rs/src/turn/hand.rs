@@ -1597,10 +1597,23 @@ mod tests {
         // The hand must have sourced read_deny/write_deny from its OWN local
         // SandboxConfig (loaded independently, not from `impulse`), not from the
         // (empty, attacker-controlled) wire value above. With no local config
-        // override, that means the built-in default secrets patterns are present.
+        // override, that means the built-in default deny paths are present —
+        // naming `<$HOME>/.ssh` pins the source, since the always-present
+        // identity dirs would keep the list non-empty either way.
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| gait_sandbox::sandbox::ceiling::native_home().ok())
+            .expect("the default tilde deny needs a home directory");
         assert!(
-            !scope.read_deny.globs.is_empty(),
-            "read_deny must come from local config, not the wire — got empty"
+            scope.read_deny.subpaths.contains(&home.join(".ssh")),
+            "read_deny must come from local config, not the wire — got {:?}",
+            scope.read_deny.subpaths
+        );
+        assert!(
+            scope.write_deny.subpaths.contains(&home.join(".ssh")),
+            "write_deny must come from local config, not the wire — got {:?}",
+            scope.write_deny.subpaths
         );
     }
 

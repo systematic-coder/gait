@@ -145,7 +145,7 @@ impl Fixture {
             .unwrap()
     }
 
-    fn assert_config_refusal(&self, outcome: HandOutcome, absent: &[&str]) {
+    fn assert_config_refusal(&self, outcome: HandOutcome, absent: &[&str]) -> String {
         let text = match outcome {
             hand_response::Outcome::Error(error) => error.message,
             other => panic!("expected config refusal, got {other:?}"),
@@ -169,6 +169,7 @@ impl Fixture {
                 "response contains forbidden marker {marker:?}: {encoded}"
             );
         }
+        text
     }
 
     fn good_config() -> &'static str {
@@ -195,7 +196,7 @@ fn a_sealed_shell_cannot_write_under_a_dir_tree_deny() {
     let f = Fixture::new();
     let locked = f.codebase.path().join("locked");
     std::fs::create_dir_all(&locked).unwrap();
-    f.config(r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked/**"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked"]}}}"#);
     f.call(
         "shell",
         serde_json::json!({"cmd": "printf X > locked/f", "reason": "dir-tree deny", "cwd": "."}),
@@ -708,6 +709,64 @@ fn a_relative_writable_entry_refuses_the_call_and_names_the_file() {
     );
     assert!(encoded.contains("sandbox.writable"));
     assert!(!f.marker().exists());
+}
+
+#[test]
+fn a_wildcard_deny_entry_refuses_the_call_and_names_the_entry() {
+    let f = Fixture::new();
+    for entry in ["**/.env*", "*.jwk", "~/.ssh/**", "$CODEBASE/x/**"] {
+        for list in ["read", "write"] {
+            f.config(format!(
+                r#"{{"sandbox":{{"deny":{{"{list}":["{entry}"]}}}}}}"#
+            ));
+            let text =
+                f.assert_config_refusal(f.call("shell", f.shell_marker(), true), &["MARKER-SHELL"]);
+            assert!(
+                text.contains(&format!("sandbox.deny.{list}")),
+                "the refusal must name the list it came from: {text}"
+            );
+            assert!(
+                text.contains(entry),
+                "the refusal must name the offending entry {entry:?}: {text}"
+            );
+            assert!(
+                text.contains("a deny is an exact file or directory"),
+                "the refusal must say a deny is an exact file or directory: {text}"
+            );
+            assert!(
+                text.contains("write the literal path or the directory"),
+                "the refusal must say what to write instead: {text}"
+            );
+            assert!(!f.marker().exists(), "a refused call must not run");
+        }
+    }
+}
+
+#[test]
+fn a_relative_deny_entry_refuses_the_call_and_names_the_entry() {
+    let f = Fixture::new();
+    for entry in ["src/", ".env"] {
+        for list in ["read", "write"] {
+            f.config(format!(
+                r#"{{"sandbox":{{"deny":{{"{list}":["{entry}"]}}}}}}"#
+            ));
+            let text =
+                f.assert_config_refusal(f.call("shell", f.shell_marker(), true), &["MARKER-SHELL"]);
+            assert!(
+                text.contains(&format!("sandbox.deny.{list}")),
+                "the refusal must name the list it came from: {text}"
+            );
+            assert!(
+                text.contains(entry),
+                "the refusal must name the offending entry {entry:?}: {text}"
+            );
+            assert!(
+                text.contains("write the literal path or the directory"),
+                "the refusal must say what to write instead: {text}"
+            );
+            assert!(!f.marker().exists(), "a refused call must not run");
+        }
+    }
 }
 
 #[test]

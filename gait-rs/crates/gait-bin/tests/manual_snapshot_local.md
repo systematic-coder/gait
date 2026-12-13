@@ -353,9 +353,9 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `preview` — When to render edit/write previews. Defaults to on-ask.
 - `result_schema` — JSON Schema that `result` in `structured_done` must conform to. If set, harness validates and retries on mismatch (up to output_schema_retries).
 - `sandbox` — Sandbox policy for shell/process/file execution. Strict-by-default (`on: true`, empty allow-lists, network off) so that engagement is safe unless the user explicitly opts in.
-- `sandbox.deny` — Deny patterns layered inside `readable`/`writable`. Present in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see spec §3. Missing sub-fields (not present at all, distinct from an empty array) fall back to `default_deny_patterns()` via the function-based serde default above.
-- `sandbox.deny.read` — Patterns denied within the read scope. This list IS the effective list — no hidden merge with built-in defaults once present in a user's config.
-- `sandbox.deny.write` — Patterns denied within the write scope.
+- `sandbox.deny` — Exact files and directories denied inside `readable`/`writable`. Present in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see spec §3. Every entry is a literal path or directory; a wildcard or relative entry is a config error. Missing sub-fields (not present at all, distinct from an empty array) fall back to `default_deny_paths()` via the function-based serde default above.
+- `sandbox.deny.read` — Exact files/directories denied within the read scope. This list IS the effective list — no hidden merge with built-in defaults once present in a user's config.
+- `sandbox.deny.write` — Exact files/directories denied within the write scope.
 - `sandbox.network` — Network policy applied to sandboxed processes: `false`/`off` disables, `*` allows all, or an array of hostnames.
 - `sandbox.on` — Whether the sandbox is engaged. Default: true (strict).
 - `sandbox.readable` — Paths the sandbox allows reading from.
