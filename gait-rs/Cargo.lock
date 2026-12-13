@@ -442,7 +442,7 @@ dependencies = [
  "bitflags 2.13.0",
  "cexpr",
  "clang-sys",
- "itertools 0.13.0",
+ "itertools 0.12.1",
  "log",
  "prettyplease",
  "proc-macro2",
@@ -1094,9 +1094,9 @@ dependencies = [
 
 [[package]]
 name = "crypto-bigint"
-version = "0.7.6"
+version = "0.7.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bb08299a6046833a879ace115697f12fd2bd6c8d3e93c909ffc9e0738e7cae0"
+checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
 dependencies = [
  "cpubits",
  "ctutils",
@@ -1140,9 +1140,9 @@ dependencies = [
 
 [[package]]
 name = "ctutils"
-version = "0.4.5"
+version = "0.4.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "38d28fb6aa7dd680b3ffd1a3e64e115c177bdba63c0ae7f9cd48129ff05c4fa0"
+checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
 dependencies = [
  "cmov",
  "subtle",
@@ -1405,7 +1405,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2738,7 +2738,7 @@ checksum = "b9e0384b61958566e926dc50660321d12159025e767c18e043daf26b70104c39"
 [[package]]
 name = "identity-crypto"
 version = "0.12.0"
-source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=dd28d8fd4b8961c6288d17756d2818c92d45d6cd#dd28d8fd4b8961c6288d17756d2818c92d45d6cd"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=be916bb998fd4a90c257380cfd3324ef14c216a0#be916bb998fd4a90c257380cfd3324ef14c216a0"
 dependencies = [
  "chrono",
  "hex",
@@ -2756,7 +2756,7 @@ dependencies = [
 [[package]]
 name = "identity-keyfile"
 version = "0.13.0"
-source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=dd28d8fd4b8961c6288d17756d2818c92d45d6cd#dd28d8fd4b8961c6288d17756d2818c92d45d6cd"
+source = "git+https://github.com/systematic-coder/identity-crypto.git?rev=be916bb998fd4a90c257380cfd3324ef14c216a0#be916bb998fd4a90c257380cfd3324ef14c216a0"
 dependencies = [
  "identity-crypto",
  "libc",
@@ -3276,7 +3276,7 @@ dependencies = [
 [[package]]
 name = "message-attestation"
 version = "0.6.0"
-source = "git+https://github.com/systematic-coder/message-attestation.git?rev=05afb44f1d6b073576f24fb64a07f8ed1127a3e6#05afb44f1d6b073576f24fb64a07f8ed1127a3e6"
+source = "git+https://github.com/systematic-coder/message-attestation.git?rev=529d14fba8a506d3d58e107a9552c7aea2f3d899#529d14fba8a506d3d58e107a9552c7aea2f3d899"
 dependencies = [
  "coded-error",
  "getrandom 0.4.2",
@@ -3414,7 +3414,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4031,7 +4031,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "be769465445e8c1474e9c5dac2018218498557af32d9ed057325ec9a41ae81bf"
 dependencies = [
  "heck",
- "itertools 0.13.0",
+ "itertools 0.12.1",
  "log",
  "multimap",
  "once_cell",
@@ -4051,7 +4051,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a56d757972c98b346a9b766e3f02746cde6dd1cd1d1d563472929fdd74bec4d"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.12.1",
  "proc-macro2",
  "quote",
  "syn",
@@ -4064,7 +4064,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b570b25f7617e43d59005d0990ccb79e950a423952cea19671b7a876da390adf"
 dependencies = [
  "anyhow",
- "itertools 0.13.0",
+ "itertools 0.12.1",
  "proc-macro2",
  "quote",
  "syn",
@@ -4585,7 +4585,7 @@ dependencies = [
 [[package]]
 name = "rust_jwk_duo"
 version = "0.1.0"
-source = "git+https://github.com/systematic-code-org/rust_jwk_duo.git?rev=28521fab1bbc68ec051269ff0ea09b2b3766c4e3#28521fab1bbc68ec051269ff0ea09b2b3766c4e3"
+source = "git+https://github.com/systematic-code-org/rust_jwk_duo.git?rev=cdc27372024a08c053f24f23e61ed6dfac7c6367#cdc27372024a08c053f24f23e61ed6dfac7c6367"
 dependencies = [
  "aes-gcm",
  "base64ct",
@@ -4636,7 +4636,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5342,7 +5342,7 @@ dependencies = [
  "getrandom 0.4.2",
  "once_cell",
  "rustix 1.1.4",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6308,7 +6308,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
