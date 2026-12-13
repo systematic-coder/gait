@@ -576,7 +576,6 @@ fn settle_turn(
     #[cfg(feature = "telemetry")]
     crate::turn::spine::relay::emit_turn_completed(session_id, turn_id, model, &draft_for_event);
 
-    let outcome = turn.outcome.as_ref().expect("durable turn always has outcome");
     match &after {
         crate::turn::run_machine::State::Paused(_) => {}
         crate::turn::run_machine::State::Done(_)
