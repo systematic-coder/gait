@@ -28,22 +28,22 @@ fn is_test_module(path: &Path) -> bool {
 }
 
 /// True when `line_no` sits inside a `#[cfg(test)]` region of `text` — a
-/// `#[cfg(test)]` attribute appears above it and its region has not yet been
-/// closed by a brace that balances back below that opening.
+/// `#[cfg(test)]` attribute appears above it and brace depth has not yet
+/// returned to the level the file had at the attribute. Depth is tracked over
+/// the whole file, so the region ends exactly where its braces balance.
 fn inside_cfg_test(text: &str, line_no: usize) -> bool {
-    let mut region_depth: Option<usize> = None;
     let mut depth = 0usize;
+    let mut region_depth: Option<usize> = None;
     for (idx, line) in text.lines().enumerate() {
         let current = idx + 1;
         let trimmed = line.trim();
         if trimmed.starts_with("#[cfg(test)]") {
             region_depth = Some(depth);
-        } else if region_depth.is_some() {
-            depth += line.chars().filter(|c| *c == '{').count();
-            depth -= line.chars().filter(|c| *c == '}').count();
-            if depth < region_depth.unwrap() {
-                region_depth = None;
-            }
+        }
+        depth = depth.saturating_add(line.chars().filter(|c| *c == '{').count());
+        depth = depth.saturating_sub(line.chars().filter(|c| *c == '}').count());
+        if line.contains('}') && region_depth.is_some_and(|start| depth <= start) {
+            region_depth = None;
         }
         if current >= line_no {
             break;

@@ -15,6 +15,10 @@ use std::path::Path;
 /// path exactly aligned with this list.
 const SEPARATE_TARGETS: &[(&str, &str)] = &[
     (
+        "tests/run_close_guard.rs",
+        "a structural guard over the workspace's sources (no harness state)",
+    ),
+    (
         "tests/repl_live_render.rs",
         "sets process-global env via set_var",
     ),
