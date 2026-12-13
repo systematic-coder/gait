@@ -160,8 +160,11 @@ record with the same content. The hint names:
 - the **dimension**: `read`, `write`, `bind` or `network`;
 - the **path** (for read and write denials), as the agent typed it or as the
   command printed it;
-- the **rule** that blocked it: a `deny` pattern that matched, or
-  `outside the granted roots` when the path is not under any granted root;
+- the **rule** that blocked it: the deny *path* that covers it — one exact
+  entry from `sandbox.deny.read` or `sandbox.deny.write`, expanded (`~/`,
+  `$CODEBASE`) and quoted as configured, since denies are exact file or
+  directory paths and never globs — or `outside the granted roots` when the
+  path is not under any granted root;
 - for a bind refusal, the **switch** `sandbox.tools.shell.local_bind`.
 
 Every hint starts with its coded prefix (`error[gait.sandbox.denied_path_read]`,

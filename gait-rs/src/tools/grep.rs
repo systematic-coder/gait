@@ -105,7 +105,7 @@ async fn rg_search(
     match status.code() {
         Some(0) => Ok(Some(true)),
         Some(1) => Ok(Some(false)),
-        // rg exits 2 when any file it met was unreadable (a name-denied file
+        // rg exits 2 when any file it met was unreadable (a denied file
         // under the seal), even when it still wrote matches. Matches it did
         // write are a usable answer; only a failure with nothing found is an error.
         _ if output_path_has_content(output_path) => Ok(Some(true)),
@@ -229,7 +229,7 @@ fn regex_search(
         let content = match std::fs::read_to_string(path) {
             Ok(content) => content,
             // Binary files are not text; a permission-denied file is one the
-            // sandbox withholds by name. Skipping it must not fail the whole
+            // sandbox withholds. Skipping it must not fail the whole
             // grep, but it is counted so the result can say so.
             Err(error)
                 if matches!(
