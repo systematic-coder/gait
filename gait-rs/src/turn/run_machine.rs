@@ -4,7 +4,10 @@
 
 #![allow(dead_code)] // r2 wires the run-lifecycle callers to this machine.
 
-use state_graph::machine;
+use state_graph::{machine, Machine};
+
+use crate::proto::gait::log::v1 as pb;
+use crate::proto::gait::log::v1::{payload, Event};
 
 machine! {
     name: RunLifecycle;
@@ -74,6 +77,66 @@ machine! {
         Failed    + TurnFailed    => refused(no_turn);
         Failed    + RunClosed     => Closed;
     }
+}
+
+/// The log's outcome record becomes the machine's turn-ending input.
+pub(crate) fn input_of_outcome(outcome: &pb::turn_result::Outcome) -> Input {
+    match outcome {
+        pb::turn_result::Outcome::Pause(_) => Input::TurnPaused(TurnPaused),
+        pb::turn_result::Outcome::Done(_) => Input::TurnDone(TurnDone),
+        pb::turn_result::Outcome::Cancelled(_) => Input::TurnCancelled(TurnCancelled),
+        pb::turn_result::Outcome::Failed(_) => Input::TurnFailed(TurnFailed),
+    }
+}
+
+/// The run's state, read straight from the log's events (per m1):
+/// no open run means Closed; an unmatched TurnStart means Running; else the
+/// last turn's outcome decides (no turns at all means Opened).
+pub(crate) fn state_of_events(events: &[Event]) -> anyhow::Result<State> {
+    let Some(active) = crate::turn::run_lifecycle::latest_active_run(events)? else {
+        return Ok(State::Closed(Closed));
+    };
+    if active.unmatched_turn.is_some() {
+        return Ok(State::Running(Running));
+    }
+    let Some(outcome) = active.turns.last().and_then(|turn| turn.outcome.as_ref()) else {
+        return Ok(State::Opened(Opened));
+    };
+    Ok(match input_of_outcome(outcome) {
+        Input::TurnPaused(TurnPaused) => State::Paused(Paused),
+        Input::TurnDone(TurnDone) => State::Done(Done),
+        Input::TurnCancelled(TurnCancelled) => State::Cancelled(Cancelled),
+        Input::TurnFailed(TurnFailed) => State::Failed(Failed),
+        Input::RunOpened(RunOpened) | Input::BeginTurn(BeginTurn) | Input::RunClosed(RunClosed) => {
+            unreachable!("input_of_outcome only returns turn-ending inputs")
+        }
+    })
+}
+
+/// Replays a log event by event through `transition`. A refusal while
+/// replaying a recorded log is a bug, so it is an error here.
+pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
+    let mut state = State::Closed(Closed);
+    for event in events {
+        let input = match crate::turn::event_kind(event) {
+            Some(payload::Kind::RunStart(_)) => Input::RunOpened(RunOpened),
+            Some(payload::Kind::TurnStart(_)) => Input::BeginTurn(BeginTurn),
+            Some(payload::Kind::TurnResult(result)) => input_of_outcome(result.outcome.as_ref().ok_or_else(|| {
+                anyhow::anyhow!("TurnResult {} has no outcome", event.id)
+            })?),
+            Some(payload::Kind::RunComplete(_))
+            | Some(payload::Kind::RunCancelled(_))
+            | Some(payload::Kind::RunFailed(_)) => Input::RunClosed(RunClosed),
+            _ => continue,
+        };
+        state = match RunLifecycle::transition(state, input) {
+            state_graph::Step::Moved(next) => next,
+            state_graph::Step::Refused(_, refusal) => {
+                anyhow::bail!("event {} was refused: {refusal}", event.id)
+            }
+        };
+    }
+    Ok(state)
 }
 
 #[cfg(test)]
@@ -438,6 +501,201 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod replay_tests {
+    use super::{
+        input_of_outcome, state_of_events, walk, Closed, Done, Failed, Opened, Paused, Running,
+        State,
+    };
+    use crate::proto::gait::log::v1 as pb;
+    use crate::proto::gait::log::v1::{payload, Event};
+    use crate::turn::run_lifecycle::fold_run_result;
+    use std::path::PathBuf;
+
+    fn logs_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("crates/gait-state/tests/fixtures/logs")
+    }
+
+    fn read_log(path: &PathBuf) -> Vec<Event> {
+        let text = std::fs::read_to_string(path).unwrap();
+        text.lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(|line| serde_json::from_str(line).expect("fixture line parses"))
+            .collect()
+    }
+
+    fn latest_run_index(events: &[Event]) -> Option<u32> {
+        events.iter().rev().find_map(|event| {
+            match crate::turn::event_kind(event) {
+                Some(payload::Kind::RunStart(start)) => Some(start.index),
+                _ => None,
+            }
+        })
+    }
+
+    #[test]
+    fn replaying_every_recorded_log_agrees_with_the_machine() {
+        let mut seen = 0;
+        for entry in std::fs::read_dir(logs_dir()).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            seen += 1;
+            let events = read_log(&path);
+            for n in 0..=events.len() {
+                let prefix = &events[..n];
+                let from_walk = walk(prefix)
+                    .unwrap_or_else(|e| panic!("{} prefix {n}: walk failed: {e}", path.display()));
+                let from_state = state_of_events(prefix).unwrap_or_else(|e| {
+                    panic!("{} prefix {n}: state_of_events failed: {e}", path.display())
+                });
+                assert_eq!(
+                    from_walk, from_state,
+                    "{} prefix {n}: walk and state_of_events disagree",
+                    path.display()
+                );
+
+                // fold_run_result defaults to Paused, so it only agrees with
+                // the machine on a closed run or a paused one.
+                let agrees_with_fold = matches!(from_state, State::Closed(_) | State::Paused(_))
+                    && latest_run_index(prefix).is_some();
+                if !agrees_with_fold {
+                    continue;
+                }
+                let run = latest_run_index(prefix).unwrap();
+                let folded = fold_run_result(prefix, run)
+                    .unwrap_or_else(|e| panic!("{} prefix {n}: fold failed: {e}", path.display()));
+                let folded_state = match folded.state.as_ref().expect("folded run has a state") {
+                    pb::run_result::State::Paused(_) => State::Paused(Paused),
+                    pb::run_result::State::Complete(_) => State::Closed(Closed),
+                    pb::run_result::State::Cancelled(_) => State::Closed(Closed),
+                    pb::run_result::State::Failed(_) => State::Closed(Closed),
+                };
+                assert_eq!(
+                    from_state, folded_state,
+                    "{} prefix {n}: machine and fold_run_result disagree",
+                    path.display()
+                );
+            }
+        }
+        assert!(seen >= 8, "the recorded logs are present");
+    }
+
+    #[test]
+    fn an_unmatched_turn_start_recovers_to_failed_then_closed() {
+        use crate::proto::envelope::{mint, EventScope};
+
+        let mut events: Vec<Event> = Vec::new();
+        let push = |events: &mut Vec<Event>, body: pb::event::Body, scope: EventScope| {
+            events.push(mint(body, events.last(), scope));
+        };
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-a".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 0 },
+        );
+        assert_eq!(walk(&events).unwrap(), State::Opened(Opened));
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        assert_eq!(walk(&events).unwrap(), State::Running(Running));
+
+        // No TurnResult: the crash tail the 8 real logs never hold. Recovery
+        // closes the turn as failed, then the run.
+        push(
+            &mut events,
+            crate::proto::events::turn_result(pb::TurnResult {
+                turn_id: "t0".into(),
+                index: 0,
+                outcome: Some(pb::turn_result::Outcome::Failed(pb::TurnFailed {
+                    reason: "coordinator_recovery".into(),
+                    message: "recovered".into(),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        assert_eq!(walk(&events).unwrap(), State::Failed(Failed));
+        push(
+            &mut events,
+            crate::proto::events::run_failed(Default::default()),
+            EventScope::Run { run: 0 },
+        );
+        assert_eq!(walk(&events).unwrap(), State::Closed(Closed));
+
+        // And an unclosed Done tail stays Done until RunComplete arrives.
+        let mut events = Vec::new();
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-b".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_result(pb::TurnResult {
+                turn_id: "t0".into(),
+                index: 0,
+                steps: vec![pb::StepResult::default()],
+                outcome: Some(pb::turn_result::Outcome::Done(pb::TurnDone::default())),
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        assert_eq!(walk(&events).unwrap(), State::Done(Done));
+    }
+
+    #[test]
+    fn input_of_outcome_maps_every_outcome() {
+        use super::{Input, TurnCancelled, TurnDone, TurnFailed, TurnPaused};
+        let cases = [
+            (
+                pb::turn_result::Outcome::Pause(pb::TurnPause::default()),
+                Input::TurnPaused(TurnPaused),
+            ),
+            (
+                pb::turn_result::Outcome::Done(pb::TurnDone::default()),
+                Input::TurnDone(TurnDone),
+            ),
+            (
+                pb::turn_result::Outcome::Cancelled(pb::TurnCancelled::default()),
+                Input::TurnCancelled(TurnCancelled),
+            ),
+            (
+                pb::turn_result::Outcome::Failed(pb::TurnFailed::default()),
+                Input::TurnFailed(TurnFailed),
+            ),
+        ];
+        for (outcome, expected) in cases {
+            assert_eq!(input_of_outcome(&outcome), expected);
         }
     }
 }
