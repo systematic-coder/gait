@@ -290,9 +290,7 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
         }
         pb::turn_result::Outcome::Failed(failed) => {
             ctx.log.append_body(
-                crate::proto::events::run_failed(crate::turn::run_lifecycle::run_failed_event(
-                    final_state, failed,
-                )),
+                crate::proto::events::run_failed(run_failed_event(final_state, failed)),
                 scope,
             )?;
         }
@@ -303,6 +301,19 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
     Ok(())
 }
 
+/// The run-level failure event, carrying the reason of the final turn's
+/// failure so the exit path can decode it back into a coded error. Only
+/// `close_run` needs it (so it stays private to this module — the close guard
+/// allows closing builds exactly here and in the events module).
+fn run_failed_event(final_state: pb::RunEndState, failed: &pb::TurnFailed) -> pb::RunFailed {
+    pb::RunFailed {
+        final_state: Some(final_state),
+        error_code: failed.error_code.clone(),
+        error_class: failed.error_class.clone(),
+        message: Some(failed.message.clone()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -311,6 +322,60 @@ mod tests {
     };
     use coded_error::CodedError;
     use state_graph::{Machine, Step};
+
+    use super::run_failed_event;
+    use crate::proto::gait::log::v1 as pb;
+
+    #[test]
+    fn run_failed_copies_the_turn_failure_reason() {
+        let failed = pb::TurnFailed {
+            reason: "error".into(),
+            message: "request failed".into(),
+            error_code: Some("gait.provider.timeout".into()),
+            error_class: Some("transient".into()),
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        assert_eq!(event.error_code.as_deref(), Some("gait.provider.timeout"));
+        assert_eq!(event.error_class.as_deref(), Some("transient"));
+        assert_eq!(event.message.as_deref(), Some("request failed"));
+    }
+
+    #[test]
+    fn run_failed_reason_parses_back_into_a_coded_error() {
+        let failed = pb::TurnFailed {
+            reason: "error".into(),
+            message: "request failed".into(),
+            error_code: Some("gait.provider.timeout".into()),
+            error_class: Some("transient".into()),
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        let error = coded_error::from_remote(
+            event.error_code.as_deref(),
+            event
+                .error_class
+                .as_deref()
+                .and_then(|class| class.parse().ok()),
+            event.message.clone().unwrap_or_default(),
+        );
+        assert_eq!(
+            coded_error::facts_anyhow(&error).code,
+            "gait.provider.timeout"
+        );
+    }
+
+    #[test]
+    fn a_turn_failure_without_a_code_leaves_error_code_and_class_unset() {
+        let failed = pb::TurnFailed {
+            reason: "coordinator_recovery".into(),
+            message: "recovered".into(),
+            error_code: None,
+            error_class: None,
+        };
+        let event = run_failed_event(pb::RunEndState::default(), &failed);
+        assert_eq!(event.error_code, None);
+        assert_eq!(event.error_class, None);
+        assert_eq!(event.message.as_deref(), Some("recovered"));
+    }
 
     fn all_inputs() -> Vec<Input> {
         vec![
@@ -945,8 +1010,6 @@ mod close_tests {
 
     #[test]
     fn actions_close_run_stories() {
-        use coded_error::CodedError;
-
         for old in all_states() {
             for new in all_states() {
                 let expected = match (&old, &new) {
@@ -1062,7 +1125,7 @@ mod close_tests {
 
     #[test]
     fn a_token_for_one_ending_cannot_close_another() {
-        use super::{close_command, close_run, CloseRunCtx};
+        use super::{close_command, CloseRunCtx};
         use crate::turn::SessionGit;
 
         let codebase = tempfile::TempDir::new().unwrap();
