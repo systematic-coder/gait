@@ -421,12 +421,19 @@ pub(crate) fn fold_run_result(events: &[Event], run: u32) -> anyhow::Result<pb::
     let state = match &terminal {
         Some((_, state)) => state.clone(),
         None => {
-            // The machine is the one place that says what state a run is in:
-            // an unclosed Done/Cancelled/Failed tail maps to its ending, a
-            // Paused run to Paused (a Closed run has its closing event, so it
-            // never reaches this arm).
+            // The machine is the one place that says what state a run is in.
+            // Reads the named run only: the state comes from just that run's
+            // events, so other runs in the log are ignored. An unclosed
+            // Done/Cancelled/Failed tail maps to its ending, a Paused run to
+            // Paused (a Closed run has its closing event, so it never reaches
+            // this arm). settle_turn is the only caller today.
             use crate::turn::run_machine::{state_of_events, State};
-            match state_of_events(events)? {
+            let run_events: Vec<Event> = events
+                .iter()
+                .filter(|event| event.run == Some(run))
+                .cloned()
+                .collect();
+            match state_of_events(&run_events)? {
                 State::Paused(_) => pb::run_result::State::Paused(pb::RunPaused {}),
                 State::Done(_) => pb::run_result::State::Complete(pb::RunComplete::default()),
                 State::Cancelled(_) => {
@@ -754,6 +761,141 @@ mod tests {
         );
         assert!(!scope_is_valid(&bad_run));
         assert!(!scope_is_valid(&bad_step));
+    }
+
+    #[test]
+    fn folding_an_older_unclosed_run_ignores_a_newer_one() {
+        let mut events = Vec::new();
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-a".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_result(turn(
+                0,
+                pb::turn_result::Outcome::Done(Default::default()),
+                1,
+            )),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-b".into(),
+                index: 1,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 1 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "u0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 1, turn: 0 },
+        );
+
+        let result = fold_run_result(&events, 0).unwrap();
+        assert!(matches!(
+            result.state,
+            Some(pb::run_result::State::Complete(_))
+        ));
+        assert_eq!(result.run_id, "run-a");
+    }
+
+    #[test]
+    fn folding_a_newer_run_ignores_an_older_closed_one() {
+        let mut events = Vec::new();
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-a".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_result(turn(
+                0,
+                pb::turn_result::Outcome::Done(Default::default()),
+                1,
+            )),
+            EventScope::Turn { run: 0, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::run_complete(Default::default()),
+            EventScope::Run { run: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::run_start(pb::RunStart {
+                run_id: "run-b".into(),
+                index: 1,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 1 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "u0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 1, turn: 0 },
+        );
+        push(
+            &mut events,
+            crate::proto::events::turn_result({
+                let mut result = turn(
+                    0,
+                    pb::turn_result::Outcome::Pause(pb::TurnPause {
+                    reason: pb::PauseReason::Clarify as i32,
+                    request_event_id: "q".into(),
+                    }),
+                    1,
+                );
+                result.turn_id = "u0".into();
+                result
+            }),
+            EventScope::Turn { run: 1, turn: 0 },
+        );
+
+        let result = fold_run_result(&events, 1).unwrap();
+        assert!(matches!(
+            result.state,
+            Some(pb::run_result::State::Paused(_))
+        ));
+        assert_eq!(result.run_id, "run-b");
     }
 
     #[test]
