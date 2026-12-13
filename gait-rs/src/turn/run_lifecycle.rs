@@ -411,10 +411,25 @@ pub(crate) fn fold_run_result(events: &[Event], run: u32) -> anyhow::Result<pb::
             }
             _ => None,
         });
-    let state = terminal
-        .as_ref()
-        .map(|(_, state)| state.clone())
-        .unwrap_or_else(|| pb::run_result::State::Paused(pb::RunPaused {}));
+    let state = match &terminal {
+        Some((_, state)) => state.clone(),
+        None => {
+            // The machine is the one place that says what state a run is in:
+            // an unclosed Done/Cancelled/Failed tail maps to its ending, a
+            // Paused run to Paused (a Closed run has its closing event, so it
+            // never reaches this arm).
+            use crate::turn::run_machine::{state_of_events, State};
+            match state_of_events(events)? {
+                State::Paused(_) => pb::run_result::State::Paused(pb::RunPaused {}),
+                State::Done(_) => pb::run_result::State::Complete(pb::RunComplete::default()),
+                State::Cancelled(_) => {
+                    pb::run_result::State::Cancelled(pb::RunCancelled::default())
+                }
+                State::Failed(_) => pb::run_result::State::Failed(pb::RunFailed::default()),
+                other => anyhow::bail!("run {run} has no RunResult in state {other:?}"),
+            }
+        }
+    };
 
     let usage = sum_run_usage(&turns);
     let active_duration = if turns.iter().all(|turn| turn.timing.is_some()) {

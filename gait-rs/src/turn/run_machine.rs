@@ -2,12 +2,12 @@
 //! happen next in a run. See the lane design (m1); the run-lifecycle callers
 //! route every decision through `transition`.
 
-#![allow(dead_code)] // r2 wires the run-lifecycle callers to this machine.
-
 use state_graph::{machine, Machine};
 
 use crate::proto::gait::log::v1 as pb;
-use crate::proto::gait::log::v1::{payload, Event};
+use crate::proto::gait::log::v1::Event;
+#[cfg(test)]
+use crate::proto::gait::log::v1::payload;
 
 machine! {
     name: RunLifecycle;
@@ -123,7 +123,9 @@ pub(crate) fn transition_or_err(state: State, input: Input) -> anyhow::Result<St
 }
 
 /// Replays a log event by event through `transition`. A refusal while
-/// replaying a recorded log is a bug, so it is an error here.
+/// replaying a recorded log is a bug, so it is an error here. Test-only: the
+/// production readers use `state_of_events`, the single source of truth.
+#[cfg(test)]
 pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
     let mut state = State::Closed(Closed);
     for event in events {
@@ -633,8 +635,8 @@ mod tests {
 #[cfg(test)]
 mod replay_tests {
     use super::{
-        input_of_outcome, state_of_events, walk, Closed, Done, Failed, Opened, Paused, Running,
-        State,
+        input_of_outcome, state_of_events, walk, Cancelled, Closed, Done, Failed, Opened, Paused,
+        Running, State,
     };
     use crate::proto::gait::log::v1 as pb;
     use crate::proto::gait::log::v1::{payload, Event};
@@ -685,21 +687,41 @@ mod replay_tests {
                     path.display()
                 );
 
-                // fold_run_result defaults to Paused, so it only agrees with
-                // the machine on a closed run or a paused one.
-                let agrees_with_fold = matches!(from_state, State::Closed(_) | State::Paused(_))
-                    && latest_run_index(prefix).is_some();
-                if !agrees_with_fold {
+                // A zero-turn Opened or Running run has no RunResult
+                // (validate_run_result requires at least one turn), and a
+                // Closed run has none either (fold_run_result carries the
+                // closing event's state, not Closed); every other state must
+                // agree.
+                if matches!(
+                    from_state,
+                    State::Opened(_) | State::Running(_) | State::Closed(_)
+                ) || latest_run_index(prefix).is_none()
+                {
                     continue;
                 }
                 let run = latest_run_index(prefix).unwrap();
                 let folded = fold_run_result(prefix, run)
                     .unwrap_or_else(|e| panic!("{} prefix {n}: fold failed: {e}", path.display()));
+                // A closing event for this run means Closed; without one the
+                // fold carries the ending itself — Paused, or the unclosed
+                // Done/Cancelled/Failed tail, which fold_run_result derives
+                // from the machine (`state_of_events`), so each must agree
+                // with the machine's state.
+                let closed = prefix.iter().any(|event| {
+                    event.run == Some(run)
+                        && matches!(
+                            crate::turn::event_kind(event),
+                            Some(payload::Kind::RunComplete(_))
+                                | Some(payload::Kind::RunCancelled(_))
+                                | Some(payload::Kind::RunFailed(_))
+                        )
+                });
                 let folded_state = match folded.state.as_ref().expect("folded run has a state") {
+                    _ if closed => State::Closed(Closed),
                     pb::run_result::State::Paused(_) => State::Paused(Paused),
-                    pb::run_result::State::Complete(_) => State::Closed(Closed),
-                    pb::run_result::State::Cancelled(_) => State::Closed(Closed),
-                    pb::run_result::State::Failed(_) => State::Closed(Closed),
+                    pb::run_result::State::Complete(_) => State::Done(Done),
+                    pb::run_result::State::Cancelled(_) => State::Cancelled(Cancelled),
+                    pb::run_result::State::Failed(_) => State::Failed(Failed),
                 };
                 assert_eq!(
                     from_state, folded_state,
