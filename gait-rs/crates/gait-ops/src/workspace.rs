@@ -126,7 +126,7 @@ pub(crate) fn scaffold_gait_dir(gait_dir: &Path) -> anyhow::Result<()> {
         } else {
             format!("  //   {}", system_reads.join("  "))
         };
-        let deny_patterns_json = gait_state::config::defaults::default_deny_patterns()
+        let deny_paths_json = gait_state::config::defaults::default_deny_paths()
             .iter()
             .map(|p| format!("\"{p}\""))
             .collect::<Vec<_>>()
@@ -157,16 +157,14 @@ pub(crate) fn scaffold_gait_dir(gait_dir: &Path) -> anyhow::Result<()> {
     "readable": ["$CODEBASE"],
     "writable": ["$CODEBASE"],
     "network": false,
-    // Deny: patterns denied even within the readable/writable scope above.
+    // Deny: exact files and directories denied even within the readable/
+    // writable scope above. A deny is a literal path (a directory denies its
+    // whole subtree); wildcards are a config error.
     // This list IS what's enforced — edit or remove entries to change it,
     // no hidden merge with a built-in list happens behind your back.
-    // Enforced in gait's own code (an app-level path/glob check before the
-    // read/write/apply_patch tools touch disk) — NOT by the OS sandbox, and
-    // NOT for the shell tool (it can touch arbitrary paths gait can't
-    // enumerate without parsing shell syntax).
     "deny": {{
-      "read": [{deny_patterns_json}],
-      "write": [{deny_patterns_json}]
+      "read": [{deny_paths_json}],
+      "write": [{deny_paths_json}]
     }}
   }},
   // Tier 1 config-defined tools: shell commands the LLM can call by name
@@ -448,12 +446,12 @@ mod tests {
     }
 
     #[test]
-    fn scaffolded_gait_jsonc_deny_matches_default_deny_patterns() {
+    fn scaffolded_gait_jsonc_deny_matches_default_deny_paths() {
         let dir = tempfile::TempDir::new().unwrap();
         run_init(dir.path()).unwrap();
         let config_text = std::fs::read_to_string(dir.path().join("gait.jsonc")).unwrap();
         let parsed = gait_state::config::load_config(dir.path()); // infallible -> GaitConfig
-        let expected = gait_state::config::defaults::default_deny_patterns();
+        let expected = gait_state::config::defaults::default_deny_paths();
         assert_eq!(parsed.sandbox.deny.read, expected);
         assert_eq!(parsed.sandbox.deny.write, expected);
         // Also assert the scaffold TEXT itself names the patterns, not just that

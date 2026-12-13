@@ -32,21 +32,20 @@ pub fn default_show_thinking() -> bool {
 }
 
 /// Validated built-in secrets denylist — read AND written by the `gait init`
-/// scaffold as real, editable JSON, not hidden. See spec §2a for the
-/// per-pattern validation reasoning (`.git/config` deliberately absent,
-/// `**/id_*` narrowed to real SSH key filenames).
-pub fn default_deny_patterns() -> Vec<String> {
+/// scaffold as real, editable JSON, not hidden.
+///
+/// Every entry is a literal directory (or file) denied as a whole subtree; a
+/// deny is an exact file or directory, never a pattern (see
+/// `sandbox_deny_entry_problem`). One list for every OS: the same scaffold is
+/// written everywhere, and an entry whose directory does not exist denies
+/// nothing.
+pub fn default_deny_paths() -> Vec<String> {
     [
-        "**/.env*",
-        "**/id_rsa",
-        "**/id_dsa",
-        "**/id_ecdsa",
-        "**/id_ed25519",
-        "~/.ssh/**",
-        "~/.aws/**",
-        "~/.config/gh/**",
-        // macOS keychain — user's login keychain database file.
-        "~/Library/Keychains/**",
+        "~/.ssh",
+        "~/.aws",
+        "~/.config/gh",
+        // macOS keychain — the user's login keychain database directory.
+        "~/Library/Keychains",
     ]
     .into_iter()
     .map(String::from)
@@ -87,25 +86,28 @@ mod tests {
     }
 
     #[test]
-    fn default_deny_patterns_excludes_dot_git_config_and_broad_id_star() {
-        let patterns = default_deny_patterns();
-        // .git/config is deliberately held back — denying it kernel-wide breaks
-        // ordinary `git status`/`git log`/`git commit` run inside the sandbox
-        // (git's own subprocess reads its own config). See spec §2a.
-        assert!(!patterns.iter().any(|p| p.contains(".git/config")));
-        // A bare "**/id_*" glob false-positives on ordinary source files like
-        // id_map.rs — must be narrowed to actual SSH private-key filenames.
-        assert!(!patterns.contains(&"**/id_*".to_string()));
-        assert!(patterns.contains(&"**/id_rsa".to_string()));
-        assert!(patterns.contains(&"**/id_ed25519".to_string()));
+    fn default_deny_paths_are_literal_credential_dirs() {
+        assert_eq!(
+            default_deny_paths(),
+            vec![
+                "~/.ssh",
+                "~/.aws",
+                "~/.config/gh",
+                "~/Library/Keychains",
+            ]
+        );
     }
 
     #[test]
-    fn default_deny_patterns_covers_env_and_credential_dirs() {
-        let patterns = default_deny_patterns();
-        assert!(patterns.contains(&"**/.env*".to_string()));
-        assert!(patterns.iter().any(|p| p.contains(".ssh")));
-        assert!(patterns.iter().any(|p| p.contains(".aws")));
-        assert!(patterns.iter().any(|p| p.contains(".config/gh")));
+    fn default_deny_paths_all_pass_the_deny_entry_check() {
+        for path in default_deny_paths() {
+            for field in ["sandbox.deny.read", "sandbox.deny.write"] {
+                assert_eq!(
+                    crate::config::sandbox_deny_entry_problem(field, &path),
+                    None,
+                    "built-in deny {path:?} must survive the strict config check"
+                );
+            }
+        }
     }
 }
