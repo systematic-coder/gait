@@ -163,7 +163,19 @@ pub(crate) async fn finalize(
                 item.resources =
                     unlock_resources(&item.resource, &item.dimension, env.home);
             }
-            env.emitter.record(events::sandbox_unlock(&items))?;
+            let body = events::sandbox_unlock(&items);
+            if let Err(error) =
+                crate::turn::session_log::SessionLog::refuse_repeated_item_ids(&body)
+            {
+                // A request whose items repeat an id is unanswerable; refuse it
+                // like any refused relay: record the error, the turn goes on.
+                crate::turn::spine::error::record(
+                    crate::turn::spine::error::SpineError::LogRelayFailed(error.into()),
+                    env.session_id,
+                );
+                return Ok(TurnResult::Cancelled);
+            }
+            env.emitter.record(body)?;
             persist.commit(&build_trace_message(
                 &format!("session({}): unlock", env.session_id),
                 &TraceTrailers {

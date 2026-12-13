@@ -89,19 +89,6 @@ impl ReplyRuleError {
     }
 }
 
-/// The checked reply ready to write: for permissions, the (item id, decision,
-/// pattern, scope) choices that `save_choice` and the reply event are built
-/// from; for unlock, the resolved (item, resource) pairs.
-#[derive(Debug)]
-pub enum ValidatedReply {
-    /// Per-item permission choices, validated against the pending items.
-    Permissions(Vec<ValidatedChoice>),
-    /// Resolved unlock grants: (pending item, chosen resource). An item
-    /// without a choice keeps its own resource (exact, the last entry of its
-    /// list).
-    Unlock(Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)>),
-}
-
 /// One validated per-item permission choice.
 #[derive(Debug)]
 pub struct ValidatedChoice {
@@ -197,7 +184,7 @@ pub fn unlock_answers_request(
     items: &[gait_state::proto::gait::log::v1::SandboxUnlockItem],
     choices: &[UnlockChoice],
     session_id: &str,
-) -> Result<ValidatedReply, ReplyRuleError> {
+) -> Result<Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)>, ReplyRuleError> {
     let exact_only = items.len() > 1;
     refuse_duplicate_choice_ids(choices.iter().map(|c| c.id.as_str()))?;
     let mut chosen: Vec<(gait_state::proto::gait::log::v1::SandboxUnlockItem, String)> =
@@ -238,7 +225,7 @@ pub fn unlock_answers_request(
             None => (item.clone(), item.resource.clone()),
         })
         .collect();
-    Ok(ValidatedReply::Unlock(resolved))
+    Ok(resolved)
 }
 
 // -----------------------------------------------------------------------------
@@ -770,12 +757,8 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
     // (exact, the last entry of its list); a choice whose id matches no item
     // is refused (after a request was replaced between two reads it would
     // otherwise grant the new item at its exact resource).
-    let validated = unlock_answers_request(&items, &params.choices, &params.session_id)
+    let resolved = unlock_answers_request(&items, &params.choices, &params.session_id)
         .map_err(|e| coded_error::into_anyhow(OpError::from(e)))?;
-    let resolved = match validated {
-        ValidatedReply::Unlock(resolved) => resolved,
-        ValidatedReply::Permissions(_) => unreachable!("unlock_answers_request returns Unlock"),
-    };
     let chosen: Vec<(String, String)> = resolved
         .iter()
         .map(|(item, resource)| (item.id.clone(), resource.clone()))

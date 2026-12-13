@@ -15,7 +15,11 @@ machine! {
     derive: Debug, Clone, PartialEq;
 
     states { Idle, AwaitingPermission, AwaitingClarify, AwaitingInform, AwaitingSandboxUnlock }
-    inputs  { PermissionsAsked, ClarifyAsked, InformAsked, UnlockAsked, AnswerGiven, RunEnded }
+    inputs  {
+        PermissionsAsked, ClarifyAsked, InformAsked, UnlockAsked,
+        PermissionsAnswered, ClarifyAnswered, InformAnswered, UnlockAnswered,
+        RunEnded,
+    }
 
     start: Idle;
     final: [];
@@ -25,35 +29,50 @@ machine! {
         Idle                + ClarifyAsked     => AwaitingClarify;
         Idle                + InformAsked      => AwaitingInform;
         Idle                + UnlockAsked      => AwaitingSandboxUnlock;
-        Idle                + AnswerGiven      => Idle;
+        Idle                + PermissionsAnswered => Idle;
+        Idle                + ClarifyAnswered     => Idle;
+        Idle                + InformAnswered      => Idle;
+        Idle                + UnlockAnswered      => Idle;
         Idle                + RunEnded         => Idle;
 
         AwaitingPermission  + PermissionsAsked => AwaitingPermission;
         AwaitingPermission  + ClarifyAsked     => AwaitingClarify;
         AwaitingPermission  + InformAsked      => AwaitingInform;
         AwaitingPermission  + UnlockAsked      => AwaitingSandboxUnlock;
-        AwaitingPermission  + AnswerGiven      => Idle;
+        AwaitingPermission  + PermissionsAnswered => Idle;
+        AwaitingPermission  + ClarifyAnswered     => refused(wrong_answer);
+        AwaitingPermission  + InformAnswered      => refused(wrong_answer);
+        AwaitingPermission  + UnlockAnswered      => refused(wrong_answer);
         AwaitingPermission  + RunEnded         => Idle;
 
         AwaitingClarify     + PermissionsAsked => AwaitingPermission;
         AwaitingClarify     + ClarifyAsked     => AwaitingClarify;
         AwaitingClarify     + InformAsked      => AwaitingInform;
         AwaitingClarify     + UnlockAsked      => AwaitingSandboxUnlock;
-        AwaitingClarify     + AnswerGiven      => Idle;
+        AwaitingClarify     + PermissionsAnswered => refused(wrong_answer);
+        AwaitingClarify     + ClarifyAnswered     => Idle;
+        AwaitingClarify     + InformAnswered      => refused(wrong_answer);
+        AwaitingClarify     + UnlockAnswered      => refused(wrong_answer);
         AwaitingClarify     + RunEnded         => Idle;
 
         AwaitingInform      + PermissionsAsked => AwaitingPermission;
         AwaitingInform      + ClarifyAsked     => AwaitingClarify;
         AwaitingInform      + InformAsked      => AwaitingInform;
         AwaitingInform      + UnlockAsked      => AwaitingSandboxUnlock;
-        AwaitingInform      + AnswerGiven      => Idle;
+        AwaitingInform      + PermissionsAnswered => refused(wrong_answer);
+        AwaitingInform      + ClarifyAnswered     => refused(wrong_answer);
+        AwaitingInform      + InformAnswered      => Idle;
+        AwaitingInform      + UnlockAnswered      => refused(wrong_answer);
         AwaitingInform      + RunEnded         => Idle;
 
         AwaitingSandboxUnlock + PermissionsAsked => AwaitingPermission;
         AwaitingSandboxUnlock + ClarifyAsked     => AwaitingClarify;
         AwaitingSandboxUnlock + InformAsked      => AwaitingInform;
         AwaitingSandboxUnlock + UnlockAsked      => AwaitingSandboxUnlock;
-        AwaitingSandboxUnlock + AnswerGiven      => Idle;
+        AwaitingSandboxUnlock + PermissionsAnswered => refused(wrong_answer);
+        AwaitingSandboxUnlock + ClarifyAnswered     => refused(wrong_answer);
+        AwaitingSandboxUnlock + InformAnswered      => refused(wrong_answer);
+        AwaitingSandboxUnlock + UnlockAnswered      => Idle;
         AwaitingSandboxUnlock + RunEnded         => Idle;
     }
 }
@@ -69,10 +88,10 @@ pub fn input_of_event(event: &Event) -> Option<Input> {
             Some(Kind::Clarify(_)) => Some(Input::ClarifyAsked(ClarifyAsked)),
             Some(Kind::Inform(_)) => Some(Input::InformAsked(InformAsked)),
             Some(Kind::SandboxUnlock(_)) => Some(Input::UnlockAsked(UnlockAsked)),
-            Some(Kind::PermissionsReply(_))
-            | Some(Kind::ClarifyReply(_))
-            | Some(Kind::InformReply(_))
-            | Some(Kind::SandboxUnlockReply(_)) => Some(Input::AnswerGiven(AnswerGiven)),
+            Some(Kind::PermissionsReply(_)) => Some(Input::PermissionsAnswered(PermissionsAnswered)),
+            Some(Kind::ClarifyReply(_)) => Some(Input::ClarifyAnswered(ClarifyAnswered)),
+            Some(Kind::InformReply(_)) => Some(Input::InformAnswered(InformAnswered)),
+            Some(Kind::SandboxUnlockReply(_)) => Some(Input::UnlockAnswered(UnlockAnswered)),
             Some(Kind::RunComplete(_))
             | Some(Kind::RunCancelled(_))
             | Some(Kind::RunFailed(_)) => Some(Input::RunEnded(RunEnded)),
@@ -103,6 +122,14 @@ pub fn pause_state_of_events(events: &[Event]) -> PauseView {
         let Some(input) = input_of_event(event) else {
             continue;
         };
+        // Set and clear the items only AFTER the machine accepts the input: a
+        // refused answer must leave the Awaiting state's items untouched (the
+        // request stays open, wrong-answer refusals included).
+        let step = PauseRequests::transition(state.clone(), input.clone());
+        if step.refusal().is_some() {
+            continue;
+        }
+        state = step.into_state();
         if matches!(
             input,
             Input::PermissionsAsked(_)
@@ -112,13 +139,16 @@ pub fn pause_state_of_events(events: &[Event]) -> PauseView {
         ) {
             items = event.body.clone();
         }
-        if matches!(input, Input::AnswerGiven(_) | Input::RunEnded(_)) {
+        if matches!(
+            input,
+            Input::PermissionsAnswered(_)
+                | Input::ClarifyAnswered(_)
+                | Input::InformAnswered(_)
+                | Input::UnlockAnswered(_)
+                | Input::RunEnded(_)
+        ) {
             items = None;
         }
-        state = match PauseRequests::transition(state, input) {
-            state_graph::Step::Moved(next) => next,
-            state_graph::Step::Refused(same, _) => same,
-        };
     }
     PauseView {
         state: session_state_of_machine_state(&state, items.as_ref()),
@@ -219,6 +249,19 @@ mod tests {
         }
     }
 
+    fn unlock_item(id: &str) -> pb::SandboxUnlockItem {
+        pb::SandboxUnlockItem {
+            id: id.into(),
+            tool_name: "write".into(),
+            resource: "/built/example.txt".into(),
+            dimension: "write".into(),
+            preview: None,
+            config_key: None,
+            config_value: None,
+            resources: vec![],
+        }
+    }
+
     // ── the five story tests ─────────────────────────────────────────────
 
     #[test]
@@ -242,6 +285,12 @@ mod tests {
                     items: vec![inform_item("i1")],
                 },
             ),
+            (
+                events::sandbox_unlock(&[unlock_item("u1")]),
+                SessionState::AwaitingSandboxUnlock {
+                    items: vec![unlock_item("u1")],
+                },
+            ),
         ] {
             let view = pause_state_of_events(&[mint(body)]);
             assert_eq!(view.state, expected);
@@ -249,7 +298,7 @@ mod tests {
     }
 
     #[test]
-    fn a_newer_request_shadows_an_older_one() {
+    fn a_second_request_replaces_the_first() {
         let events = vec![
             mint(events::permissions(&[permission_item("p1")])),
             mint(events::clarify(&[clarify_item("c1")])),
@@ -261,6 +310,116 @@ mod tests {
                 items: vec![clarify_item("c1")]
             }
         );
+    }
+
+    #[test]
+    fn a_wrong_kind_answer_does_not_close_the_open_request() {
+        for (request, wrong_reply) in [
+            (
+                events::permissions(&[permission_item("p1")]),
+                events::clarify_reply(&[pb::ClarifyReplyItem {
+                    id: "p1".into(),
+                    content: "postgres".into(),
+                    reasoning: None,
+                }]),
+            ),
+            (
+                events::clarify(&[clarify_item("c1")]),
+                events::permissions_reply(&[pb::PermissionsReplyItem {
+                    id: "c1".into(),
+                    decision: pb::Decision::Allow as i32,
+                    text: None,
+                    scope: pb::Scope::Once as i32,
+                }]),
+            ),
+            (
+                events::inform(&[inform_item("i1")]),
+                events::sandbox_unlock_reply(&[pb::SandboxUnlockReplyItem {
+                    id: "i1".into(),
+                    decision: pb::Decision::Allow as i32,
+                    scope: pb::Scope::Once as i32,
+                    resource: None,
+                }]),
+            ),
+            (
+                events::sandbox_unlock(&[unlock_item("u1")]),
+                events::inform_reply(&[pb::InformReplyItem {
+                    id: "u1".into(),
+                    content: "done".into(),
+                }]),
+            ),
+        ] {
+            let events = vec![mint(request), mint(wrong_reply)];
+            let view = pause_state_of_events(&events);
+            assert!(
+                view.state != SessionState::Idle,
+                "a wrong-kind answer must not close the open request"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wrong_kind_answer_keeps_the_open_requests_items() {
+        let events = vec![
+            mint(events::permissions(&[permission_item("p1")])),
+            mint(events::clarify_reply(&[pb::ClarifyReplyItem {
+                id: "p1".into(),
+                content: "postgres".into(),
+                reasoning: None,
+            }])),
+        ];
+        let view = pause_state_of_events(&events);
+        assert_eq!(
+            view.state,
+            SessionState::AwaitingPermission {
+                items: vec![permission_item("p1")],
+            }
+        );
+        assert!(view.items.is_some());
+    }
+
+    #[test]
+    fn an_answer_of_the_right_kind_closes_it() {
+        for (request, right_reply) in [
+            (
+                events::permissions(&[permission_item("p1")]),
+                events::permissions_reply(&[pb::PermissionsReplyItem {
+                    id: "p1".into(),
+                    decision: pb::Decision::Allow as i32,
+                    text: None,
+                    scope: pb::Scope::Once as i32,
+                }]),
+            ),
+            (
+                events::clarify(&[clarify_item("c1")]),
+                events::clarify_reply(&[pb::ClarifyReplyItem {
+                    id: "c1".into(),
+                    content: "postgres".into(),
+                    reasoning: None,
+                }]),
+            ),
+            (
+                events::inform(&[inform_item("i1")]),
+                events::inform_reply(&[pb::InformReplyItem {
+                    id: "i1".into(),
+                    content: "done".into(),
+                }]),
+            ),
+            (
+                events::sandbox_unlock(&[unlock_item("u1")]),
+                events::sandbox_unlock_reply(&[pb::SandboxUnlockReplyItem {
+                    id: "u1".into(),
+                    decision: pb::Decision::Allow as i32,
+                    scope: pb::Scope::Once as i32,
+                    resource: None,
+                }]),
+            ),
+        ] {
+            let events = vec![mint(request), mint(right_reply)];
+            let view = pause_state_of_events(&events);
+            assert_eq!(view.state, SessionState::Idle);
+            assert!(view.items.is_none());
+        }
     }
 
     #[test]
@@ -315,14 +474,14 @@ mod tests {
 
     // ── the library's structural checks ──────────────────────────────────
 
-    /// 5 states x 6 inputs = 30 rows, no wildcard; the `machine!` macro itself
+    /// 5 states x 9 inputs = 45 rows, no wildcard; the `machine!` macro itself
     /// fails the build on an unreachable state or a dead end (a state with no
     /// row that moves to another state), so a compiling machine proves both.
     #[test]
     fn table_is_complete_reachable_and_has_no_dead_ends() {
         assert_eq!(PauseRequests::GRAPH.states.len(), 5);
-        assert_eq!(PauseRequests::GRAPH.inputs.len(), 6);
-        assert_eq!(PauseRequests::GRAPH.rows.len(), 30);
+        assert_eq!(PauseRequests::GRAPH.inputs.len(), 9);
+        assert_eq!(PauseRequests::GRAPH.rows.len(), 45);
         for row in PauseRequests::GRAPH.rows {
             assert!(
                 !row.targets.is_empty() || !row.refusals.is_empty(),
@@ -339,7 +498,10 @@ mod tests {
         ("Idle", "ClarifyAsked", "AwaitingClarify"),
         ("Idle", "InformAsked", "AwaitingInform"),
         ("Idle", "UnlockAsked", "AwaitingSandboxUnlock"),
-        ("Idle", "AnswerGiven", "Idle"),
+        ("Idle", "PermissionsAnswered", "Idle"),
+        ("Idle", "ClarifyAnswered", "Idle"),
+        ("Idle", "InformAnswered", "Idle"),
+        ("Idle", "UnlockAnswered", "Idle"),
         ("Idle", "RunEnded", "Idle"),
         (
             "AwaitingPermission",
@@ -349,19 +511,40 @@ mod tests {
         ("AwaitingPermission", "ClarifyAsked", "AwaitingClarify"),
         ("AwaitingPermission", "InformAsked", "AwaitingInform"),
         ("AwaitingPermission", "UnlockAsked", "AwaitingSandboxUnlock"),
-        ("AwaitingPermission", "AnswerGiven", "Idle"),
+        ("AwaitingPermission", "PermissionsAnswered", "Idle"),
+        (
+            "AwaitingPermission",
+            "ClarifyAnswered",
+            "AwaitingPermission",
+        ),
+        (
+            "AwaitingPermission",
+            "InformAnswered",
+            "AwaitingPermission",
+        ),
+        (
+            "AwaitingPermission",
+            "UnlockAnswered",
+            "AwaitingPermission",
+        ),
         ("AwaitingPermission", "RunEnded", "Idle"),
         ("AwaitingClarify", "PermissionsAsked", "AwaitingPermission"),
         ("AwaitingClarify", "ClarifyAsked", "AwaitingClarify"),
         ("AwaitingClarify", "InformAsked", "AwaitingInform"),
         ("AwaitingClarify", "UnlockAsked", "AwaitingSandboxUnlock"),
-        ("AwaitingClarify", "AnswerGiven", "Idle"),
+        ("AwaitingClarify", "PermissionsAnswered", "AwaitingClarify"),
+        ("AwaitingClarify", "ClarifyAnswered", "Idle"),
+        ("AwaitingClarify", "InformAnswered", "AwaitingClarify"),
+        ("AwaitingClarify", "UnlockAnswered", "AwaitingClarify"),
         ("AwaitingClarify", "RunEnded", "Idle"),
         ("AwaitingInform", "PermissionsAsked", "AwaitingPermission"),
         ("AwaitingInform", "ClarifyAsked", "AwaitingClarify"),
         ("AwaitingInform", "InformAsked", "AwaitingInform"),
         ("AwaitingInform", "UnlockAsked", "AwaitingSandboxUnlock"),
-        ("AwaitingInform", "AnswerGiven", "Idle"),
+        ("AwaitingInform", "PermissionsAnswered", "AwaitingInform"),
+        ("AwaitingInform", "ClarifyAnswered", "AwaitingInform"),
+        ("AwaitingInform", "InformAnswered", "Idle"),
+        ("AwaitingInform", "UnlockAnswered", "AwaitingInform"),
         ("AwaitingInform", "RunEnded", "Idle"),
         (
             "AwaitingSandboxUnlock",
@@ -375,7 +558,22 @@ mod tests {
             "UnlockAsked",
             "AwaitingSandboxUnlock",
         ),
-        ("AwaitingSandboxUnlock", "AnswerGiven", "Idle"),
+        (
+            "AwaitingSandboxUnlock",
+            "PermissionsAnswered",
+            "AwaitingSandboxUnlock",
+        ),
+        (
+            "AwaitingSandboxUnlock",
+            "ClarifyAnswered",
+            "AwaitingSandboxUnlock",
+        ),
+        (
+            "AwaitingSandboxUnlock",
+            "InformAnswered",
+            "AwaitingSandboxUnlock",
+        ),
+        ("AwaitingSandboxUnlock", "UnlockAnswered", "Idle"),
         ("AwaitingSandboxUnlock", "RunEnded", "Idle"),
     ];
 
@@ -399,7 +597,10 @@ mod tests {
                 Input::ClarifyAsked(ClarifyAsked),
                 Input::InformAsked(InformAsked),
                 Input::UnlockAsked(UnlockAsked),
-                Input::AnswerGiven(AnswerGiven),
+                Input::PermissionsAnswered(PermissionsAnswered),
+                Input::ClarifyAnswered(ClarifyAnswered),
+                Input::InformAnswered(InformAnswered),
+                Input::UnlockAnswered(UnlockAnswered),
                 Input::RunEnded(RunEnded),
             ] {
                 let step = PauseRequests::transition(state.clone(), input.clone());
@@ -413,8 +614,8 @@ mod tests {
                     "{from_name} + {input_name} -> {to} is not an allowed move"
                 );
                 assert!(
-                    !refused,
-                    "no row refuses: {from_name} + {input_name}"
+                    !refused || to == from_name,
+                    "a refusal must leave the state in place: {from_name} + {input_name}"
                 );
             }
         }
@@ -426,7 +627,10 @@ mod tests {
             Input::ClarifyAsked(_) => "ClarifyAsked",
             Input::InformAsked(_) => "InformAsked",
             Input::UnlockAsked(_) => "UnlockAsked",
-            Input::AnswerGiven(_) => "AnswerGiven",
+            Input::PermissionsAnswered(_) => "PermissionsAnswered",
+            Input::ClarifyAnswered(_) => "ClarifyAnswered",
+            Input::InformAnswered(_) => "InformAnswered",
+            Input::UnlockAnswered(_) => "UnlockAnswered",
             Input::RunEnded(_) => "RunEnded",
         }
     }
@@ -475,6 +679,15 @@ mod tests {
                 (
                     "built-unlock-pause.jsonl",
                     &[(0, "Idle"), (2, "AwaitingSandboxUnlock")],
+                ),
+                (
+                    "built-unlock-answered-permission-open.jsonl",
+                    &[
+                        (0, "Idle"),
+                        (2, "AwaitingSandboxUnlock"),
+                        (3, "Idle"),
+                        (4, "AwaitingPermission"),
+                    ],
                 ),
                 ("session-s1d887e7b.jsonl", idle),
                 ("session-s3953b425.jsonl", idle),
@@ -604,6 +817,20 @@ mod tests {
                         scope: pb::Scope::Once as i32,
                     }]),
                     events::run_complete(pb::RunComplete::default()),
+                ],
+            ),
+            (
+                "built-unlock-answered-permission-open",
+                vec![
+                    events::session_start("sbuilt5".into(), None, None, false),
+                    events::sandbox_unlock(&[unlock_item("u1")]),
+                    events::sandbox_unlock_reply(&[pb::SandboxUnlockReplyItem {
+                        id: "u1".into(),
+                        decision: pb::Decision::Allow as i32,
+                        scope: pb::Scope::Once as i32,
+                        resource: None,
+                    }]),
+                    events::permissions(&[permission_item("p1")]),
                 ],
             ),
         ];
