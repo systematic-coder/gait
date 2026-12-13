@@ -260,148 +260,15 @@ fn feedback_text(outcome: &HandOutcome) -> String {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_sealed_shell_cannot_read_a_name_denied_file_at_any_depth() {
-    let f = Fixture::new();
-    let nested = f.codebase.path().join("a/b/c");
-    std::fs::create_dir_all(&nested).unwrap();
-    // Created BEFORE the call: this is the pre-existing-secret case the
-    // name-deny walk (Linux) / SBPL regex (macOS) must cover.
-    std::fs::write(nested.join(".env"), "MARKER-NESTED-SECRET").unwrap();
-    std::fs::write(nested.join("ok.txt"), "PLAIN-NESTED").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-    let denied = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat a/b/c/.env", "reason": "name deny at depth", "cwd": "."}),
-        true,
-    );
-    let text = feedback_text(&denied);
-    let output = f.spooled("shell");
-    assert!(
-        text.contains("[exit 1]"),
-        "the denied cat must exit 1: {text}"
-    );
-    assert!(
-        !output.contains("MARKER-NESTED-SECRET"),
-        "a nested .env leaked through the sealed shell: {output}"
-    );
-    assert!(
-        output.contains("Permission denied") || output.contains("Operation not permitted"),
-        "the denial should surface as a filesystem error, got: {output}"
-    );
-    // Control: a sibling file with a non-denied name is still readable.
-    let allowed = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat a/b/c/ok.txt", "reason": "control", "cwd": "."}),
-        true,
-    );
-    assert!(f.spooled("shell").contains("PLAIN-NESTED"), "{allowed:?}");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_sealed_shell_cannot_write_a_suffix_denied_file() {
-    let f = Fixture::new();
-    std::fs::create_dir_all(f.codebase.path().join("x")).unwrap();
-    // Created BEFORE the call: the Linux name-deny walk runs at seal time and
-    // can only deny names that already exist (see the mid-call test). A new
-    // `*.key` created during the call is outside what Linux can enforce.
-    std::fs::write(f.codebase.path().join("x/y.key"), "ORIGINAL-KEY").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"write":["**/*.key"]}}}"#);
-    f.call(
-        "shell",
-        serde_json::json!({"cmd": "printf K > x/y.key", "reason": "suffix deny", "cwd": "."}),
-        true,
-    );
-    assert_eq!(
-        std::fs::read_to_string(f.codebase.path().join("x/y.key")).unwrap(),
-        "ORIGINAL-KEY",
-        "the denied *.key write went through"
-    );
-    // Control: a sibling with a different suffix writes fine.
-    f.call(
-        "shell",
-        serde_json::json!({"cmd": "printf T > out/y.txt", "reason": "control", "cwd": "."}),
-        true,
-    );
-    assert!(
-        f.codebase.path().join("out/y.txt").exists(),
-        "the control write must succeed"
-    );
-}
-
-#[test]
-fn a_sealed_shell_honours_a_single_segment_wildcard_deny() {
-    let mut f = Fixture::new();
-    // A throwaway HOME holding a first-level and a nested auth.json plus a
-    // control file the deny must not cover.
-    let home = tempfile::tempdir().unwrap();
-    let gait_a = home.path().join(".gait-a");
-    let gait_b = home.path().join(".gait-a/other");
-    std::fs::create_dir_all(&gait_b).unwrap();
-    std::fs::write(gait_a.join("auth.json"), "MARKER-TOP-AUTH").unwrap();
-    std::fs::write(gait_b.join("auth.json"), "MARKER-NESTED-AUTH").unwrap();
-    std::fs::write(
-        home.path().join(".gait-a/open.txt"),
-        "MARKER-WILDCARD-CONTROL",
-    )
-    .unwrap();
-    f.fixed_home = Some(home.path().to_path_buf());
-    f.config(r#"{"sandbox":{"deny":{"read":["~/.gait-*/auth.json"]}}}"#);
-    let denied = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat $HOME/.gait-a/auth.json", "reason": "tilde glob deny", "cwd": "."}),
-        true,
-    );
-    let text = feedback_text(&denied);
-    assert!(
-        !text.contains("MARKER-TOP-AUTH"),
-        "the first-level auth.json leaked through the sealed shell: {text}"
-    );
-    // The single-segment `*` never crosses a `/`: the nested auth.json stays
-    // readable (a documented gap of the single-segment shape).
-    let nested = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat $HOME/.gait-a/other/auth.json", "reason": "wildcard nested", "cwd": "."}),
-        true,
-    );
-    let nested_text = feedback_text(&nested);
-    assert!(
-        !nested_text.contains("[exit 1]"),
-        "the nested auth.json must NOT be denied (a single-segment `*` does not cross a `/`): {nested_text}"
-    );
-    assert!(
-        f.spooled("shell").contains("MARKER-NESTED-AUTH"),
-        "{nested_text}"
-    );
-    // Control: a file in the same denied directory tree whose NAME the deny
-    // does not cover stays readable.
-    let control = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat $HOME/.gait-a/open.txt", "reason": "wildcard control", "cwd": "."}),
-        true,
-    );
-    let control_text = feedback_text(&control);
-    assert!(
-        !control_text.contains("[exit 1]"),
-        "the uncovered control file must stay readable: {control_text}"
-    );
-    assert!(
-        f.spooled("shell").contains("MARKER-WILDCARD-CONTROL"),
-        "{control_text}"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_sealed_grep_cannot_read_a_name_denied_file() {
+fn a_sealed_grep_skips_a_denied_file() {
     let f = Fixture::new();
     let nested = f.codebase.path().join("a/b");
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join(".env"), "MARKER-GREP-SECRET").unwrap();
     std::fs::write(f.codebase.path().join("plain.txt"), "PLAIN-GREP-CONTENT").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-    // Through the grep TOOL: the sealed grep walks the read side and carves
-    // the name-denied file out of its scope before rg ever runs.
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/a/b/.env"]}}}"#);
+    // Through the grep TOOL: the seal carves the denied file out of the
+    // read scope before rg ever runs, so grep skips it and says so.
     let outcome = f.call(
         "grep",
         serde_json::json!({"pattern": "MARKER-GREP-SECRET|PLAIN-GREP-CONTENT", "path": "."}),
@@ -415,7 +282,7 @@ fn a_sealed_grep_cannot_read_a_name_denied_file() {
     );
     assert!(
         !output.contains("MARKER-GREP-SECRET") && !text.contains("MARKER-GREP-SECRET"),
-        "the grep tool must not surface the name-denied file's content: {output}"
+        "the grep tool must not surface the denied file's content: {output}"
     );
 }
 
@@ -431,10 +298,10 @@ fn a_sealed_shell_can_list_a_directory_that_holds_a_denied_file() {
     std::fs::write(f.codebase.path().join(".env"), "MARKER-LIST-SECRET").unwrap();
     std::fs::write(locked.join("inner"), "MARKER-INNER-SECRET").unwrap();
     std::fs::write(f.codebase.path().join("out/keep"), "PLAIN").unwrap();
-    // Two denies: the `**/.env` name deny (a FILE beneath the root) and the
-    // `locked` DIRECTORY, so both carve shapes are covered.
+    // Two denies: the `.env` file (a FILE beneath the root) and the `locked`
+    // DIRECTORY, so both carve shapes are covered.
     f.config(
-        r#"{"sandbox":{"deny":{"read":["**/.env", "$CODEBASE/locked"], "write":["**/.env"]}}}"#,
+        r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env", "$CODEBASE/locked"], "write":["$CODEBASE/.env"]}}}"#,
     );
     // `ls -a` at the root lists names including .env and the denied dir.
     let listing = f.call(
@@ -513,7 +380,7 @@ fn a_sealed_shell_cannot_create_a_file_in_a_directory_that_holds_a_denied_file()
     std::fs::write(f.codebase.path().join(".env"), "MARKER-SECRET").unwrap();
     std::fs::write(f.codebase.path().join("sibling.txt"), "PLAIN").unwrap();
     std::fs::create_dir_all(f.codebase.path().join("out")).unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"], "write":["**/.env"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"], "write":["$CODEBASE/.env"]}}}"#);
     // touch at the root fails.
     let touch = f.call(
         "shell",
@@ -590,48 +457,8 @@ fn a_sealed_shell_cannot_create_a_file_in_a_directory_that_holds_a_denied_file()
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_secret_created_during_one_shell_call_is_not_denied_in_that_call_but_is_in_the_next() {
-    // Pins the documented limit: the Linux name-deny walk runs at seal time,
-    // before the command, so a file created mid-call is read in that call
-    // and denied from the next call on. macOS denies it at open time (SBPL).
-    let f = Fixture::new();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-    let secret = f.codebase.path().join(".env");
-    let first = f.call(
-        "shell",
-        serde_json::json!({"cmd": "printf MARKER-MIDCALL > .env && cat .env", "reason": "mid-call secret, same call", "cwd": "."}),
-        true,
-    );
-    assert!(
-        f.spooled("shell").contains("MARKER-MIDCALL"),
-        "the documented in-call limit: the file created during the call is readable in that call: {first:?}"
-    );
-    assert!(secret.exists());
-    let second = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat .env", "reason": "mid-call secret, next call", "cwd": "."}),
-        true,
-    );
-    let text = feedback_text(&second);
-    let output = f.spooled("shell");
-    assert!(
-        text.contains("[exit 1]"),
-        "the denied cat must exit 1: {text}"
-    );
-    assert!(
-        !output.contains("MARKER-MIDCALL"),
-        "the same secret must be denied in the next call: {output}"
-    );
-    assert!(
-        output.contains("Permission denied") || output.contains("Operation not permitted"),
-        "the next-call denial should surface as a filesystem error, got: {output}"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
 fn a_hard_link_made_before_the_call_exposes_the_denied_inode_under_all_its_names() {
-    // Pins the hard-link limit of the Linux name-deny walk. Landlock keys on
+    // Pins the hard-link limit of an exact-path deny. Landlock keys on
     // the inode: a hard link made before the seal is an ordinary file in the
     // granted tree, so the same inode is readable under every name, including
     // the denied one. The direct name is therefore NOT asserted denied here.
@@ -645,7 +472,7 @@ fn a_hard_link_made_before_the_call_exposes_the_denied_inode_under_all_its_names
         f.codebase.path().join("copy"),
     )
     .unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"]}}}"#);
     // The hard link made before the seal, under another name, reads back the
     // denied inode.
     let linked = f.call(
@@ -667,11 +494,11 @@ fn a_hard_link_made_before_the_call_exposes_the_denied_inode_under_all_its_names
 #[cfg(target_os = "linux")]
 #[test]
 fn a_hard_link_cannot_be_created_inside_a_sealed_call() {
-    // The sealed shell cannot make a hard link to a name-denied file: the
+    // The sealed shell cannot make a hard link to a denied file: the
     // `ln` is refused and no link appears on disk.
     let f = Fixture::new();
     std::fs::write(f.codebase.path().join(".env"), "MARKER-HARDLINK-SECRET").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"]}}}"#);
     let outcome = f.call(
         "shell",
         serde_json::json!({"cmd": "ln .env copy2 && echo LINKED", "reason": "hard-link refusal", "cwd": "."}),
@@ -680,7 +507,7 @@ fn a_hard_link_cannot_be_created_inside_a_sealed_call() {
     let text = feedback_text(&outcome);
     assert!(
         !f.codebase.path().join("copy2").exists(),
-        "a sealed ln must not create a link to a name-denied file: {text}"
+        "a sealed ln must not create a link to a denied file: {text}"
     );
     assert!(
         !f.spooled("shell").contains("LINKED"),
@@ -688,130 +515,13 @@ fn a_hard_link_cannot_be_created_inside_a_sealed_call() {
     );
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn a_symlink_cannot_be_used_to_reach_a_name_denied_file() {
-    // The name-deny walk never follows symlinks: a link whose TARGET name
-    // would match the deny is not denied (and the walk does not descend into
-    // linked directories). A link whose OWN name matches is denied by name.
-    let f = Fixture::new();
-    let outside = tempfile::tempdir().unwrap();
-    let outside_real = outside.path().canonicalize().unwrap();
-    std::fs::write(outside_real.join(".env"), "MARKER-LINKED-SECRET").unwrap();
-    std::fs::create_dir_all(f.codebase.path().join("sub")).unwrap();
-    // A directory symlink whose target contains a matching name: not followed.
-    std::os::unix::fs::symlink(&outside_real, f.codebase.path().join("sub/link")).unwrap();
-    // A link whose own name matches the deny: denied by name.
-    std::os::unix::fs::symlink(
-        outside_real.join(".env"),
-        f.codebase.path().join("sub/.env"),
-    )
-    .unwrap();
-    // An ordinary file whose own name matches: denied by name.
-    std::fs::create_dir_all(f.codebase.path().join("plain")).unwrap();
-    std::fs::write(f.codebase.path().join("plain/.env"), "MARKER-REAL-SECRET").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-
-    // The plain matching file is denied.
-    let direct = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat plain/.env", "reason": "walk symlink, direct", "cwd": "."}),
-        true,
-    );
-    assert!(
-        !f.spooled("shell").contains("MARKER-REAL-SECRET"),
-        "a plain matching file must be denied: {direct:?}"
-    );
-
-    // The matching-named SYMLINK is denied by its own name...
-    let named_link = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat sub/.env", "reason": "walk symlink, named link", "cwd": "."}),
-        true,
-    );
-    let named_text = feedback_text(&named_link);
-    assert!(
-        !f.spooled("shell").contains("MARKER-LINKED-SECRET"),
-        "a symlink named like the deny must be denied: {named_text}"
-    );
-    assert!(
-        named_text.contains("[exit 1]"),
-        "the named-link cat must exit 1: {named_text}"
-    );
-
-    // The walk never follows symlinks (no loop, no escape), and Landlock
-    // resolves the real inode: the same target reached through the directory
-    // link `sub/link/.env` must not print the secret either.
-    let through_link = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat sub/link/.env", "reason": "walk symlink, through dir link", "cwd": "."}),
-        true,
-    );
-    let link_text = feedback_text(&through_link);
-    // Observed exit 1 here (the fixture's read_all grant does not reach the
-    // link's target outside the codebase). Assert only that the secret is never
-    // printed: a symlink must not be usable to reach a name-denied file.
-    assert!(
-        !f.spooled("shell").contains("MARKER-LINKED-SECRET"),
-        "a symlink must not reach a name-denied file: {link_text}"
-    );
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_denied_name_is_matched_case_sensitively_on_linux() {
-    // On a case-sensitive filesystem the deny glob matches exactly the
-    // configured case: `.env` is denied, `.ENV` is not (on a case-insensitive
-    // filesystem both spellings are the same file, which the sandbox layer
-    // handles via resolved-path matching; this test pins the sensitive case).
-    let f = Fixture::new();
-    // Probe: if this filesystem is case-insensitive, skip (macOS-style FS).
-    let probe = f.codebase.path().join("probe");
-    std::fs::write(&probe, b"").unwrap();
-    if f.codebase.path().join("PROBE").exists() {
-        return;
-    }
-    std::fs::write(f.codebase.path().join(".env"), "MARKER-CASE-SECRET").unwrap();
-    std::fs::write(f.codebase.path().join(".ENV"), "MARKER-CASE-OPEN").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
-    let denied = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat .env", "reason": "case sensitivity, denied case", "cwd": "."}),
-        true,
-    );
-    let denied_text = feedback_text(&denied);
-    assert!(
-        denied_text.contains("[exit 1]"),
-        "the exactly-matching name must be denied: {denied_text}"
-    );
-    assert!(
-        !f.spooled("shell").contains("MARKER-CASE-SECRET"),
-        "{denied_text}"
-    );
-    let allowed = f.call(
-        "shell",
-        serde_json::json!({"cmd": "cat .ENV", "reason": "case sensitivity, other case", "cwd": "."}),
-        true,
-    );
-    let allowed_text = feedback_text(&allowed);
-    assert!(
-        !allowed_text.contains("[exit 1]"),
-        "a different-case spelling must NOT be denied on a case-sensitive filesystem: {allowed_text}"
-    );
-    assert!(
-        f.spooled("shell").contains("MARKER-CASE-OPEN"),
-        "{allowed_text}"
-    );
-}
-
 #[cfg(target_os = "macos")]
 #[test]
 fn a_write_of_a_denied_name_is_refused_on_macos() {
     // SBPL denies read AND write for a read deny: `printf > .env` is refused
-    // at open time, even for a file that does not exist yet (kernel-level
-    // enforcement, no seal-time walk needed).
+    // at open time (kernel-level enforcement, at the exact denied path).
     let f = Fixture::new();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"]}}}"#);
     let outcome = f.call(
         "shell",
         serde_json::json!({"cmd": "printf MARKER-MIDCALL > .env", "reason": "write of denied name, macOS", "cwd": "."}),
@@ -1223,7 +933,7 @@ fn a_sealed_shell_read_of_a_name_denied_file_names_the_pattern() {
     // The absolute path: a relative path in the output is not claimed.
     let secret = f.codebase.path().join(".env");
     std::fs::write(&secret, "MARKER-NAMED-SECRET").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["**/.env"]}}}"#);
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"]}}}"#);
     let outcome = f.call(
         "shell",
         serde_json::json!({
@@ -1242,7 +952,7 @@ fn a_sealed_shell_read_of_a_name_denied_file_names_the_pattern() {
     assert_eq!(denied.dimension, "read", "{denied:?}");
     assert_eq!(
         denied.matched_deny_pattern.as_deref(),
-        Some("**/.env"),
+        Some(secret.to_string_lossy().as_ref()),
         "{denied:?}"
     );
 }
