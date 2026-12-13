@@ -134,7 +134,7 @@ code-only undo (`/uc`) the next message you send carries a one-line note
 
 - `/new` — Start a fresh session (aliases: /n)
 - `/undo [N]` — Restore code + transcript to the end of turn N (no N: list turns) (aliases: /u)
-- `/unlock [once|session|global|agent]` — Unlock a held session
+- `/unlock [once|session|global|agent] [1-9]` — Unlock a held session
 
 Commands: `sessions`
 
