@@ -158,10 +158,12 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
     };
     let mut write = carve_roots(&scope.writable, &write_denies, Rights::ReadWrite);
     // A write allow inside a write deny keeps its own rule (the carve above
-    // drops everything under a deny). Only allows that exist get a rule.
+    // drops everything under a deny). Only allows that exist get a rule; each
+    // is resolved through the one resolver ([`resolve_links`]), or kept
+    // as-written when it cannot be resolved.
     let existing = |ps: &[PathBuf]| -> Vec<PathBuf> {
         ps.iter()
-            .filter_map(|p| resolve_links(p))
+            .map(|p| resolve_links(p).unwrap_or_else(|| p.clone()))
             .filter(|p| p.exists())
             .collect()
     };

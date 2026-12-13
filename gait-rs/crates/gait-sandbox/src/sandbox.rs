@@ -1768,9 +1768,10 @@ pub(crate) mod sbpl {
                     writeln!(s, r#"(allow file-read* (subpath "{root}"))"#).unwrap();
                 }
             }
-            // Explicit scope paths (canonicalized by caller or best-effort here).
+            // Explicit scope paths, resolved through the one resolver
+            // ([`resolve_links`]) so the kernel sees the real path.
             for p in &scope.readable {
-                let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
                 writeln!(s, r#"(allow file-read* (subpath "{}"))"#, sbpl_escape(&c)).unwrap();
             }
             // Broad stat/readdir — needed by many tools even when read content is restricted.
@@ -1778,10 +1779,10 @@ pub(crate) mod sbpl {
         }
 
         // Writes (and reads under writable, so tools can read what they write).
-        // Canonicalize writable paths so symlinks in the path (e.g. /var → /private/var
+        // Resolve writable paths so symlinks in the path (e.g. /var → /private/var
         // on macOS) are resolved to the kernel-visible path before embedding in the profile.
         for p in &scope.writable {
-            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
             writeln!(
                 s,
                 r#"(allow file-write* file-read* (subpath "{}"))"#,
@@ -1808,7 +1809,7 @@ pub(crate) mod sbpl {
         // Allows inside a write deny come after every deny (last match wins).
         let canon_all = |ps: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
             ps.iter()
-                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+                .map(|p| super::resolve_links(p).unwrap_or_else(|| p.clone()))
                 .collect()
         };
         let roots = canon_all(&scope.writable);

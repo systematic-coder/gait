@@ -1012,7 +1012,7 @@ mod tests {
     }
 
     #[test]
-    fn classify_denial_by_path_matches_a_subpath() {
+    fn classify_denial_by_path_matches_glob_and_subpath() {
         let deny = DenyPaths {
             paths: vec![PathBuf::from("/ws/repo/.ssh"), PathBuf::from("/ws/repo/.env")],
         };
@@ -1396,14 +1396,8 @@ mod tests {
             local_bind: false,
             // A compromised/buggy brain tries to ship an empty deny to defeat
             // the floor — this must be ignored, not honored.
-            read_deny: Some(ProtoDenyPolicy {
-                subpaths: vec![],
-                globs: vec![],
-            }),
-            write_deny: Some(ProtoDenyPolicy {
-                subpaths: vec![],
-                globs: vec![],
-            }),
+            read_deny: Some(ProtoDenyPolicy::default()),
+            write_deny: Some(ProtoDenyPolicy::default()),
         };
         let impulse = Impulse {
             tool: "read".into(),

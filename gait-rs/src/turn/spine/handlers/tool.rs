@@ -1449,7 +1449,7 @@ mod tests {
         // The hand rebuilds its deny floor from its own gait.jsonc, not the wire.
         std::fs::write(
             ws.path().join("gait.jsonc"),
-            r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked/**"]}}}"#,
+            r#"{"sandbox":{"deny":{"write":["$CODEBASE/locked"]}}}"#,
         )
         .unwrap();
         let locked = ws.path().join("locked");
