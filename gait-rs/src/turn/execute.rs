@@ -1566,6 +1566,36 @@ mod classify_gate_tests {
     }
 
     #[tokio::test]
+    async fn a_permission_request_with_a_repeated_item_id_fails_the_turn() {
+        let fx = fixture();
+        let fake = FakeClassifier::approving();
+        let env = env_from(&fx, None, &fake);
+        let mut state = bare_state();
+        let persist = unsealed(&fx);
+        // Two gated calls with one id make a request with two items of that id.
+        let error = run_tools(
+            &env,
+            &mut state,
+            &persist,
+            0,
+            String::new(),
+            vec![gate_tool_call(), gate_tool_call()],
+            vec![],
+        )
+        .await
+        .err()
+        .expect("the turn must fail, not continue with the calls unresolved");
+        assert!(error.to_string().contains("repeat an id"), "{error}");
+        let events = fx.emitter.take_buffer();
+        assert!(
+            !events.iter().any(|event| matches!(&event.body,
+                Some(crate::proto::gait::log::v1::event::Body::Payload(p))
+                    if matches!(&p.kind, Some(crate::proto::gait::log::v1::payload::Kind::Permissions(_))))),
+            "no permission request is recorded"
+        );
+    }
+
+    #[tokio::test]
     async fn a_cancelled_turn_starts_no_tool() {
         let fx = fixture();
         let fake = FakeClassifier::approving();
