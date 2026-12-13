@@ -132,6 +132,8 @@ gait-state = { path = "crates/gait-state", features = ["testing"] }
 gait-repl = { path = "crates/gait-repl", features = ["dev-harness"] }
 concord-telemetry = { workspace = true, features = ["testing"] }
 state-graph-diagram = { workspace = true }
+syn = { version = "2", features = ["full", "visit"] }
+proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [[bin]]
 name = "mock_brain"

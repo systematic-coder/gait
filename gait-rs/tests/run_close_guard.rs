@@ -1,222 +1,742 @@
-//! A structural guard: the run-closing event builds — `run_complete`,
-//! `run_cancelled`, `run_failed`, their payload literals, and their
-//! `Kind::…(pb::…)` builds — are made only from `close_run` (the ONE owner of
-//! the run-closing block, in `run_machine.rs`). Allowed exceptions: their
-//! definitions in the events module, and callers inside `#[cfg(test)]` code.
-//! A failure names the offending file and line.
+//! A structural guard over the whole workspace's sources (no harness state).
+//!
+//! The run-closing payload kinds — `RunComplete`, `RunCancelled`,
+//! `RunFailed` — and their constructor fns (`run_complete`, `run_cancelled`,
+//! `run_failed`) may only be BUILT from `close_run` (and `run_failed_event`)
+//! in `src/turn/run_machine.rs`, or from the constructors' own definitions in
+//! `crates/gait-state/src/proto/events.rs`. Reading one — a match arm, a
+//! pattern, a type annotation — is fine anywhere.
+//!
+//! The scan is syntactic (syn 2): a closing kind appearing as an expression
+//! (struct literal, call, path) is a build; every pattern and type position
+//! is a read. Test code is decided by walking the module tree from each
+//! crate's roots (`#[cfg(test)]` items transitively, `tests/` directories),
+//! never by file-name guesses.
 
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use syn::spanned::Spanned;
 
-/// The directories that hold this workspace's Rust sources.
-fn source_roots() -> Vec<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    vec![root.join("src"), root.join("crates")]
+// -- scan (pure, over source text) -------------------------------------------
+
+/// Closing payload kinds and their constructor fns, by final path segment.
+fn closing_kind(segment: &str) -> bool {
+    matches!(segment, "RunComplete" | "RunCancelled" | "RunFailed")
 }
 
-fn is_rs(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()) == Some("rs")
+fn closing_ctor(segment: &str) -> bool {
+    matches!(segment, "run_complete" | "run_cancelled" | "run_failed")
 }
 
-/// A `path_label` names a test module when its file stem is `tests` or ends
-/// in `_tests` (e.g. `permissions_invariant_tests.rs`) — such a file is
-/// included through a `#[cfg(test)] mod …;` in its parent, so all of it is
-/// test code.
-fn path_label_is_test_module(path_label: &str) -> bool {
-    let name = path_label.rsplit('/').next().unwrap_or(path_label);
-    let stem = name.strip_suffix(".rs").unwrap_or(name);
-    stem == "tests" || stem.ends_with("_tests")
+/// Resolve a written path's final segment through the file's `use` renames:
+/// a bare identifier that a `use ... as ...` bound to a closing name counts.
+fn segment_is_closing(imports: &HashMap<String, String>, segment: &str) -> bool {
+    closing_kind(segment)
+        || closing_ctor(segment)
+        || imports
+            .get(segment)
+            .is_some_and(|canonical| closing_kind(canonical) || closing_ctor(canonical))
 }
 
-/// Line counts of `{` minus `}` in a line (rough, enough for guard depth).
-fn brace_delta(line: &str) -> isize {
-    line.chars().filter(|c| *c == '{').count() as isize
-        - line.chars().filter(|c| *c == '}').count() as isize
+fn last_segment(path: &syn::Path) -> Option<String> {
+    path.segments.last().map(|s| s.ident.to_string())
 }
 
-/// True when the line opens a test region: an attribute starting
-/// `#[cfg(test)]` or `#[cfg(all(test` (covers `#[cfg(all(test, …))]`).
-fn opens_cfg_test(line: &str) -> bool {
-    let trimmed = line.trim_start();
-    trimmed.starts_with("#[cfg(test)]") || trimmed.starts_with("#[cfg(all(test")
+/// The 1-based line of a span, for violation reports.
+fn line_of(span: proc_macro2::Span) -> usize {
+    span.start().line
 }
 
-/// The 1-based line numbers that BUILD a run-closing payload: the
-/// constructors `run_complete(` / `run_cancelled(` / `run_failed(`; the
-/// payload struct LITERALS `pb::RunComplete {` etc. (but not a type after
-/// `->` or `:`, which is a type, not a literal); and the builds
-/// `Kind::RunComplete(pb::` etc. A bare `Kind::RunComplete(` or a `match`
-/// arm is a reader, not a builder, and is not flagged.
-fn closing_build_lines(source: &str) -> Vec<usize> {
-    let mut hits = Vec::new();
-    for (idx, line) in source.lines().enumerate() {
-        let text = line.trim();
-        if text.starts_with("//") {
-            continue;
-        }
-        let mut build = false;
-        for ctor in ["run_complete(", "run_cancelled(", "run_failed("] {
-            if line.contains(ctor) {
-                build = true;
+/// Inclusive (start_line, end_line) of each item whose attributes mark it as
+/// a cfg(test)-shaped gate, recursively.
+fn cfg_test_regions(items: &[syn::Item], lines: &[&str]) -> Vec<(usize, usize)> {
+    fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
+        match expr {
+            syn::Expr::Paren(inner) => expr_is_cfg_test(&inner.expr),
+            syn::Expr::Binary(bin) => {
+                matches!(bin.op, syn::BinOp::And(_))
+                    && (expr_is_cfg_test(&bin.left) || expr_is_cfg_test(&bin.right))
             }
-        }
-        for payload in ["pb::RunComplete {", "pb::RunCancelled {", "pb::RunFailed {"] {
-            let Some(at) = line.find(payload) else {
-                continue;
-            };
-            // A type annotation or return type is not a literal. (Note: a
-            // trailing `|` is NOT exempt — a closure body like
-            // `.map(|_| pb::RunFailed { .. })` builds a literal.)
-            let before = line[..at].trim_end();
-            let type_position = before.ends_with("->") || before.ends_with(':');
-            if !type_position {
-                build = true;
+            syn::Expr::Call(call) => {
+                let syn::Expr::Path(p) = &*call.func else {
+                    return false;
+                };
+                let segments: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                segments.len() == 2 && segments[0] == "all" && segments[1] == "test"
             }
-        }
-        for kind in [
-            "Kind::RunComplete(pb::",
-            "Kind::RunCancelled(pb::",
-            "Kind::RunFailed(pb::",
-        ] {
-            if line.contains(kind) {
-                build = true;
-            }
-        }
-        if build {
-            hits.push(idx + 1);
+            syn::Expr::Path(p) => p.path.is_ident("test"),
+            _ => false,
         }
     }
-    hits
-}
-
-/// The bodies of exactly two functions of `run_machine.rs` — `close_run` and
-/// `run_failed_event` — as inclusive (start, end) line ranges, each from its
-/// `fn` line to its matching brace.
-fn allowed_fn_bodies(source: &str) -> Vec<(usize, usize)> {
-    let lines: Vec<&str> = source.lines().collect();
-    let mut allowed = Vec::new();
-    let mut idx = 0usize;
-    while idx < lines.len() {
-        let line = lines[idx].trim_start();
-        let signature = line.starts_with("fn ") || line.starts_with("pub(crate) fn ");
-        let allowed_name = line.contains("fn close_run(") || line.contains("fn run_failed_event(");
-        if signature && allowed_name {
-            let mut depth: isize = 0;
-            let mut seen_open = false;
-            let mut end = idx;
-            for (j, l) in lines.iter().enumerate().skip(idx) {
-                depth += brace_delta(l);
-                if l.contains('{') {
-                    seen_open = true;
-                }
-                end = j;
-                if seen_open && depth <= 0 {
-                    break;
+    fn attr_is_cfg_test(attr: &syn::Attribute) -> bool {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let Ok(nested) = attr.parse_args_with(<syn::Expr as syn::parse::Parse>::parse) else {
+            return false;
+        };
+        expr_is_cfg_test(&nested)
+    }
+    fn item_attrs(item: &syn::Item) -> &[syn::Attribute] {
+        match item {
+            syn::Item::Const(i) => &i.attrs,
+            syn::Item::Enum(i) => &i.attrs,
+            syn::Item::Fn(i) => &i.attrs,
+            syn::Item::Impl(i) => &i.attrs,
+            syn::Item::Mod(i) => &i.attrs,
+            syn::Item::Static(i) => &i.attrs,
+            syn::Item::Struct(i) => &i.attrs,
+            syn::Item::Trait(i) => &i.attrs,
+            syn::Item::Type(i) => &i.attrs,
+            syn::Item::Union(i) => &i.attrs,
+            syn::Item::Use(i) => &i.attrs,
+            syn::Item::Macro(i) => &i.attrs,
+            _ => &[],
+        }
+    }
+    fn walk(items: &[syn::Item], lines: &[&str], out: &mut Vec<(usize, usize)>) {
+        for item in items {
+            let test_attr = item_attrs(item)
+                .iter()
+                .any(|a| attr_is_cfg_test(a) || a.path().is_ident("test"));
+            if test_attr {
+                out.push(item_span(item, lines));
+            }
+            if let syn::Item::Mod(m) = item {
+                if !test_attr {
+                    if let Some((_, content)) = &m.content {
+                        walk(content, lines, out);
+                    }
                 }
             }
-            allowed.push((idx + 1, end + 1));
-            idx = end + 1;
-            continue;
         }
-        idx += 1;
     }
-    allowed
+    let mut out = Vec::new();
+    walk(items, lines, &mut out);
+    out
 }
 
-/// True when `line_no` sits inside a test region of `text`: a line opening a
-/// `#[cfg(test)]` / `#[cfg(all(test, …))]` attribute appeared above it, and
-/// the attributed item has not ended yet — its matching close brace, or for a
-/// brace-less item (e.g. `#[cfg(test)] mod tests;`) its `;`.
-fn inside_cfg_test(text: &str, line_no: usize) -> bool {
+/// Inclusive (start, end) 1-based lines of an item. Fallback spans from
+/// string parsing report start == end, so the end line is found by brace
+/// counting from the start line.
+fn item_span_end(start: usize, lines: &[&str]) -> usize {
     let mut depth: isize = 0;
-    // `Some(level)` = a test region opened while the file was at that brace
-    // depth; the region covers the whole attributed item.
-    let mut region: Option<isize> = None;
-    for (idx, line) in text.lines().enumerate() {
-        let current = idx + 1;
-        let trimmed = line.trim();
-        if opens_cfg_test(trimmed) {
-            region = Some(depth);
+    let mut seen_open = false;
+    for (idx, line) in lines.iter().enumerate().skip(start.saturating_sub(1)) {
+        depth += line.chars().filter(|c| *c == '{').count() as isize;
+        depth -= line.chars().filter(|c| *c == '}').count() as isize;
+        if line.contains('{') {
+            seen_open = true;
         }
-        let before = depth;
-        depth += brace_delta(line);
-        if let Some(level) = region {
-            let braceless_end = before == level && trimmed.ends_with(';');
-            // A braced item ends when a closing brace brings the depth back
-            // to (or below) the level the file had at the attribute.
-            let braced_end = line.contains('}') && depth <= level;
-            if braceless_end || braced_end {
-                region = None;
+        if seen_open && depth <= 0 {
+            return idx + 1;
+        }
+    }
+    lines.len()
+}
+
+fn item_span(item: &syn::Item, lines: &[&str]) -> (usize, usize) {
+    let span = syn::spanned::Spanned::span(item);
+    let start = span.start().line;
+    let end = span.end().line;
+    if end >= start {
+        (start, end)
+    } else {
+        (start, item_span_end(start, lines))
+    }
+}
+
+/// The file's non-glob `use` bindings: local name -> canonical final segment.
+fn collect_imports(file: &syn::File) -> HashMap<String, String> {
+    let mut map = HashMap::new();
+    fn walk_tree(map: &mut HashMap<String, String>, tree: &syn::UseTree) {
+        match tree {
+            syn::UseTree::Path(p) => walk_tree(map, &p.tree),
+            syn::UseTree::Name(n) => {
+                map.insert(n.ident.to_string(), n.ident.to_string());
+            }
+            syn::UseTree::Rename(r) => {
+                map.insert(r.rename.to_string(), r.ident.to_string());
+            }
+            syn::UseTree::Glob(_) => {} // glob-free imports only
+            syn::UseTree::Group(g) => {
+                for inner in &g.items {
+                    walk_tree(map, inner);
+                }
             }
         }
-        if current >= line_no {
-            break;
+    }
+    fn walk_items(map: &mut HashMap<String, String>, items: &[syn::Item]) {
+        for item in items {
+            match item {
+                syn::Item::Use(u) => walk_tree(map, &u.tree),
+                syn::Item::Mod(m) => {
+                    if let Some((_, content)) = &m.content {
+                        walk_items(map, content);
+                    }
+                }
+                _ => {}
+            }
         }
     }
-    region.is_some()
+    walk_items(&mut map, &file.items);
+    map
 }
 
-/// The pure scan: every run-closing build outside the allowed places, named
-/// with `path_label` (a path whose SUFFIX is compared, e.g.
-/// `src/turn/run_machine.rs`, `crates/gait-state/src/proto/events.rs`).
-fn violations_in(path_label: &str, source: &str) -> Vec<String> {
-    let in_events_module = path_label.ends_with("crates/gait-state/src/proto/events.rs");
-    let in_run_machine = path_label.ends_with("src/turn/run_machine.rs");
-    let allowed_regions = if in_run_machine {
-        allowed_fn_bodies(source)
+/// The whole scan over one file's source. `path_label` names the file in
+/// reports; `is_test_file` comes from the module walk (never from the name).
+fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<String> {
+    // Pure test snippets are wrapped as a fn body so syn sees items; the
+    // wrap adds ONE leading line, which reporting offsets back out.
+    let is_snippet = syn::parse_str::<syn::File>(source).is_err();
+    let file_source = if is_snippet {
+        format!("fn __wrap() {{ {source}\n}}")
     } else {
-        Vec::new()
+        source.to_string()
     };
+    let line_offset = if is_snippet { 1 } else { 0 };
+    let parsed: syn::File = match syn::parse_str(&file_source) {
+        Ok(f) => f,
+        Err(_) => return Vec::new(), // not Rust / not ours to judge
+    };
+    let in_events = path_label.ends_with("crates/gait-state/src/proto/events.rs");
+    let in_run_machine = path_label.ends_with("src/turn/run_machine.rs");
+    let lines: Vec<&str> = file_source.lines().collect();
 
-    let mut bad = Vec::new();
-    for line_no in closing_build_lines(source) {
-        // The constructor definitions in the events module.
-        if in_events_module {
-            continue;
+    // Allowed regions in run_machine.rs: the TOP-LEVEL `fn close_run` and
+    // `fn run_failed_event` only — a nested module's same-named fn is not an
+    // allowed place.
+    let mut allowed: Vec<(usize, usize)> = Vec::new();
+    if in_run_machine {
+        for item in &parsed.items {
+            if let syn::Item::Fn(f) = item {
+                if f.sig.ident == "close_run" || f.sig.ident == "run_failed_event" {
+                    let (s, e) = item_span(item, &lines);
+                    allowed.push((s - line_offset, e - line_offset));
+                }
+            }
         }
-        // In run_machine.rs, only the `close_run` and `run_failed_event`
-        // bodies may build.
-        if allowed_regions
-            .iter()
-            .any(|(start, end)| line_no >= *start && line_no <= *end)
-        {
-            continue;
-        }
-        // Test callers are allowed.
-        if path_label_is_test_module(path_label) || inside_cfg_test(source, line_no) {
-            continue;
-        }
-        bad.push(format!(
-            "{path_label}:{line_no}: run-closing event build outside `close_run`"
-        ));
     }
-    bad
+
+    // Constructor definitions in events.rs: their own bodies are allowed.
+    let mut ctor_bodies: Vec<(usize, usize)> = Vec::new();
+    if in_events {
+        for item in &parsed.items {
+            if let syn::Item::Fn(f) = item {
+                if closing_ctor(&f.sig.ident.to_string()) {
+                    let (s, e) = item_span(item, &lines);
+                    ctor_bodies.push((s - line_offset, e - line_offset));
+                }
+            }
+        }
+    }
+
+    let test_regions: Vec<(usize, usize)> = cfg_test_regions(&parsed.items, &lines)
+        .into_iter()
+        .map(|(s, e)| (s - line_offset, e - line_offset))
+        .collect();
+    let imports = collect_imports(&parsed);
+
+    use syn::visit::{self, Visit};
+    struct Scan<'a> {
+        label: &'a str,
+        imports: &'a HashMap<String, String>,
+        is_test_file: bool,
+        test_regions: &'a [(usize, usize)],
+        allowed: &'a [(usize, usize)],
+        ctor_bodies: &'a [(usize, usize)],
+        // (No state field: the narrow `RunResult` allowance is decided per
+        // direct argument, see the `State::{Complete,Cancelled,Failed}`
+        // call handling in visit_expr_call.)
+        // Lines reported are 1-based over the ORIGINAL source; syn's spans
+        // include any synthetic wrap line.
+        line_offset: usize,
+        bad: Vec<String>,
+    }
+
+    impl<'a> Scan<'a> {
+        /// Is this expression, ITSELF, a closing-kind build? Such an
+        /// expression as the direct argument of a
+        /// `run_result::State::{Complete,Cancelled,Failed}` call is the
+        /// narrow `RunResult` allowance.
+        fn direct_closing_build(&self, arg: &syn::Expr) -> bool {
+            match arg {
+                syn::Expr::Struct(e) => segment_is_closing(self.imports, &last_segment(&e.path).unwrap_or_default()),
+                syn::Expr::Path(p) => segment_is_closing(self.imports, &last_segment(&p.path).unwrap_or_default()),
+                syn::Expr::Call(c) => {
+                    let syn::Expr::Path(p) = &*c.func else {
+                        return false;
+                    };
+                    let segments: Vec<String> = p
+                        .path
+                        .segments
+                        .iter()
+                        .map(|s| s.ident.to_string())
+                        .collect();
+                    let last = segments.last().map(String::as_str).unwrap_or("");
+                    let last_is_closing = closing_kind(last) || closing_ctor(last);
+                    let prev_is_closing = segments.len() >= 2
+                        && segment_is_closing(self.imports, &segments[segments.len() - 2]);
+                    last_is_closing || (prev_is_closing && last.chars().next().is_some_and(|c| c.is_lowercase()))
+                }
+                _ => false,
+            }
+        }
+        fn line_is_test(&self, line: usize) -> bool {
+            self.is_test_file
+                || self
+                    .test_regions
+                    .iter()
+                    .any(|(s, e)| line >= *s && line <= *e)
+        }
+        fn in_allowed(&self, line: usize, regions: &[(usize, usize)]) -> bool {
+            regions.iter().any(|(s, e)| line >= *s && line <= *e)
+        }
+        fn flag(&mut self, name: &str, span: proc_macro2::Span) {
+            let line = line_of(span).saturating_sub(self.line_offset);
+            if self.line_is_test(line)
+                || self.in_allowed(line, self.allowed)
+                || self.in_allowed(line, self.ctor_bodies)
+            {
+                return;
+            }
+            let head = format!("{}:{}:", self.label, line);
+            if self.bad.iter().any(|b| b.starts_with(&head)) {
+                return;
+            }
+            self.bad.push(format!(
+                "{}:{}: run-closing `{}` built outside `close_run`",
+                self.label, line, name
+            ));
+        }
+        fn check_closing_path(&mut self, path: &syn::Path) {
+            if let Some(seg) = last_segment(path) {
+                if segment_is_closing(self.imports, &seg) {
+                    let span = path.segments.last().unwrap().ident.span();
+                    self.flag(&seg, span);
+                }
+            }
+        }
+        fn flag_close_run(&mut self, what: &str, span: proc_macro2::Span) {
+            let line = line_of(span).saturating_sub(self.line_offset);
+            if self.label.ends_with("src/turn/run_machine.rs") || self.line_is_test(line) {
+                return;
+            }
+            self.bad
+                .push(format!("{}:{}: `{}` outside `close_run`", self.label, line, what));
+        }
+        fn is_state_ctor_call(func: &syn::Expr) -> bool {
+            let syn::Expr::Path(p) = func else {
+                return false;
+            };
+            // Path segments only — never generic arguments.
+            let segments: Vec<String> = p
+                .path
+                .segments
+                .iter()
+                .map(|s| s.ident.to_string())
+                .collect();
+            segments.len() >= 3
+                && segments[segments.len() - 3] == "run_result"
+                && segments[segments.len() - 2] == "State"
+                && matches!(
+                    segments[segments.len() - 1].as_str(),
+                    "Complete" | "Cancelled" | "Failed"
+                )
+        }
+        /// Raw-token scan for a closing name: fail closed.
+        fn tokens_mention_closing(tokens: &proc_macro2::TokenStream) -> Option<String> {
+            for token in tokens.clone() {
+                if let proc_macro2::TokenTree::Ident(ident) = token {
+                    let name = ident.to_string();
+                    if closing_kind(&name) || closing_ctor(&name) {
+                        return Some(name);
+                    }
+                }
+            }
+            None
+        }
+        /// Scan a macro invocation body. `macro_rules` bodies are tokens;
+        /// `matches!` parses as expr, `,`, multi-pattern, optional guard;
+        /// other macros parse as a comma-separated expression list; a body
+        /// that does not parse and whose tokens mention a closing name is
+        /// FLAGGED (fail closed).
+        fn visit_macro_body(&mut self, mac: &syn::Macro, span: proc_macro2::Span) {
+            if mac.path.is_ident("macro_rules") {
+                if let Some(name) = Self::tokens_mention_closing(&mac.tokens) {
+                    self.flag(&name, span);
+                }
+                return;
+            }
+            if mac.path.is_ident("matches") {
+                let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                    let expr: syn::Expr = input.parse()?;
+                    input.parse::<syn::Token![,]>()?;
+                    let _pats = syn::Pat::parse_multi_with_leading_vert(input)?;
+                    if input.peek(syn::Token![if]) {
+                        input.parse::<syn::Token![if]>()?;
+                        let _guard: syn::Expr = input.parse()?;
+                    }
+                    Ok(expr)
+                });
+                match parsed {
+                    Ok(scrutinee) => self.visit_expr(&scrutinee),
+                    Err(_) => {
+                        if let Some(name) = Self::tokens_mention_closing(&mac.tokens) {
+                            self.flag(&name, span);
+                        }
+                    }
+                }
+                return;
+            }
+            let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                syn::punctuated::Punctuated::<syn::Expr, syn::Token![,]>::parse_terminated(input)
+            });
+            match parsed {
+                Ok(exprs) => {
+                    for e in exprs {
+                        self.visit_expr(&e);
+                    }
+                }
+                Err(_) => {
+                    if let Some(name) = Self::tokens_mention_closing(&mac.tokens) {
+                        self.flag(&name, span);
+                    }
+                }
+            }
+        }
+    }
+
+    impl<'a, 'ast> Visit<'ast> for Scan<'a> {
+        fn visit_expr_path(&mut self, i: &syn::ExprPath) {
+            self.check_closing_path(&i.path);
+            visit::visit_expr_path(self, i);
+        }
+        fn visit_expr_struct(&mut self, i: &syn::ExprStruct) {
+            if last_segment(&i.path).as_deref() == Some("CloseRun") {
+                self.flag_close_run("CloseRun { .. }", i.path.span());
+            }
+            self.check_closing_path(&i.path);
+            visit::visit_expr_struct(self, i);
+        }
+        fn visit_expr_call(&mut self, i: &syn::ExprCall) {
+            // A constructor path like `pb::RunComplete::default()` is a
+            // call whose callee path carries the closing name one segment
+            // up — visit_expr_path only sees the LAST segment, so the
+            // penultimate one is checked here (and only when the last
+            // segment is not itself closing, which would double-report).
+            if let syn::Expr::Path(p) = &*i.func {
+                let segments: Vec<String> = p
+                    .path
+                    .segments
+                    .iter()
+                    .map(|s| s.ident.to_string())
+                    .collect();
+                if segments.len() >= 2 {
+                    let last = &segments[segments.len() - 1];
+                    let prev = &segments[segments.len() - 2];
+                    let last_is_closing = closing_kind(last) || closing_ctor(last);
+                    let prev_is_closing = segment_is_closing(self.imports, prev);
+                    if !last_is_closing && prev_is_closing {
+                        let span = p.path.segments[segments.len() - 2].ident.span();
+                        self.flag(prev, span);
+                    }
+                }
+            }
+            if Self::is_state_ctor_call(&i.func) {
+                // The narrow `RunResult` allowance: a closing-kind build is
+                // allowed only as the DIRECT argument; anything deeper is
+                // visited normally (and flagged).
+                self.visit_expr(&i.func);
+                for arg in &i.args {
+                    if self.direct_closing_build(arg) {
+                        continue;
+                    }
+                    self.visit_expr(arg);
+                }
+                return;
+            }
+            visit::visit_expr_call(self, i);
+        }
+        fn visit_expr_macro(&mut self, i: &syn::ExprMacro) {
+            self.visit_macro_body(&i.mac, syn::spanned::Spanned::span(i));
+        }
+        fn visit_stmt_macro(&mut self, i: &syn::StmtMacro) {
+            self.visit_macro_body(&i.mac, syn::spanned::Spanned::span(i));
+        }
+        fn visit_item_macro(&mut self, i: &syn::ItemMacro) {
+            self.visit_macro_body(&i.mac, syn::spanned::Spanned::span(i));
+        }
+        fn visit_item_fn(&mut self, i: &syn::ItemFn) {
+            // A fn returning `CloseRun` outside run_machine.rs is a closer.
+            if let syn::ReturnType::Type(_, ty) = &i.sig.output {
+                if let syn::Type::Path(tp) = ty.as_ref() {
+                    if last_segment(&tp.path).as_deref() == Some("CloseRun") {
+                        self.flag_close_run("fn returns `CloseRun`", i.sig.fn_token.span());
+                    }
+                }
+            }
+            visit::visit_item_fn(self, i);
+        }
+        fn visit_pat_struct(&mut self, i: &syn::PatStruct) {
+            if last_segment(&i.path).as_deref() == Some("CloseRun") {
+                self.flag_close_run("CloseRun { .. }", i.path.span());
+            }
+            visit::visit_pat_struct(self, i);
+        }
+    }
+
+    let mut scan = Scan {
+        label: path_label,
+        imports: &imports,
+        is_test_file,
+        test_regions: &test_regions,
+        allowed: &allowed,
+        ctor_bodies: &ctor_bodies,
+        line_offset,
+        bad: Vec::new(),
+    };
+    scan.visit_file(&parsed);
+    scan.bad
 }
+
+// -- module walk: which files are test code ----------------------------------
+
+/// Every crate directory (the gait workspace root plus crates/*).
+fn crate_dirs() -> Vec<PathBuf> {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut dirs = vec![root.clone()];
+    let crates = root.join("crates");
+    if let Ok(entries) = fs::read_dir(&crates) {
+        for entry in entries.flatten() {
+            if entry.path().is_dir() {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    dirs
+}
+
+/// Module-walk roots: lib.rs, main.rs, src/bin/*.rs and the `[[test]]` paths
+/// declared in each Cargo.toml.
+fn walk_roots(crate_dir: &Path) -> Vec<(PathBuf, bool)> {
+    let src = crate_dir.join("src");
+    let mut roots = Vec::new();
+    for name in ["lib.rs", "main.rs"] {
+        let p = src.join(name);
+        if p.is_file() {
+            roots.push((p, false));
+        }
+    }
+    let bin_dir = src.join("bin");
+    if let Ok(entries) = fs::read_dir(&bin_dir) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("rs") {
+                roots.push((p, false));
+            }
+        }
+    }
+    // `[[test]]` paths from Cargo.toml — test targets.
+    if let Ok(manifest) = fs::read_to_string(crate_dir.join("Cargo.toml")) {
+        let mut rest = manifest.as_str();
+        while let Some(at) = rest.find("[[test]]") {
+            let chunk = &rest[at..];
+            let chunk = chunk.split("[[").next().unwrap_or(chunk);
+            for line in chunk.lines() {
+                let trimmed = line.trim();
+                if trimmed.starts_with("path") {
+                    if let Some(value) = trimmed
+                        .split('=')
+                        .nth(1)
+                        .and_then(|v| v.trim().strip_prefix('"'))
+                        .and_then(|v| v.strip_suffix('"'))
+                    {
+                        let p = crate_dir.join(value);
+                        if p.is_file() {
+                            roots.push((p, true));
+                        }
+                    }
+                }
+            }
+            rest = &rest[at + 8..];
+        }
+    }
+    roots.sort();
+    roots.dedup();
+    roots
+}
+
+/// Whether an attribute list declares a cfg(test)-shaped gate.
+fn attrs_are_cfg_test(attrs: &[syn::Attribute]) -> bool {
+    attrs.iter().any(|attr| {
+        if !attr.path().is_ident("cfg") {
+            return false;
+        }
+        let body = match &attr.meta {
+            syn::Meta::List(list) => list.tokens.to_string(),
+            _ => return false,
+        };
+        let compact: String = body.chars().filter(|c| !c.is_whitespace()).collect();
+        compact.starts_with("(test") || compact.starts_with("(all(test")
+    })
+}
+
+/// Walk the module tree from `file`. Every `.rs` file reached is recorded as
+/// test or non-test. Unreached `.rs` files default to NON-test (fail closed).
+/// A `*_tests.rs` / `tests.rs` file declared with a plain `mod` is NOT test
+/// code — only `#[cfg(test)]` makes it so.
+fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
+    if out.contains_key(file) {
+        return;
+    }
+    let Ok(source) = fs::read_to_string(file) else {
+        return;
+    };
+    out.insert(file.to_path_buf(), is_test);
+    let parsed: syn::File = match syn::parse_str(&source) {
+        Ok(f) => f,
+        Err(_) => return,
+    };
+    let dir = file.parent().unwrap_or(Path::new(".")).to_path_buf();
+    let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    // A `mod.rs` / `lib.rs` / `main.rs` owns its directory; a named module
+    // file `foo.rs` hosts submodules under `foo/`.
+    let owns_dir = matches!(stem, "mod" | "lib" | "main");
+
+    fn resolve(mod_name: &str, dir: &Path, owns_dir: bool) -> Option<PathBuf> {
+        if owns_dir {
+            let direct = dir.join(format!("{mod_name}.rs"));
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let nested = dir.join(mod_name).join("mod.rs");
+            nested.is_file().then_some(nested)
+        } else {
+            let sub = dir.join(mod_name);
+            let direct = sub.join(format!("{mod_name}.rs"));
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let nested = sub.join("mod.rs");
+            nested.is_file().then_some(nested)
+        }
+    }
+
+    fn walk_items(
+        items: &[syn::Item],
+        dir: &Path,
+        owns_dir: bool,
+        stem: &str,
+        is_test: bool,
+        out: &mut HashMap<PathBuf, bool>,
+    ) {
+        for item in items {
+            let syn::Item::Mod(m) = item else { continue };
+            let mod_is_test = is_test || attrs_are_cfg_test(&m.attrs);
+            let path_attr = m.attrs.iter().find_map(|a| {
+                if a.path().is_ident("path") {
+                    if let syn::Meta::NameValue(nv) = &a.meta {
+                        if let syn::Expr::Lit(syn::ExprLit {
+                            lit: syn::Lit::Str(s),
+                            ..
+                        }) = &nv.value
+                        {
+                            return Some(s.value());
+                        }
+                    }
+                }
+                None
+            });
+            match &m.content {
+                Some((_, inner)) => {
+                    // Inline module: its file-level classification cannot
+                    // change (one file, one classification); cfg(test) line
+                    // regions are handled inside violations_in.
+                    let _ = mod_is_test;
+                    walk_items(inner, dir, owns_dir, stem, is_test, out);
+                }
+                None => {
+                    let name = m.ident.to_string();
+                    let resolved = if let Some(p) = path_attr {
+                        // `#[path]` is relative to the owning directory: the
+                        // module's own directory for mod.rs-style files, the
+                        // parent module's directory otherwise.
+                        let base = if owns_dir {
+                            dir.to_path_buf()
+                        } else {
+                            dir.join(stem)
+                        };
+                        let p = base.join(p);
+                        p.is_file().then_some(p)
+                    } else {
+                        resolve(&name, &dir, owns_dir)
+                    };
+                    if let Some(path) = resolved {
+                        classify_from(&path, mod_is_test, out);
+                    }
+                }
+            }
+        }
+    }
+
+    walk_items(&parsed.items, &dir, owns_dir, stem, is_test, out);
+}
+
+/// Classify every `.rs` source the walk reaches; unreached files are NON-test
+/// (fail closed) because violations_in is only called with a walked answer
+/// here and defaults to false.
+fn classify_workspace() -> HashMap<PathBuf, bool> {
+    let mut map = HashMap::new();
+    for crate_dir in crate_dirs() {
+        for (root, is_test_target) in walk_roots(&crate_dir) {
+            classify_from(&root, is_test_target, &mut map);
+        }
+    }
+    map
+}
+
+// -- the real-tree guard -----------------------------------------------------
 
 fn violations() -> Vec<String> {
-    let mut bad = Vec::new();
-    for root in source_roots() {
-        let mut stack = vec![root];
-        let mut files = Vec::new();
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if is_rs(&path) {
-                    files.push(path);
-                }
+    let classified = classify_workspace();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let mut roots: Vec<PathBuf> = vec![
+        root.join("src"),
+        root.join("crates"),
+        root.join("examples"),
+        root.join("xtask"),
+    ];
+    let mut files = Vec::new();
+    while let Some(dir) = roots.pop() {
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                roots.push(path);
+            } else if path.extension().and_then(|e| e.to_str()) == Some("rs") {
+                files.push(path);
             }
         }
-        for file in files {
-            let Ok(source) = fs::read_to_string(&file) else {
-                continue;
-            };
-            bad.extend(violations_in(&file.to_string_lossy(), &source));
-        }
+    }
+    let mut bad = Vec::new();
+    for file in files {
+        let Ok(source) = fs::read_to_string(&file) else {
+            continue;
+        };
+        // A file the module walk did not reach is scanned as NON-test
+        // (fail closed). `crates/*/tests/` and `tests/` contents are reached
+        // through `[[test]]` roots; anything else there stays non-test.
+        let is_test = classified.get(&file).copied().unwrap_or(false);
+        bad.extend(violations_in(&file.to_string_lossy(), &source, is_test));
     }
     bad.sort();
     bad
@@ -228,8 +748,201 @@ fn run_closing_event_builds_are_only_made_in_close_run() {
     assert!(
         bad.is_empty(),
         "run-closing event builds must only be made from `close_run` \
-         (the events module's own definitions and `#[cfg(test)]` callers are allowed):\n{}",
+         (the events module's own definitions and test callers are allowed):\n{}",
         bad.join("\n")
+    );
+}
+
+// -- planted-bypass tests, each named for its hole ---------------------------
+
+#[test]
+fn a_default_built_closing_kind_is_flagged() {
+    let source = "    let x = pb::RunComplete::default();";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_split_across_lines_literal_is_flagged() {
+    let source = "    let x = pb::payload::Kind::RunFailed(\n        pb::RunFailed { message: None },\n    );";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert_eq!(bad.len(), 2, "{bad:?}");
+}
+
+#[test]
+fn a_bare_type_after_use_is_flagged() {
+    // `use` brings the kind in bare; a literal spelled without the prefix is
+    // still a build, even though the file also mentions it as a type.
+    let source = "use pb::RunComplete;\nfn f() -> pb::RunComplete { let _ = RunComplete { }; todo!() }";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_renamed_constructor_import_is_flagged() {
+    let source = "use crate::proto::events::run_complete as finish;\nfn f() { let _ = finish(Default::default()); }";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_wire_body_build_is_flagged_but_a_match_arm_is_not() {
+    // The build (events.rs ~412 shape) — flagged outside the machine.
+    let build = "fn f() { wire::body(pb::payload::Kind::RunComplete(result)) }";
+    let bad = violations_in("src/turn/elsewhere.rs", build, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    // The reader (run_lifecycle.rs ~410 shape) — never flagged.
+    let reader = r#"
+fn read(event: &Event) {
+    match crate::turn::event_kind(event) {
+        Some(payload::Kind::RunComplete(result)) => Some(result),
+        Some(payload::Kind::RunCancelled(result)) => Some(result),
+        Some(payload::Kind::RunFailed(result)) => Some(result),
+        _ => None,
+    }
+}
+"#;
+    assert!(
+        violations_in("src/turn/run_lifecycle.rs", reader, false).is_empty(),
+        "match arms are readers"
+    );
+    // Multi-line `|` arms are readers too.
+    let multi = r#"
+fn read(event: &Event) -> usize {
+    match crate::turn::event_kind(event) {
+        Some(payload::Kind::RunComplete(_))
+            | Some(payload::Kind::RunCancelled(_))
+            | Some(payload::Kind::RunFailed(_)) => 1,
+        _ => 0,
+    }
+}
+"#;
+    assert!(
+        violations_in("src/turn/run_lifecycle.rs", multi, false).is_empty(),
+        "multi-line or-arms are readers"
+    );
+}
+
+#[test]
+fn a_close_run_in_a_nested_module_is_not_allowed() {
+    let source = r#"
+mod helpers {
+    pub fn close_run(ctx: &Ctx) -> anyhow::Result<()> {
+        ctx.log.append_body(
+            crate::proto::events::run_complete(pb::RunComplete::default()),
+        )
+    }
+}
+"#;
+    let bad = violations_in("src/turn/run_machine.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_close_run_token_literal_outside_the_machine_is_flagged() {
+    let source = "fn f(cmd: CloseRun) { let _ = CloseRun { }; }";
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
+    assert!(!bad.is_empty(), "{bad:?}");
+    // …but inside run_machine.rs it is the machine's own token.
+    assert!(
+        violations_in("src/turn/run_machine.rs", source, false).is_empty(),
+        "{bad:?}"
+    );
+}
+
+#[test]
+fn a_run_result_state_value_is_not_flagged() {
+    // `pb::run_result::State` is a DIFFERENT enum; its Complete/Cancelled/
+    // Failed values are reads, and a closing kind may appear only as the
+    // direct argument of such a call.
+    let source = r#"
+fn fold(result: pb::RunComplete) -> pb::run_result::State {
+    pb::run_result::State::Complete(result)
+}
+fn fold_all(events: &[Event]) -> Vec<pb::run_result::State> {
+    events.iter().filter_map(|e| match crate::turn::event_kind(e) {
+        Some(payload::Kind::RunComplete(r)) =>
+            Some(pb::run_result::State::Complete(r)),
+        Some(payload::Kind::RunCancelled(r)) =>
+            Some(pb::run_result::State::Cancelled(r)),
+        Some(payload::Kind::RunFailed(r)) =>
+            Some(pb::run_result::State::Failed(r)),
+        _ => None,
+    }).collect()
+}
+"#;
+    let bad = violations_in("src/turn/run_lifecycle.rs", source, false);
+    assert!(bad.is_empty(), "{bad:?}");
+    // Outside the narrow allowance, a closing build is still flagged.
+    let loose = "fn f() { let _ = pb::run_result::State::Complete(g(pb::RunComplete::default())); }";
+    let bad = violations_in("src/turn/run_lifecycle.rs", loose, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_tests_file_declared_with_a_plain_mod_is_not_exempt() {
+    // The file's NAME says "tests" but its parent declares it with a plain
+    // `mod`, so it is ordinary code — its builds are flagged.
+    let source = "fn f() { let _ = pb::RunFailed::default(); }";
+    let bad = violations_in("src/permissions_invariant_tests.rs", source, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+}
+
+#[test]
+fn a_closer_inside_a_cfg_test_module_block_is_not_flagged() {
+    let source = r#"
+fn ordinary() {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closes() {
+        let _ = crate::proto::events::run_complete(Default::default());
+    }
+}
+"#;
+    assert!(violations_in("src/turn/elsewhere.rs", source, false).is_empty());
+}
+
+#[test]
+fn a_closer_in_a_cfg_all_test_block_is_not_flagged() {
+    let source = r#"
+#[cfg(all(test, feature = "telemetry"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closes() {
+        let _ = crate::proto::events::run_failed(Default::default());
+    }
+}
+"#;
+    assert!(violations_in("src/turn/elsewhere.rs", source, false).is_empty());
+}
+
+#[test]
+fn a_test_file_from_the_module_walk_is_not_flagged() {
+    let source = "fn f() { let _ = crate::proto::events::run_complete(Default::default()); }";
+    assert!(violations_in("crates/gait-state/src/session/log/tests.rs", source, true).is_empty());
+}
+
+#[test]
+fn a_macro_body_that_hides_a_build_is_flagged() {
+    // An unparseable macro body whose tokens mention a closing name fails
+    // closed.
+    let opaque = "opaque!(pb::RunComplete::default());";
+    let bad = violations_in("src/turn/elsewhere.rs", opaque, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    // A parseable macro body is scanned as expressions.
+    let vec_build = "let v = vec![pb::RunCancelled::default()];";
+    let bad = violations_in("src/turn/elsewhere.rs", vec_build, false);
+    assert_eq!(bad.len(), 1, "{bad:?}");
+    let matches_reader = "assert!(matches!(kind, Some(payload::Kind::RunComplete(_))));";
+    assert!(
+        violations_in("src/turn/elsewhere.rs", matches_reader, false).is_empty(),
+        "a matches! pattern is a reader"
     );
 }
 
@@ -251,104 +964,16 @@ fn elsewhere(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 "#;
-    let bad = violations_in("src/turn/elsewhere.rs", source);
+    let bad = violations_in("src/turn/elsewhere.rs", source, false);
     // A `close_run` in another file is NOT an allowed place: both builds are
     // flagged — in particular the second closer.
     assert_eq!(bad.len(), 2, "{bad:?}");
     assert!(bad.iter().any(|v| v.contains("elsewhere.rs:11")), "{bad:?}");
-    // Under the run_machine.rs label, the `close_run` body itself is
-    // allowed — only the second closer is flagged.
-    let ok = violations_in("src/turn/run_machine.rs", source);
-    assert_eq!(ok, vec!["src/turn/run_machine.rs:11: run-closing event build outside `close_run`"], "{ok:?}");
-}
-
-#[test]
-fn a_closer_inside_a_cfg_test_module_block_is_not_flagged() {
-    let source = r#"
-fn ordinary() {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn closes() {
-        let _ = crate::proto::events::run_complete(Default::default());
-    }
-}
-"#;
-    assert!(violations_in("src/turn/elsewhere.rs", source).is_empty());
-}
-
-#[test]
-fn a_closer_right_after_a_braceless_cfg_test_mod_is_flagged() {
-    // The brace-less declaration leaves the test region at its `;`; the next
-    // item is ordinary code again.
-    let source = r#"
-#[cfg(test)]
-mod tests;
-
-fn ordinary() {
-    let _ = crate::proto::events::run_complete(Default::default());
-}
-"#;
-    let bad = violations_in("src/turn/elsewhere.rs", source);
-    assert_eq!(bad.len(), 1, "{bad:?}");
-}
-
-#[test]
-fn a_closer_in_a_cfg_all_test_block_is_not_flagged() {
-    let source = r#"
-#[cfg(all(test, feature = "telemetry"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn closes() {
-        let _ = crate::proto::events::run_failed(Default::default());
-    }
-}
-"#;
-    assert!(violations_in("src/turn/elsewhere.rs", source).is_empty());
-}
-
-#[test]
-fn payload_literal_forms_are_flagged_but_types_and_match_arms_are_not() {
-    // Literals are builds.
-    let literal = "    let x = pb::RunFailed {\n        message: None,\n    };";
-    assert_eq!(
-        violations_in("src/turn/elsewhere.rs", literal).len(),
-        1,
-        "a payload literal is a build"
-    );
-    // Type positions are not builds.
-    let as_return = "fn make() -> pb::RunFailed { todo!() }";
-    assert!(
-        violations_in("src/turn/elsewhere.rs", as_return).is_empty(),
-        "a return type is not a build"
-    );
-    let as_field = "struct S { r: pb::RunComplete }";
-    assert!(
-        violations_in("src/turn/elsewhere.rs", as_field).is_empty(),
-        "a field type is not a build"
-    );
-    // Match arms and bare `Kind::` uses are readers.
-    let reader = r#"
-fn read(event: &Event) {
-    match crate::turn::event_kind(event) {
-        Some(payload::Kind::RunComplete(_)) => {}
-        Some(payload::Kind::RunFailed(_)) => {}
-        _ => {}
-    }
-}
-"#;
-    assert!(
-        violations_in("src/turn/elsewhere.rs", reader).is_empty(),
-        "match arms are readers"
-    );
-    // …but a `Kind::RunFailed(pb::…)` build is flagged.
-    let build = "    Some(pb::payload::Kind::RunFailed(pb::RunFailed { ..Default::default() }))";
-    assert_eq!(violations_in("src/turn/elsewhere.rs", build).len(), 1);
+    // Under the run_machine.rs label, the top-level `close_run` body itself
+    // is allowed — only the second closer is flagged.
+    let ok = violations_in("src/turn/run_machine.rs", source, false);
+    assert_eq!(ok.len(), 1, "{ok:?}");
+    assert!(ok[0].contains("run_machine.rs:11"), "{ok:?}");
 }
 
 #[test]
@@ -381,10 +1006,10 @@ pub(crate) fn sneaky(ctx: &Ctx) -> anyhow::Result<()> {
     Ok(())
 }
 "#;
-    let bad = violations_in("src/turn/run_machine.rs", source);
+    let bad = violations_in("src/turn/run_machine.rs", source, false);
     assert_eq!(bad.len(), 1, "{bad:?}");
     assert_eq!(
         bad[0],
-        "src/turn/run_machine.rs:21: run-closing event build outside `close_run`"
+        "src/turn/run_machine.rs:21: run-closing `run_failed` built outside `close_run`"
     );
 }
