@@ -566,7 +566,7 @@ fn settle_turn(
             turn.outcome.as_ref().expect("durable turn always has outcome"),
         ),
     )?;
-    let turn_event = log.append_body(
+    log.append_body(
         crate::proto::events::turn_result(turn.clone()),
         crate::proto::envelope::EventScope::Turn {
             run: started.run.index,

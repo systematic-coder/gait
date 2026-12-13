@@ -32,11 +32,15 @@ pub(crate) fn lock_session(
     }
     // A brand-new session has no worktree yet; the pid file needs its parent.
     std::fs::create_dir_all(&session_dir)?;
-    gait_state::session::SessionLock::acquire(&session_dir).map_err(|e| {
-        coded_error::into_anyhow(OpError::Conflict(format!(
-            "another turn or reply is using session {session_id}: {e}"
-        )))
-    })
+    match gait_state::session::SessionLock::acquire(&session_dir) {
+        Ok(lock) => Ok(lock),
+        Err(e) if e.downcast_ref::<gait_state::session::lock::AlreadyRunning>().is_some() => {
+            Err(coded_error::into_anyhow(OpError::Conflict(format!(
+                "another turn or reply is using session {session_id}"
+            ))))
+        }
+        Err(e) => Err(e),
+    }
 }
 
 /// One rule a reply can violate. One variant per rule; the module maps each
