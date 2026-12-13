@@ -204,17 +204,13 @@ impl ReplSource {
             choices,
         }) {
             Ok(outcome) => {
-                if !outcome.warnings.is_empty() {
-                    for w in &outcome.warnings {
-                        self.shared
-                            .borrow_mut()
-                            .builder
-                            .write_raw(&format!("[gait] unlock: {w}\r\n"));
-                    }
-                } else if matches!(
-                    op_scope,
-                    gait_ops::permission::GrantScope::Global
-                ) {
+                for w in &outcome.warnings {
+                    self.shared
+                        .borrow_mut()
+                        .builder
+                        .write_raw(&format!("[gait] unlock: {w}\r\n"));
+                }
+                if matches!(op_scope, gait_ops::permission::GrantScope::Global) {
                     // Only items whose grant was actually persisted get the
                     // saved line; it names each item's own config key and
                     // granted resource.

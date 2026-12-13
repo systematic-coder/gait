@@ -2,7 +2,7 @@
 //! brain#1 -> AwaitingPermission; a mock client answers; the adapter writes a
 //! PermissionsReply and resumes; brain#2 completes.
 use agent_client_protocol::schema::v1::{
-    NewSessionRequest, PermissionOption, PromptRequest, RequestPermissionOutcome,
+    NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
     RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, StopReason,
 };
 use agent_client_protocol::{Client, ConnectTo, Responder};
@@ -309,9 +309,10 @@ async fn run_permission_prompt(
 ) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let result = run_prompt_with_client(repo, seen.clone(), |opts| {
+        // Option ids are opaque ordinals: pick the session grant by its kind.
         let option = opts
             .iter()
-            .find(|o| o.option_id.0.as_ref() == "session")
+            .find(|o| o.kind == PermissionOptionKind::AllowAlways)
             .unwrap();
         RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
             SelectedPermissionOutcome::new(option.option_id.clone()),

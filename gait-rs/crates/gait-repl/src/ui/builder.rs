@@ -29,6 +29,10 @@ pub struct ReplBuilder {
     reader: Box<dyn crate::repl::LineReader>,
     state: ReplState,
     renderer: ReplRenderer,
+    /// Every `write_raw` text, in order, so tests can assert on the notices
+    /// an interaction prints (stderr itself is not capturable here).
+    #[cfg(test)]
+    pub(crate) raw_output: Vec<String>,
 }
 
 impl ReplBuilder {
@@ -38,6 +42,8 @@ impl ReplBuilder {
             reader,
             state: ReplState::new(),
             renderer: ReplRenderer::new(theme),
+            #[cfg(test)]
+            raw_output: Vec::new(),
         }
     }
 
@@ -105,6 +111,8 @@ impl ReplBuilder {
     /// status line.
     pub fn write_raw(&mut self, text: &str) {
         let _guard = self.state.paint_lock.as_ref().and_then(|l| l.lock().ok());
+        #[cfg(test)]
+        self.raw_output.push(text.to_string());
         self.state.erase_overlay();
         eprint!("\r\x1b[2K{text}");
         self.state.redraw_overlay();
@@ -282,11 +290,10 @@ impl ReplBuilder {
             },
         }) {
             Ok(outcome) => {
-                if !outcome.warnings.is_empty() {
-                    for w in &outcome.warnings {
-                        self.write_raw(&format!("[gait] unlock: {w}\r\n"));
-                    }
-                } else if scope == UnlockScope::Global {
+                for w in &outcome.warnings {
+                    self.write_raw(&format!("[gait] unlock: {w}\r\n"));
+                }
+                if scope == UnlockScope::Global {
                     // Only reply items whose grant was actually persisted get
                     // the saved line, and it names the item's own config key
                     // and granted resource.
@@ -860,5 +867,161 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A sandbox-unlock item with a config key, as the door reports it.
+    fn unlock_item(
+        id: &str,
+        dimension: &str,
+        resource: &str,
+        config_key: &str,
+    ) -> pb::SandboxUnlockItem {
+        pb::SandboxUnlockItem {
+            id: id.into(),
+            tool_name: "write".into(),
+            resource: resource.into(),
+            dimension: dimension.into(),
+            config_key: Some(config_key.into()),
+            config_value: Some(resource.into()),
+            ..Default::default()
+        }
+    }
+
+    /// A session log paused on `items` (the awaiting-unlock event), with a
+    /// `gait.jsonc` the global grant can be written into.
+    fn seed_unlock_pause(gait_dir: &std::path::Path, sid: &str, items: &[pb::SandboxUnlockItem]) {
+        let log = gait_core::session::live::log_path(gait_dir, sid);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        gait_core::proto::wire::append(
+            &log,
+            gait_core::proto::events::sandbox_unlock(items),
+        )
+        .unwrap();
+        std::fs::write(
+            gait_dir.join("gait.jsonc"),
+            r#"{
+  "sandbox": { "on": true, "readable": [], "writable": [] }
+}
+"#,
+        )
+        .unwrap();
+    }
+
+    /// The resources the session log's `SandboxUnlockReply` allowed, in order.
+    fn unlock_reply_resources(gait_dir: &std::path::Path, sid: &str) -> Vec<Option<String>> {
+        use gait_core::proto::gait::log::v1::{event, payload};
+        let log = gait_core::session::live::log_path(gait_dir, sid);
+        let mut out = Vec::new();
+        for ev in gait_core::session::log::read_events(&log).unwrap() {
+            if let Some(event::Body::Payload(p)) = &ev.body {
+                if let Some(payload::Kind::SandboxUnlockReply(r)) = &p.kind {
+                    out.extend(r.items.iter().map(|i| i.resource.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// A builder with `items` pending as an unlock prompt and `answers` as
+    /// the scripted input (then Ctrl-D, which rejects).
+    fn unlock_builder(answers: &[&str], items: Vec<pb::SandboxUnlockItem>) -> ReplBuilder {
+        let reader = Box::new(crate::repl::ScriptedReader::lines(answers));
+        let mut builder = ReplBuilder::new(reader, crate::theme::Theme::dark());
+        builder.begin_turn();
+        builder.state.interaction_pending = Pending::SandboxUnlock(items);
+        builder
+    }
+
+    #[test]
+    fn a_failed_global_save_does_not_print_the_saved_line() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gait_dir = tmp.path();
+        let sid = "unl00001";
+        let item = unlock_item("u1", "write", "/opt/out/a.txt", "sandbox.writable");
+        seed_unlock_pause(gait_dir, sid, std::slice::from_ref(&item));
+        // Sabotage the save: a directory where `gait.jsonc` must be a file.
+        std::fs::remove_file(gait_dir.join("gait.jsonc")).unwrap();
+        std::fs::create_dir(gait_dir.join("gait.jsonc")).unwrap();
+
+        let mut builder = unlock_builder(&["g"], vec![item]);
+        builder
+            .run_interaction(gait_dir, sid)
+            .expect("a failed save is a warning, not an error");
+
+        let out = builder.raw_output.join("");
+        assert!(
+            !out.contains("saved to gait.jsonc"),
+            "a save that failed must not print the saved line: {out}"
+        );
+        assert!(
+            out.contains("could not persist grant"),
+            "the failure must be printed as a warning instead: {out}"
+        );
+    }
+
+    #[test]
+    fn a_multi_item_pause_offers_exact_only() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gait_dir = tmp.path();
+        let sid = "unl00002";
+        // Each item lists a wider parent; a multi-item pause must not offer it.
+        let mut a = unlock_item("u1", "write", "/a/x", "sandbox.writable");
+        a.resources = vec!["/a".into(), "/a/x".into()];
+        let b = unlock_item("u2", "write", "/b/y", "sandbox.writable");
+        seed_unlock_pause(gait_dir, sid, &[a.clone(), b.clone()]);
+
+        // "2" (the widest entry of the first item) is refused; "1" grants
+        // each item's own exact resource.
+        let mut builder = unlock_builder(&["2", "1"], vec![a, b]);
+        builder.run_interaction(gait_dir, sid).unwrap();
+        assert_eq!(
+            unlock_reply_resources(gait_dir, sid),
+            vec![Some("/a/x".to_string()), Some("/b/y".to_string())]
+        );
+    }
+
+    #[test]
+    fn the_saved_line_names_each_items_own_resource() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gait_dir = tmp.path();
+        let sid = "unl00003";
+        let items = vec![
+            unlock_item("u1", "write", "/a/x", "sandbox.writable"),
+            unlock_item("u2", "read", "/b/y", "sandbox.readable"),
+        ];
+        seed_unlock_pause(gait_dir, sid, &items);
+
+        let mut builder = unlock_builder(&["g"], items);
+        builder.run_interaction(gait_dir, sid).unwrap();
+
+        let out = builder.raw_output.join("");
+        assert!(
+            out.contains("saved to gait.jsonc: sandbox.writable += /a/x"),
+            "{out}"
+        );
+        assert!(
+            out.contains("saved to gait.jsonc: sandbox.readable += /b/y"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn answer_two_reaches_unlock_with_the_parent_resource() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let gait_dir = tmp.path();
+        let sid = "unl00004";
+        // Broad → specific: `2` on a two-entry list is the widest, `/a`.
+        let mut item = unlock_item("u1", "write", "/a/x", "sandbox.writable");
+        item.resources = vec!["/a".into(), "/a/x".into()];
+        seed_unlock_pause(gait_dir, sid, std::slice::from_ref(&item));
+
+        let mut builder = unlock_builder(&["2"], vec![item]);
+        let outcome = builder.run_interaction(gait_dir, sid).unwrap();
+
+        assert!(outcome.respawn, "an allow folds the reply");
+        assert_eq!(
+            unlock_reply_resources(gait_dir, sid),
+            vec![Some("/a".to_string())]
+        );
     }
 }

@@ -516,8 +516,8 @@ impl PlainSource {
             Pending::SandboxUnlock(items) => {
                 self.eprintln(&format!(
                     "sandbox: {} item(s) need unlock (no interactive unlock prompt in plain mode) — \
-                     run: /unlock [once|session|global|agent] [1-9] (the scope asks once, \
-                     for this session, or saves to gait.jsonc)",
+                     run: /unlock [once|session|global|agent] [1-9] (asks once/session/global; \
+                     global saves to gait.jsonc)",
                     items.len()
                 ));
                 None
@@ -1316,6 +1316,42 @@ mod tests {
             matches!(source.next().await, Some(TurnStart::Resume)),
             "/unlock on a pending block must end with a resume"
         );
+    }
+
+    #[test]
+    fn plain_mode_names_the_unlock_command_at_a_block() {
+        let tmp = tempfile::tempdir().unwrap();
+        let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
+        let shared: Shared = Rc::new(RefCell::new(PlainState {
+            control: None,
+            sandbox_on: true,
+            pending: Pending::SandboxUnlock(vec![gait_core::proto::gait::log::v1::SandboxUnlockItem {
+                id: "u1".into(),
+                tool_name: "write".into(),
+                resource: "/tmp/a.txt".into(),
+                dimension: "write".into(),
+                ..Default::default()
+            }]),
+            turn_text: String::new(),
+        }));
+        let mut source = PlainSource {
+            shared,
+            reader: Rc::new(RefCell::new(
+                Box::new(crate::repl::ScriptedReader::lines(&[])) as Box<dyn LineReader>,
+            )),
+            err: Box::new(SharedBuf(buf.clone())),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            session_id: "plainblock".into(),
+            agent_path: None,
+            repos: gait_core::git::Repos::production(),
+            model_override: None,
+            ran_turn: false,
+        };
+        assert!(source.run_interaction().is_none());
+        let text = String::from_utf8(buf.borrow().clone()).unwrap();
+        assert!(text.contains("/unlock"), "{text}");
+        assert!(text.contains("once/session/global"), "{text}");
     }
 
     #[cfg(feature = "telemetry")]
