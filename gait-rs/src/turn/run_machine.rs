@@ -250,7 +250,7 @@ pub(crate) fn close_command(events: &[Event], run: u32) -> anyhow::Result<CloseR
         }));
     }
     let state = state_of_events(events)?;
-    let closing = match &state {
+    match &state {
         State::Done(Done) | State::Cancelled(Cancelled) | State::Failed(Failed) => {}
         other => {
             // Not an ending: the machine's own refusal for that state +
@@ -272,13 +272,13 @@ pub(crate) fn close_command(events: &[Event], run: u32) -> anyhow::Result<CloseR
         .ok_or_else(|| {
             anyhow::anyhow!("run {} is in an ending state but has no turn outcome", run)
         })?;
-    let ending = match (closing, outcome) {
-        (_, pb::turn_result::Outcome::Done(done)) => Ending::Done(done.clone()),
-        (_, pb::turn_result::Outcome::Cancelled(cancelled)) => {
+    let ending = match outcome {
+        pb::turn_result::Outcome::Done(done) => Ending::Done(done.clone()),
+        pb::turn_result::Outcome::Cancelled(cancelled) => {
             Ending::Cancelled(cancelled.clone())
         }
-        (_, pb::turn_result::Outcome::Failed(failed)) => Ending::Failed(failed.clone()),
-        (_, pb::turn_result::Outcome::Pause(_)) => {
+        pb::turn_result::Outcome::Failed(failed) => Ending::Failed(failed.clone()),
+        pb::turn_result::Outcome::Pause(_) => {
             anyhow::bail!("run {} is in an ending state but its final turn outcome is a Pause", run)
         }
     };
@@ -301,9 +301,6 @@ pub(crate) struct CloseRunCtx<'a> {
     pub log: &'a crate::turn::SessionLog,
     pub git: &'a crate::turn::SessionGit,
     pub codebase: &'a std::path::Path,
-    /// The seq of the run's final TurnResult event (the window's end).
-    /// The seq of the run's final TurnResult event (the window's end).
-    pub end_seq: u64,
 }
 
 /// The run-closing block, in one place: RunFinal checkpoint, RunEndState with
@@ -325,6 +322,28 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
         } = &command;
         (*run, baseline_checkpoint.clone(), *start_seq)
     };
+    // The token is tied to ITS log: before the first side effect, re-read the
+    // log and confirm the run the token closes is still the one open there —
+    // a token minted from a stale or hand-built snapshot must not close.
+    let events = ctx.log.events();
+    let open = crate::turn::run_lifecycle::latest_active_run(&events)?;
+    if open.as_ref().map(|active| active.index) != Some(run)
+        || open
+            .as_ref()
+            .map(|active| active.start_seq)
+            .filter(|start| *start == start_seq)
+            .is_none()
+    {
+        return Err(coded_error::into_anyhow(NotTheOpenRun::NotTheOpenRun {
+            asked_for: run,
+            open: open.map(|active| active.index).unwrap_or(u32::MAX),
+        }));
+    }
+    // Derived, not carried: the window's end is the open run's final
+    // TurnResult seq in the log, not whatever the caller said.
+    let end_seq = crate::turn::run_machine::final_turn_seq(&events, run).ok_or_else(|| {
+        anyhow::anyhow!("run {run} is open in the log but has no final TurnResult event")
+    })?;
     let checkpoint = ctx
         .git
         .checkpoint(
@@ -362,7 +381,7 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
                 &ctx.log.events(),
                 run,
                 start_seq,
-                ctx.end_seq,
+                end_seq,
                 changes,
             );
             ctx.log.append_body(
@@ -389,6 +408,21 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
         }
     }
     Ok(())
+}
+
+/// The seq of a run's final TurnResult event, or `None` when the run has none.
+fn final_turn_seq(events: &[Event], run: u32) -> Option<u64> {
+    events
+        .iter()
+        .rev()
+        .find(|event| {
+            event.run == Some(run)
+                && matches!(
+                    crate::turn::event_kind(event),
+                    Some(crate::proto::gait::log::v1::payload::Kind::TurnResult(_))
+                )
+        })
+        .map(|event| event.seq)
 }
 
 /// The run-level failure event, carrying the reason of the final turn's
@@ -1084,6 +1118,7 @@ mod close_tests {
     use super::{close_command, Ending, CloseRunCtx};
     use crate::proto::gait::log::v1 as pb;
     use crate::proto::envelope::EventScope;
+    use crate::proto::gait::log::v1::Event;
     use std::path::Path;
     use static_assertions::assert_not_impl_any;
 
@@ -1190,14 +1225,12 @@ mod close_tests {
         let path: &Path = codebase.path();
 
         let log = log_in_ending("Done");
-        let end_seq = log.last_event().unwrap().seq;
         let token = close_command(&log.events(), 0).unwrap();
         super::close_run(
             &CloseRunCtx {
                 log: &log,
                 git: &git,
                 codebase: path,
-                end_seq,
             },
             token,
         )
@@ -1222,14 +1255,12 @@ mod close_tests {
 
         // Run 0: closed (Done then RunComplete). Run 1: open, Done.
         let log = log_in_ending("Done");
-        let end_seq = log.last_event().unwrap().seq;
         let token = close_command(&log.events(), 0).unwrap();
         super::close_run(
             &CloseRunCtx {
                 log: &log,
                 git: &git,
                 codebase: path,
-                end_seq,
             },
             token,
         )
@@ -1284,11 +1315,127 @@ mod close_tests {
                 log: &log,
                 git: &git,
                 codebase: path,
-                end_seq: log.last_event().unwrap().seq,
             },
             token,
         )
         .unwrap();
+    }
+
+    /// Two tokens minted from the same events snapshot both claim the same
+    /// open run, but only the first close wins: `close_run` re-reads the log
+    /// before its first side effect, and after the first close the log holds
+    /// no open run — so the second token is refused with `not_the_open_run`
+    /// and nothing is appended.
+    #[test]
+    fn two_tokens_from_one_snapshot_close_the_run_once() {
+        let codebase = tempfile::TempDir::new().unwrap();
+        let git = crate::turn::SessionGit::null();
+        let path: &Path = codebase.path();
+
+        let log = log_in_ending("Done");
+        let snapshot = log.events();
+        let first = close_command(&snapshot, 0).unwrap();
+        let second = close_command(&snapshot, 0).unwrap();
+
+        super::close_run(
+            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            first,
+        )
+        .unwrap();
+        let closed_len = log.events().len();
+        assert!(
+            closed_len > snapshot.len(),
+            "the first close appended the run-closing event"
+        );
+
+        let err = super::close_run(
+            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            second,
+        )
+        .expect_err("the second token is refused: its run is no longer open");
+        assert_eq!(
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.not_the_open_run",
+            "a stale token is not_the_open_run: {err}"
+        );
+        assert_eq!(
+            log.events().len(),
+            closed_len,
+            "the refused close appends nothing"
+        );
+    }
+
+    /// A token minted from a snapshot a caller built by hand — never a real
+    /// log — cannot close: `close_run` reads the ctx's log, and when that log
+    /// holds no open run at all, the token is refused with `not_the_open_run`
+    /// before any append.
+    #[test]
+    fn a_token_for_a_hand_built_snapshot_is_refused() {
+        use crate::proto::events;
+
+        let codebase = tempfile::TempDir::new().unwrap();
+        let git = crate::turn::SessionGit::null();
+        let path: &Path = codebase.path();
+
+        // A hand-built snapshot: one open run 0, Done — never a real log.
+        let mut events = Vec::new();
+        let mut prev = None;
+        let push = |body: crate::proto::gait::log::v1::event::Body,
+                        scope: EventScope,
+                        events: &mut Vec<Event>,
+                        prev: &mut Option<Event>| {
+            let evt = crate::proto::envelope::mint(body, prev.as_ref(), scope);
+            *prev = Some(evt.clone());
+            events.push(evt);
+        };
+        push(
+            events::run_start(pb::RunStart {
+                run_id: "run-a".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Run { run: 0 },
+            &mut events,
+            &mut prev,
+        );
+        push(
+            events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+            &mut events,
+            &mut prev,
+        );
+        push(
+            events::turn_result(pb::TurnResult {
+                turn_id: "t0".into(),
+                index: 0,
+                steps: vec![pb::StepResult::default()],
+                outcome: Some(outcome_of("Done")),
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+            &mut events,
+            &mut prev,
+        );
+        let token = close_command(&events, 0).expect("the hand-built snapshot is a valid ending");
+
+        // But the ctx's log is empty: nothing is open there, so the close is
+        // refused before its first side effect.
+        let log = crate::turn::SessionLog::ephemeral(Vec::new());
+        let err = super::close_run(
+            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            token,
+        )
+        .expect_err("a token from a hand-built snapshot is refused");
+        assert_eq!(
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.not_the_open_run",
+            "no open run in the log is not_the_open_run: {err}"
+        );
+        assert!(log.events().is_empty(), "the refused close appends nothing");
     }
 
     #[test]
@@ -1304,15 +1451,13 @@ mod close_tests {
             // Normal path: the spine appended the final TurnResult, then mints
             // the token from the log (`close_command`) and closes.
             let log = log_in_ending(ending);
-            let end_seq = log.last_event().unwrap().seq;
-            let token = close_command(&log.events(), 0).unwrap();
+                let token = close_command(&log.events(), 0).unwrap();
             super::close_run(
                 &CloseRunCtx {
                     log: &log,
                     git: &git,
                     codebase: path,
-                    end_seq,
-                },
+                    },
                 token,
             )
             .unwrap();

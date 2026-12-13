@@ -219,7 +219,6 @@ pub(crate) fn repair_incomplete_tail(
     use crate::proto::envelope::EventScope;
     use pb::turn_result::Outcome;
 
-    let mut end_seq = log.last_event().map_or(active.start_seq, |event| event.seq);
     if let Some(unmatched) = &active.unmatched_turn {
         let now = wall_ms();
         // The turn's real start, so its result and its telemetry agree on it.
@@ -241,15 +240,13 @@ pub(crate) fn repair_incomplete_tail(
             })),
             ..Default::default()
         };
-        end_seq = log
-            .append_body(
+        log.append_body(
                 crate::proto::events::turn_result(result.clone()),
                 EventScope::Turn {
                     run: active.index,
                     turn: unmatched.index,
                 },
-            )?
-            .seq;
+        )?;
     } else {
         // No unmatched TurnStart: the tail's final turn already wrote its own
         // result, so there is nothing to append — but a run with no turns has
@@ -268,7 +265,6 @@ pub(crate) fn repair_incomplete_tail(
             log,
             git,
             codebase,
-            end_seq,
         },
         command,
     )

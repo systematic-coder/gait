@@ -596,7 +596,6 @@ fn settle_turn(
                     log,
                     git,
                     codebase,
-                    end_seq: turn_event.seq,
                 },
                 command,
             )?;
