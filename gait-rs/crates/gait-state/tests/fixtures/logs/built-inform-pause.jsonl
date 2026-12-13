@@ -1,0 +1,3 @@
+{"version":3,"id":"c5fc2279-a8c9-466b-976b-bec5550fb506","seq":"1","ts":"1797174351131","contentHash":"ca606e636f5566a822aa0e846e9effcd87de7d30dfa9fb29899e55045a0881be","payload":{"sessionStart":{"sessionId":"sbuilt2"}}}
+{"version":3,"id":"36c8af16-ad97-415b-b5da-dd80fa89955c","seq":"2","ts":"1797174351131","contentHash":"615dad17b4755691c84ed3528b41cb2eba29e214135a35196d29fadedc49f2b6","parents":["c5fc2279-a8c9-466b-976b-bec5550fb506"],"payload":{"userText":{"content":"go on"}}}
+{"version":3,"id":"38dfb046-2d8e-47b8-94c9-ccaf13ffc046","seq":"3","ts":"1797174351131","contentHash":"e4fe04e1635f880362e46c3118c3991dc7bc442de3fc764d31f306d8617ebf41","parents":["36c8af16-ad97-415b-b5da-dd80fa89955c"],"payload":{"inform":{"items":[{"id":"i1","content":"note"}]}}}

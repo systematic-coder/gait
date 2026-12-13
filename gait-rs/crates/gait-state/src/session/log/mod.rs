@@ -90,7 +90,7 @@ pub struct InitSessionOpts {
 /// Snapshot of where a session is right now, derived from the transcript tail.
 /// Used by external runners (CLI, REPL) to detect pending approval/clarify
 /// requests so they can resume or reject after a restart.
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum SessionState {
     /// No pending request — runner should start a new turn.

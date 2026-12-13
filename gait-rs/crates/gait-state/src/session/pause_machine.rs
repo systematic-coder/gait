@@ -1,0 +1,613 @@
+//! The `PauseRequests` state machine: one pure table that decides which pause
+//! request, if any, is open in a session, replacing the places that
+//! independently replayed the log for that answer (m2). The items stay in the
+//! log events; the machine only tracks which kind of request is open.
+
+use state_graph::{machine, Machine};
+
+use crate::proto::gait::log::v1 as pb;
+use crate::session::log::SessionState;
+use crate::proto::gait::log::v1::Event;
+
+machine! {
+    name: PauseRequests;
+    refusals: "gait.pause_requests";
+    derive: Debug, Clone, PartialEq;
+
+    states { Idle, AwaitingPermission, AwaitingClarify, AwaitingInform, AwaitingSandboxUnlock }
+    inputs  { PermissionsAsked, ClarifyAsked, InformAsked, UnlockAsked, AnswerGiven, RunEnded }
+
+    start: Idle;
+    final: [];
+
+    transitions {
+        Idle                + PermissionsAsked => AwaitingPermission;
+        Idle                + ClarifyAsked     => AwaitingClarify;
+        Idle                + InformAsked      => AwaitingInform;
+        Idle                + UnlockAsked      => AwaitingSandboxUnlock;
+        Idle                + AnswerGiven      => Idle;
+        Idle                + RunEnded         => Idle;
+
+        AwaitingPermission  + PermissionsAsked => AwaitingPermission;
+        AwaitingPermission  + ClarifyAsked     => AwaitingClarify;
+        AwaitingPermission  + InformAsked      => AwaitingInform;
+        AwaitingPermission  + UnlockAsked      => AwaitingSandboxUnlock;
+        AwaitingPermission  + AnswerGiven      => Idle;
+        AwaitingPermission  + RunEnded         => Idle;
+
+        AwaitingClarify     + PermissionsAsked => AwaitingPermission;
+        AwaitingClarify     + ClarifyAsked     => AwaitingClarify;
+        AwaitingClarify     + InformAsked      => AwaitingInform;
+        AwaitingClarify     + UnlockAsked      => AwaitingSandboxUnlock;
+        AwaitingClarify     + AnswerGiven      => Idle;
+        AwaitingClarify     + RunEnded         => Idle;
+
+        AwaitingInform      + PermissionsAsked => AwaitingPermission;
+        AwaitingInform      + ClarifyAsked     => AwaitingClarify;
+        AwaitingInform      + InformAsked      => AwaitingInform;
+        AwaitingInform      + UnlockAsked      => AwaitingSandboxUnlock;
+        AwaitingInform      + AnswerGiven      => Idle;
+        AwaitingInform      + RunEnded         => Idle;
+
+        AwaitingSandboxUnlock + PermissionsAsked => AwaitingPermission;
+        AwaitingSandboxUnlock + ClarifyAsked     => AwaitingClarify;
+        AwaitingSandboxUnlock + InformAsked      => AwaitingInform;
+        AwaitingSandboxUnlock + UnlockAsked      => AwaitingSandboxUnlock;
+        AwaitingSandboxUnlock + AnswerGiven      => Idle;
+        AwaitingSandboxUnlock + RunEnded         => Idle;
+    }
+}
+
+/// The log's request / reply / run-ending events become the machine's inputs;
+/// every other event (including `TurnResult(Pause)`) is not an input.
+pub fn input_of_event(event: &Event) -> Option<Input> {
+    use pb::event::Body;
+    use pb::payload::Kind;
+    match &event.body {
+        Some(Body::Payload(p)) => match p.kind.as_ref() {
+            Some(Kind::Permissions(_)) => Some(Input::PermissionsAsked(PermissionsAsked)),
+            Some(Kind::Clarify(_)) => Some(Input::ClarifyAsked(ClarifyAsked)),
+            Some(Kind::Inform(_)) => Some(Input::InformAsked(InformAsked)),
+            Some(Kind::SandboxUnlock(_)) => Some(Input::UnlockAsked(UnlockAsked)),
+            Some(Kind::PermissionsReply(_))
+            | Some(Kind::ClarifyReply(_))
+            | Some(Kind::InformReply(_))
+            | Some(Kind::SandboxUnlockReply(_)) => Some(Input::AnswerGiven(AnswerGiven)),
+            Some(Kind::RunComplete(_))
+            | Some(Kind::RunCancelled(_))
+            | Some(Kind::RunFailed(_)) => Some(Input::RunEnded(RunEnded)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+/// The machine's projection plus the open request's items, read from the
+/// request event the state points at. `SessionState` keeps its shape.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PauseView {
+    pub state: SessionState,
+    /// The last request event's body of the open kind, so callers can read the
+    /// items (or anything else) off it without a second walk.
+    pub items: Option<pb::event::Body>,
+}
+
+/// Fold the events through the machine and return the pause state plus the
+/// open request's items. Pure; `session_state(path)` = read events + this.
+pub fn pause_state_of_events(events: &[Event]) -> PauseView {
+    let mut state = State::Idle(Idle);
+    let mut items = None;
+    for event in events {
+        let Some(input) = input_of_event(event) else {
+            continue;
+        };
+        if matches!(
+            input,
+            Input::PermissionsAsked(_)
+                | Input::ClarifyAsked(_)
+                | Input::InformAsked(_)
+                | Input::UnlockAsked(_)
+        ) {
+            items = event.body.clone();
+        }
+        if matches!(input, Input::AnswerGiven(_) | Input::RunEnded(_)) {
+            items = None;
+        }
+        state = match PauseRequests::transition(state, input) {
+            state_graph::Step::Moved(next) => next,
+            state_graph::Step::Refused(same, _) => same,
+        };
+    }
+    PauseView {
+        state: session_state_of_machine_state(&state, items.as_ref()),
+        items,
+    }
+}
+
+/// The public enum keeps its five names; each variant is the machine's state
+/// plus the items carried by the last request event of that kind.
+fn session_state_of_machine_state(state: &State, items: Option<&pb::event::Body>) -> SessionState {
+    use pb::payload::Kind;
+    let kind = items.and_then(|body| match body {
+        pb::event::Body::Payload(p) => p.kind.as_ref(),
+        _ => None,
+    });
+    match state {
+        State::Idle(Idle) => SessionState::Idle,
+        State::AwaitingPermission(AwaitingPermission) => SessionState::AwaitingPermission {
+            items: match kind {
+                Some(Kind::Permissions(p)) => p.items.clone(),
+                _ => Vec::new(),
+            },
+        },
+        State::AwaitingClarify(AwaitingClarify) => SessionState::AwaitingClarify {
+            items: match kind {
+                Some(Kind::Clarify(c)) => c.items.clone(),
+                _ => Vec::new(),
+            },
+        },
+        State::AwaitingInform(AwaitingInform) => SessionState::AwaitingInform {
+            items: match kind {
+                Some(Kind::Inform(i)) => i.items.clone(),
+                _ => Vec::new(),
+            },
+        },
+        State::AwaitingSandboxUnlock(AwaitingSandboxUnlock) => SessionState::AwaitingSandboxUnlock {
+            items: match kind {
+                Some(Kind::SandboxUnlock(u)) => u.items.clone(),
+                _ => Vec::new(),
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::proto::events;
+    use crate::session::log::read_events;
+    use pb::payload::Kind;
+    use state_graph::{Machine, Step};
+
+    /// Mint an event the way the log tests do (chaining is irrelevant here).
+    fn mint(body: pb::event::Body) -> Event {
+        crate::proto::envelope::mint(body, None, crate::proto::envelope::EventScope::Session)
+    }
+
+    fn write(path: &std::path::Path, bodies: &[pb::event::Body]) {
+        let mut prev: Option<Event> = None;
+        for body in bodies {
+            let ev = crate::proto::envelope::mint(
+                body.clone(),
+                prev.as_ref(),
+                crate::proto::envelope::EventScope::Session,
+            );
+            let json = serde_json::to_string(&ev).unwrap();
+            use std::io::Write;
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+                .unwrap();
+            writeln!(file, "{json}").unwrap();
+            prev = Some(ev);
+        }
+    }
+
+    fn permission_item(id: &str) -> pb::PermissionItem {
+        pb::PermissionItem {
+            id: id.into(),
+            cmd: "edit src/lib.rs".into(),
+            ..Default::default()
+        }
+    }
+
+    fn clarify_item(id: &str) -> pb::ClarifyItem {
+        pb::ClarifyItem {
+            id: id.into(),
+            content: "which database?".into(),
+            ..Default::default()
+        }
+    }
+
+    fn inform_item(id: &str) -> pb::InformItem {
+        pb::InformItem {
+            id: id.into(),
+            content: "note".into(),
+            ..Default::default()
+        }
+    }
+
+    // ── the five story tests ─────────────────────────────────────────────
+
+    #[test]
+    fn a_request_opens_its_awaiting_state() {
+        for (body, expected) in [
+            (
+                events::permissions(&[permission_item("p1")]),
+                SessionState::AwaitingPermission {
+                    items: vec![permission_item("p1")],
+                },
+            ),
+            (
+                events::clarify(&[clarify_item("c1")]),
+                SessionState::AwaitingClarify {
+                    items: vec![clarify_item("c1")],
+                },
+            ),
+            (
+                events::inform(&[inform_item("i1")]),
+                SessionState::AwaitingInform {
+                    items: vec![inform_item("i1")],
+                },
+            ),
+        ] {
+            let view = pause_state_of_events(&[mint(body)]);
+            assert_eq!(view.state, expected);
+        }
+    }
+
+    #[test]
+    fn a_newer_request_shadows_an_older_one() {
+        let events = vec![
+            mint(events::permissions(&[permission_item("p1")])),
+            mint(events::clarify(&[clarify_item("c1")])),
+        ];
+        let view = pause_state_of_events(&events);
+        assert_eq!(
+            view.state,
+            SessionState::AwaitingClarify {
+                items: vec![clarify_item("c1")]
+            }
+        );
+    }
+
+    #[test]
+    fn a_reply_returns_to_idle() {
+        let events = vec![
+            mint(events::clarify(&[clarify_item("c1")])),
+            mint(events::clarify_reply(&[pb::ClarifyReplyItem {
+                id: "c1".into(),
+                content: "postgres".into(),
+                reasoning: None,
+            }])),
+        ];
+        let view = pause_state_of_events(&events);
+        assert_eq!(view.state, SessionState::Idle);
+        assert!(view.items.is_none());
+    }
+
+    #[test]
+    fn a_stray_reply_leaves_idle_idle() {
+        let events = vec![mint(events::clarify_reply(&[pb::ClarifyReplyItem {
+            id: "c1".into(),
+            content: "postgres".into(),
+            reasoning: None,
+        }]))];
+        let view = pause_state_of_events(&events);
+        assert_eq!(view.state, SessionState::Idle);
+    }
+
+    #[test]
+    fn a_run_ending_returns_to_idle() {
+        for ending in [
+            events::run_complete(pb::RunComplete::default()),
+            events::run_cancelled(pb::RunCancelled::default()),
+            events::run_failed(pb::RunFailed::default()),
+        ] {
+            let events = vec![
+                mint(events::permissions(&[permission_item("p1")])),
+                mint(ending),
+            ];
+            let view = pause_state_of_events(&events);
+            assert_eq!(view.state, SessionState::Idle);
+        }
+    }
+
+    #[test]
+    fn a_turn_result_pause_is_not_an_input() {
+        let events = vec![mint(events::turn_result(pb::TurnResult::default()))];
+        assert_eq!(input_of_event(&events[0]), None);
+        let view = pause_state_of_events(&events);
+        assert_eq!(view.state, SessionState::Idle);
+    }
+
+    // ── the library's structural checks ──────────────────────────────────
+
+    /// 5 states x 6 inputs = 30 rows, no wildcard; the `machine!` macro itself
+    /// fails the build on an unreachable state or a dead end (a state with no
+    /// row that moves to another state), so a compiling machine proves both.
+    #[test]
+    fn table_is_complete_reachable_and_has_no_dead_ends() {
+        assert_eq!(PauseRequests::GRAPH.states.len(), 5);
+        assert_eq!(PauseRequests::GRAPH.inputs.len(), 6);
+        assert_eq!(PauseRequests::GRAPH.rows.len(), 30);
+        for row in PauseRequests::GRAPH.rows {
+            assert!(
+                !row.targets.is_empty() || !row.refusals.is_empty(),
+                "row {} + {} must not be a silent wildcard",
+                row.state,
+                row.input
+            );
+        }
+    }
+
+    /// The only moves the design allows (m2).
+    const ALLOWED_MOVES: &[(&str, &str, &str)] = &[
+        ("Idle", "PermissionsAsked", "AwaitingPermission"),
+        ("Idle", "ClarifyAsked", "AwaitingClarify"),
+        ("Idle", "InformAsked", "AwaitingInform"),
+        ("Idle", "UnlockAsked", "AwaitingSandboxUnlock"),
+        ("Idle", "AnswerGiven", "Idle"),
+        ("Idle", "RunEnded", "Idle"),
+        (
+            "AwaitingPermission",
+            "PermissionsAsked",
+            "AwaitingPermission",
+        ),
+        ("AwaitingPermission", "ClarifyAsked", "AwaitingClarify"),
+        ("AwaitingPermission", "InformAsked", "AwaitingInform"),
+        ("AwaitingPermission", "UnlockAsked", "AwaitingSandboxUnlock"),
+        ("AwaitingPermission", "AnswerGiven", "Idle"),
+        ("AwaitingPermission", "RunEnded", "Idle"),
+        ("AwaitingClarify", "PermissionsAsked", "AwaitingPermission"),
+        ("AwaitingClarify", "ClarifyAsked", "AwaitingClarify"),
+        ("AwaitingClarify", "InformAsked", "AwaitingInform"),
+        ("AwaitingClarify", "UnlockAsked", "AwaitingSandboxUnlock"),
+        ("AwaitingClarify", "AnswerGiven", "Idle"),
+        ("AwaitingClarify", "RunEnded", "Idle"),
+        ("AwaitingInform", "PermissionsAsked", "AwaitingPermission"),
+        ("AwaitingInform", "ClarifyAsked", "AwaitingClarify"),
+        ("AwaitingInform", "InformAsked", "AwaitingInform"),
+        ("AwaitingInform", "UnlockAsked", "AwaitingSandboxUnlock"),
+        ("AwaitingInform", "AnswerGiven", "Idle"),
+        ("AwaitingInform", "RunEnded", "Idle"),
+        (
+            "AwaitingSandboxUnlock",
+            "PermissionsAsked",
+            "AwaitingPermission",
+        ),
+        ("AwaitingSandboxUnlock", "ClarifyAsked", "AwaitingClarify"),
+        ("AwaitingSandboxUnlock", "InformAsked", "AwaitingInform"),
+        (
+            "AwaitingSandboxUnlock",
+            "UnlockAsked",
+            "AwaitingSandboxUnlock",
+        ),
+        ("AwaitingSandboxUnlock", "AnswerGiven", "Idle"),
+        ("AwaitingSandboxUnlock", "RunEnded", "Idle"),
+    ];
+
+    #[test]
+    fn every_transition_takes_only_an_allowed_move() {
+        for (from_name, state) in [
+            ("Idle", State::Idle(Idle)),
+            (
+                "AwaitingPermission",
+                State::AwaitingPermission(AwaitingPermission),
+            ),
+            ("AwaitingClarify", State::AwaitingClarify(AwaitingClarify)),
+            ("AwaitingInform", State::AwaitingInform(AwaitingInform)),
+            (
+                "AwaitingSandboxUnlock",
+                State::AwaitingSandboxUnlock(AwaitingSandboxUnlock),
+            ),
+        ] {
+            for input in [
+                Input::PermissionsAsked(PermissionsAsked),
+                Input::ClarifyAsked(ClarifyAsked),
+                Input::InformAsked(InformAsked),
+                Input::UnlockAsked(UnlockAsked),
+                Input::AnswerGiven(AnswerGiven),
+                Input::RunEnded(RunEnded),
+            ] {
+                let step = PauseRequests::transition(state.clone(), input.clone());
+                let input_name = input_name(&input);
+                let refused = step.refusal().is_some();
+                let to = state_name_of(step.into_state());
+                assert!(
+                    ALLOWED_MOVES.iter().any(|(f, i, t)| {
+                        *f == from_name && *i == input_name && *t == to
+                    }),
+                    "{from_name} + {input_name} -> {to} is not an allowed move"
+                );
+                assert!(
+                    !refused,
+                    "no row refuses: {from_name} + {input_name}"
+                );
+            }
+        }
+    }
+
+    fn input_name(input: &Input) -> &'static str {
+        match input {
+            Input::PermissionsAsked(_) => "PermissionsAsked",
+            Input::ClarifyAsked(_) => "ClarifyAsked",
+            Input::InformAsked(_) => "InformAsked",
+            Input::UnlockAsked(_) => "UnlockAsked",
+            Input::AnswerGiven(_) => "AnswerGiven",
+            Input::RunEnded(_) => "RunEnded",
+        }
+    }
+
+    fn state_name_of(state: State) -> &'static str {
+        match state {
+            State::Idle(_) => "Idle",
+            State::AwaitingPermission(_) => "AwaitingPermission",
+            State::AwaitingClarify(_) => "AwaitingClarify",
+            State::AwaitingInform(_) => "AwaitingInform",
+            State::AwaitingSandboxUnlock(_) => "AwaitingSandboxUnlock",
+        }
+    }
+
+    // ── diagram ──────────────────────────────────────────────────────────
+
+    #[test]
+    fn diagram_is_current() {
+        state_graph_diagram::assert_diagram_current::<PauseRequests>(
+            "src/session/pause_machine.diag.json",
+        );
+    }
+
+    // ── log replay against the old backward walk ─────────────────────────
+
+    /// The old backward walk of `session_state`, kept only as the p1 oracle
+    /// (deleted in p2 when every caller goes through the machine).
+    fn old_session_state_of(events: &[Event]) -> SessionState {
+        for event in events.iter().rev() {
+            match crate::proto::event_kind(event) {
+                Some(Kind::Permissions(p)) => {
+                    return SessionState::AwaitingPermission {
+                        items: p.items.clone(),
+                    };
+                }
+                Some(Kind::PermissionsReply(_)) => return SessionState::Idle,
+                Some(Kind::Clarify(c)) => {
+                    return SessionState::AwaitingClarify {
+                        items: c.items.clone(),
+                    };
+                }
+                Some(Kind::ClarifyReply(_)) => return SessionState::Idle,
+                Some(Kind::Inform(i)) => {
+                    return SessionState::AwaitingInform {
+                        items: i.items.clone(),
+                    };
+                }
+                Some(Kind::InformReply(_)) => return SessionState::Idle,
+                Some(Kind::SandboxUnlock(u)) => {
+                    return SessionState::AwaitingSandboxUnlock {
+                        items: u.items.clone(),
+                    };
+                }
+                Some(Kind::SandboxUnlockReply(_)) => return SessionState::Idle,
+                Some(Kind::RunComplete(_))
+                | Some(Kind::RunCancelled(_))
+                | Some(Kind::RunFailed(_)) => return SessionState::Idle,
+                _ => continue,
+            }
+        }
+        SessionState::Idle
+    }
+
+    /// The hand-built logs below are BUILT, not recorded: a lane worker cannot
+    /// record a clarify / inform / sandbox-unlock pause, so these log files
+    /// are minted here (same event kinds and chaining as a real session, but
+    /// every value is synthetic; no real local values of any kind). They get
+    /// `.shape` snapshots like the recorded fixtures (tests/real_logs.rs).
+    /// The prefix gate over all logs is green when written: the machine is by
+    /// construction an exact restatement of the old walk (the m2 table == the
+    /// old walk), and the eight recorded fixtures were replayed while writing
+    /// this test.
+    #[test]
+    fn every_prefix_of_every_recorded_log_agrees_with_the_old_walk() {
+        // Every log in tests/fixtures/logs/ — the 8 recorded fixtures and the
+        // 4 hand-built ones — folded prefix by prefix through both the machine
+        // and the oracle.
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/logs");
+        let mut seen = 0;
+        for entry in std::fs::read_dir(&fixtures).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("jsonl") {
+                continue;
+            }
+            seen += 1;
+            let events = read_events(&path).expect("the log reads");
+            for n in 0..=events.len() {
+                let prefix = &events[..n];
+                let machine_view = pause_state_of_events(prefix);
+                assert_eq!(
+                    machine_view.state,
+                    old_session_state_of(prefix),
+                    "{} prefix {n}: machine and old walk disagree",
+                    path.display()
+                );
+            }
+        }
+        // 8 recorded fixtures + 4 built logs.
+        assert!(seen >= 12, "the fixtures are present, saw {seen}");
+    }
+
+    /// One-off generator for the hand-built logs (run with
+    /// GAIT_WRITE_BUILT_LOGS=1); not a gate.
+    #[test]
+    #[ignore]
+    fn generate_built_logs_once() {
+        if std::env::var_os("GAIT_WRITE_BUILT_LOGS").is_none() {
+            return;
+        }
+        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/logs");
+        let logs: &[(&str, Vec<pb::event::Body>)] = &[
+            (
+                "built-clarify-pause",
+                vec![
+                    events::session_start("sbuilt1".into(), None, None, false),
+                    events::user_text("please proceed".into()),
+                    events::clarify(&[clarify_item("c1")]),
+                ],
+            ),
+            (
+                "built-inform-pause",
+                vec![
+                    events::session_start("sbuilt2".into(), None, None, false),
+                    events::user_text("go on".into()),
+                    events::inform(&[inform_item("i1")]),
+                ],
+            ),
+            (
+                "built-unlock-pause",
+                vec![
+                    events::session_start("sbuilt3".into(), None, None, false),
+                    events::sandbox_unlock(&[pb::SandboxUnlockItem {
+                        id: "u1".into(),
+                        tool_name: "write".into(),
+                        resource: "/built/example.txt".into(),
+                        dimension: "write".into(),
+                        preview: None,
+                        config_key: None,
+                        config_value: None,
+                        resources: vec![],
+                    }]),
+                ],
+            ),
+            (
+                "built-permissions-answered-then-run-closed",
+                vec![
+                    events::session_start("sbuilt4".into(), None, None, false),
+                    events::permissions(&[permission_item("p1")]),
+                    events::permissions_reply(&[pb::PermissionsReplyItem {
+                        id: "p1".into(),
+                        decision: pb::Decision::Allow as i32,
+                        text: None,
+                        scope: pb::Scope::Once as i32,
+                    }]),
+                    events::run_complete(pb::RunComplete::default()),
+                ],
+            ),
+        ];
+        for (name, bodies) in logs {
+            let path = fixtures.join(format!("{name}.jsonl"));
+            std::fs::remove_file(&path).ok();
+            write(&path, bodies);
+            let events = read_events(&path).unwrap();
+            let msgs = crate::session::retrace::messages(&events).unwrap();
+            let mut out = format!("events {}\nmessages {}\n", events.len(), msgs.len());
+            for m in &msgs {
+                let d = format!("{m:?}");
+                out.push_str(d.split(|c: char| !c.is_alphanumeric()).next().unwrap_or(""));
+                out.push('\n');
+            }
+            let agent = crate::session::retrace::active_agent(
+                &events,
+                crate::session::retrace::AgentState::default(),
+            );
+            out.push_str(&format!("tools {}\n", agent.tools.len()));
+            out.push_str(&format!(
+                "mutations {}\n",
+                crate::session::retrace::active_mutations(&events).len()
+            ));
+            std::fs::write(fixtures.join(format!("{name}.shape")), out).unwrap();
+        }
+    }
+}
