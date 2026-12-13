@@ -156,27 +156,92 @@ impl ReplSource {
     /// Shared `/unlock` and unlock-prompt answer path: drive
     /// `gait_ops::permission::unlock` in-process for the current session.
     /// `op_scope` comes from the `/unlock` argument or from the prompt's
-    /// answer; the grant is always at the exact resource. On Ok the reply is
-    /// already appended, so the caller should resume (`TurnStart::Resume`);
-    /// `Ok(false)` means nothing was answered (the op failed) and the REPL
-    /// keeps reading lines.
+    /// answer. `choice` optionally widens a single-item pause to one of its
+    /// listed resources (a multi-item pause is exact-only). On Ok the reply
+    /// is already appended, so the caller should resume
+    /// (`TurnStart::Resume`); `Ok(false)` means nothing was answered (the op
+    /// failed) and the REPL keeps reading lines.
     fn run_unlock_op(
         &mut self,
         op_scope: gait_ops::permission::GrantScope,
+        choice: Option<String>,
     ) -> anyhow::Result<bool> {
+        let choices = match (&choice, op_scope) {
+            (Some(_), gait_ops::permission::GrantScope::Agent) => {
+                self.shared.borrow_mut().builder.write_raw(
+                    "[gait] /unlock: a resource number cannot be combined with `agent`\r\n",
+                );
+                return Ok(false);
+            }
+            (Some(resource), _) => {
+                match gait_ops::permission::pending_unlock_items(&self.gait_dir, &self.session_id) {
+                    Ok(items) if items.len() == 1 => vec![gait_ops::permission::UnlockChoice {
+                        id: items[0].id.clone(),
+                        resource: resource.clone(),
+                    }],
+                    Ok(_) => {
+                        self.shared.borrow_mut().builder.write_raw(
+                            "[gait] /unlock: a pause with more than one item is exact only\r\n",
+                        );
+                        return Ok(false);
+                    }
+                    Err(e) => {
+                        self.shared
+                            .borrow_mut()
+                            .builder
+                            .write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                        return Ok(false);
+                    }
+                }
+            }
+            (None, _) => vec![],
+        };
         match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
             gait_dir: self.gait_dir.clone(),
             session_id: self.session_id.clone(),
             scope: op_scope,
             agent: None,
-            choices: vec![],
+            choices,
         }) {
             Ok(outcome) => {
-                for w in &outcome.warnings {
-                    self.shared
-                        .borrow_mut()
-                        .builder
-                        .write_raw(&format!("[gait] unlock: {w}\r\n"));
+                if !outcome.warnings.is_empty() {
+                    for w in &outcome.warnings {
+                        self.shared
+                            .borrow_mut()
+                            .builder
+                            .write_raw(&format!("[gait] unlock: {w}\r\n"));
+                    }
+                } else if matches!(
+                    op_scope,
+                    gait_ops::permission::GrantScope::Global
+                ) {
+                    // Only items whose grant was actually persisted get the
+                    // saved line; it names each item's own config key and
+                    // granted resource.
+                    for it in &outcome.reply_items {
+                        if !outcome.persisted.iter().any(|p| p == &it.id) {
+                            continue;
+                        }
+                        let key = gait_ops::permission::pending_unlock_items(
+                            &self.gait_dir,
+                            &self.session_id,
+                        )
+                        .ok()
+                        .and_then(|items| {
+                            items
+                                .iter()
+                                .find(|i| i.id == it.id)
+                                .and_then(|i| i.config_key.clone())
+                        });
+                        let line = crate::ui::unlock::saved_line(
+                            key.as_deref(),
+                            it.resource.as_deref().unwrap_or_default(),
+                        );
+                        self.shared
+                            .borrow_mut()
+                            .builder
+                            .write_raw(&format!("{line}\r\n"));
+                    }
                 }
                 Ok(true)
             }
@@ -191,27 +256,72 @@ impl ReplSource {
         }
     }
 
-    /// `/unlock [scope]` for a block the prompt declined earlier: resolves the
-    /// scope argument (default `once`) and ends with a resume on Ok so the
-    /// appended reply folds.
+    /// `/unlock [scope] [N]` for a block the prompt declined earlier:
+    /// resolves the scope argument (default `once`) and an optional resource
+    /// number (same numbering as the prompt: 1 = exact, highest = widest;
+    /// single-item pauses only) and ends with a resume on Ok so the appended
+    /// reply folds.
     fn run_unlock_command(&mut self, args: &str) -> anyhow::Result<bool> {
-        // `/unlock` = once; `/unlock [once|session|global|agent]` in any order.
+        // `/unlock` = once; `/unlock [once|session|global|agent] [N]` in any order.
         let mut op_scope = gait_ops::permission::GrantScope::Once;
+        let mut resource: Option<String> = None;
         for tok in args.split_whitespace() {
             match tok {
                 "once" => op_scope = gait_ops::permission::GrantScope::Once,
                 "session" => op_scope = gait_ops::permission::GrantScope::Session,
                 "global" => op_scope = gait_ops::permission::GrantScope::Global,
                 "agent" => op_scope = gait_ops::permission::GrantScope::Agent,
+                t if t.chars().all(|c| c.is_ascii_digit()) && !t.is_empty() => {
+                    let n: usize = match t.parse() {
+                        Ok(n) if n >= 1 => n,
+                        _ => {
+                            self.shared.borrow_mut().builder.write_raw(
+                                "[gait] usage: /unlock [once|session|global|agent] [1-9]\r\n",
+                            );
+                            return Ok(false);
+                        }
+                    };
+                    match gait_ops::permission::pending_unlock_items(
+                        &self.gait_dir,
+                        &self.session_id,
+                    ) {
+                        Ok(items) if items.len() == 1 => {
+                            let res = gait_ops::permission::item_resources(&items[0]);
+                            match res.len().checked_sub(n).and_then(|i| res.get(i)) {
+                                Some(r) => resource = Some(r.clone()),
+                                None => {
+                                    self.shared.borrow_mut().builder.write_raw(&format!(
+                                        "[gait] /unlock: no resource {n}; this item offers {} \r\n",
+                                        res.len()
+                                    ));
+                                    return Ok(false);
+                                }
+                            }
+                        }
+                        Ok(_) => {
+                            self.shared.borrow_mut().builder.write_raw(
+                                "[gait] /unlock: a pause with more than one item is exact only\r\n",
+                            );
+                            return Ok(false);
+                        }
+                        Err(e) => {
+                            self.shared
+                                .borrow_mut()
+                                .builder
+                                .write_raw(&format!("[gait] unlock failed: {e}\r\n"));
+                            return Ok(false);
+                        }
+                    }
+                }
                 _ => {
                     self.shared.borrow_mut().builder.write_raw(
-                        "[gait] usage: /unlock [once|session|global|agent]\r\n",
+                        "[gait] usage: /unlock [once|session|global|agent] [1-9]\r\n",
                     );
                     return Ok(false);
                 }
             }
         }
-        self.run_unlock_op(op_scope)
+        self.run_unlock_op(op_scope, resource)
     }
 
     fn log_path(&self) -> PathBuf {

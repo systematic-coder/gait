@@ -321,6 +321,106 @@ pub fn build_permission_options(
     (options, map)
 }
 
+/// Bridge a sandbox-unlock pause to a flat ACP option list plus a decode map
+/// from option id to `(GrantScope, Option<UnlockChoice>)` — the unlock
+/// mirror of `build_permission_options`. Opaque ordinal option ids; labels
+/// come from each item's own resources. A single-item pause offers one
+/// option per listed resource (the item's exact resource first, then each
+/// wider rung: "Allow <resource> once" / "Allow <resource> this session");
+/// a multi-item pause offers exact only ("Allow once" / "Allow this
+/// session"). No deny-side options: `unlock()` is allow-only, and a
+/// cancelled dialog leaves the log awaiting-unlock for `/unlock` later.
+pub fn build_unlock_options(
+    items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
+) -> (
+    Vec<PermissionOption>,
+    HashMap<PermissionOptionId, (GrantScope, Option<gait_ops::permission::UnlockChoice>)>,
+) {
+    let mut options = Vec::new();
+    let mut map: HashMap<
+        PermissionOptionId,
+        (GrantScope, Option<gait_ops::permission::UnlockChoice>),
+    > = HashMap::new();
+    let mut next = 0u32;
+    let mut push = |options: &mut Vec<PermissionOption>,
+                    map: &mut HashMap<
+        PermissionOptionId,
+        (GrantScope, Option<gait_ops::permission::UnlockChoice>),
+    >,
+                    label: String,
+                    kind: PermissionOptionKind,
+                    scope: GrantScope,
+                    choice: Option<gait_ops::permission::UnlockChoice>| {
+        let id = PermissionOptionId::new(next.to_string());
+        next += 1;
+        options.push(PermissionOption::new(id.clone(), label.as_str(), kind));
+        map.insert(id, (scope, choice));
+    };
+
+    if let [item] = items {
+        // Broad → specific list: index 0 is the widest rung, the last the
+        // item's exact resource. Present exact first, then each wider rung.
+        let resources = gait_ops::permission::item_resources(item);
+        let exact = resources.last().cloned().unwrap_or_else(|| item.resource.clone());
+        for (i, res) in resources.iter().rev().enumerate() {
+            for (scope, kind, tag) in [
+                (
+                    GrantScope::Once,
+                    PermissionOptionKind::AllowOnce,
+                    "once",
+                ),
+                (
+                    GrantScope::Session,
+                    PermissionOptionKind::AllowAlways,
+                    "this session",
+                ),
+            ] {
+                let label = if i == 0 {
+                    format!("Allow {tag}")
+                } else {
+                    format!("Allow {res} {tag}")
+                };
+                push(
+                    &mut options,
+                    &mut map,
+                    label,
+                    kind,
+                    scope,
+                    Some(gait_ops::permission::UnlockChoice {
+                        id: item.id.clone(),
+                        resource: if i == 0 {
+                            exact.clone()
+                        } else {
+                            res.clone()
+                        },
+                    }),
+                );
+            }
+        }
+    } else {
+        // Multi-item pause: the door enforces exact-only, so no resource
+        // options are offered (None choice = each item's own resource).
+        push(
+            &mut options,
+            &mut map,
+            "Allow once".to_string(),
+            PermissionOptionKind::AllowOnce,
+            GrantScope::Once,
+            None,
+        );
+        push(
+            &mut options,
+            &mut map,
+            "Allow this session".to_string(),
+            PermissionOptionKind::AllowAlways,
+            GrantScope::Session,
+            None,
+        );
+    }
+
+    (options, map)
+}
+
 /// Drives one ACP-initiated turn, including the Phase-3 permission loop.
 pub struct AcpTurnSource {
     first: Option<TurnStart>,
@@ -557,42 +657,25 @@ impl AcpTurnSource {
         }
     }
 
-    /// Sends one `session/request_permission` for the pause: Once and Session
-    /// at the exact resource (a pause is exact only). The dialog text names
-    /// the resources and the `config_key` of the first item. Returns the
-    /// chosen scope.
+    /// Sends one `session/request_permission` for the pause. Single-item
+    /// pauses offer an option per listed resource (from `item_resources`)
+    /// for Once and Session at each rung; multi-item pauses are exact-only.
+    /// The dialog text names the resources and the `config_key` of the first
+    /// item. Returns the chosen scope and the chosen resource (`None` =
+    /// each item's own exact resource).
     async fn resume_sandbox_unlock(
         &self,
         items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
-    ) -> Option<gait_ops::permission::GrantScope> {
+    ) -> Option<(
+        gait_ops::permission::GrantScope,
+        Option<gait_ops::permission::UnlockChoice>,
+    )> {
         use agent_client_protocol::schema::v1::{
             PermissionOption, PermissionOptionId, PermissionOptionKind, RequestPermissionOutcome,
             RequestPermissionRequest, SelectedPermissionOutcome,
         };
         use gait_ops::permission::GrantScope;
-        // (option id, scope, label) for every choice offered.
-        let choices: Vec<(String, GrantScope, String)> = vec![
-            (
-                "once".into(),
-                GrantScope::Once,
-                "Allow once".into(),
-            ),
-            (
-                "session".into(),
-                GrantScope::Session,
-                "Allow this session".into(),
-            ),
-        ];
-        let options: Vec<PermissionOption> = choices
-            .iter()
-            .map(|(id, scope, label)| {
-                let kind = match scope {
-                    GrantScope::Session => PermissionOptionKind::AllowAlways,
-                    _ => PermissionOptionKind::AllowOnce,
-                };
-                PermissionOption::new(PermissionOptionId::new(id.as_str()), label.as_str(), kind)
-            })
-            .collect();
+        let (options, map) = build_unlock_options(items);
         let resources: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
         let title = match items.first().and_then(|i| i.config_key.as_deref()) {
             Some(key) => format!(
@@ -623,10 +706,7 @@ impl AcpTurnSource {
         note_answer("permission", resp.meta.as_ref());
         match resp.outcome {
             RequestPermissionOutcome::Selected(SelectedPermissionOutcome { option_id, .. }) => {
-                choices
-                    .iter()
-                    .find(|(id, _, _)| id == option_id.0.as_ref())
-                    .map(|(_, scope, _)| *scope)
+                map.get(&option_id).cloned()
             }
             _ => {
                 self.note_cause(resp.meta.as_ref());
@@ -902,16 +982,19 @@ impl TurnSource for AcpTurnSource {
                     _ = self.cancel.cancelled() => return None,
                     s = self.resume_sandbox_unlock(&items) => s,
                 };
-                let Some(scope) = choice else {
+                let Some((scope, unlock_choice)) = choice else {
                     self.cancel.cancel();
                     return None;
                 };
+                // A multi-item pause decodes to a `None` choice (exact
+                // only); a single item decodes to the chosen listed resource.
+                let choices = unlock_choice.map(|c| vec![c]).unwrap_or_default();
                 match gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
                     gait_dir: self.gait_dir.clone(),
                     session_id: self.sid.clone(),
                     scope,
                     agent: None,
-                    choices: vec![],
+                    choices,
                 }) {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,

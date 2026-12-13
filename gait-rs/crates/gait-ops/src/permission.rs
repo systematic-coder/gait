@@ -501,6 +501,10 @@ pub struct UnlockChoice {
     pub resource: String,
 }
 
+/// Re-export so front ends (REPL, plain, ACP) can read an item's resource
+/// list without a direct `gait-state` dependency.
+pub use gait_state::permissions::item_resources;
+
 /// Outcome returned by [`unlock`]. Carries the reply items, the count of
 /// grants persisted to config/frontmatter (0 for once/session), and any
 /// non-fatal warnings the persistence step emitted.

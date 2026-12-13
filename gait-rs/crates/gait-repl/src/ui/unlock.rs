@@ -85,11 +85,12 @@ pub fn parse_unlock_response(input: &str, n_options: usize) -> Option<UnlockAnsw
 }
 
 /// The confirmation line printed after a Global (`g`) answer, whose grant was
-/// persisted to `gait.jsonc`.
-pub fn saved_line(item: &SandboxUnlockItem, granted_resource: &str) -> String {
+/// persisted to `gait.jsonc`: the item's own config key and the granted
+/// resource.
+pub fn saved_line(config_key: Option<&str>, granted_resource: &str) -> String {
     format!(
         "saved to gait.jsonc: {} += {}",
-        item.config_key.as_deref().unwrap_or("sandbox"),
+        config_key.unwrap_or("sandbox"),
         granted_resource
     )
 }

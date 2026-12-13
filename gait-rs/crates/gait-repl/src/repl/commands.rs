@@ -148,7 +148,7 @@ pub const COMMANDS: &[ReplCommand] = &[
         aliases: &[],
         desc: "Unlock a held session",
         group: "session",
-        usage: "/unlock [once|session|global|agent]",
+        usage: "/unlock [once|session|global|agent] [1-9]",
     },
     ReplCommand {
         id: ReplCommandId::Skill,

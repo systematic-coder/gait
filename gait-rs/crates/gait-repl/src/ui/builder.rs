@@ -168,13 +168,16 @@ impl ReplBuilder {
         }
     }
 
-    /// The sandbox-unlock prompt: what was blocked, the exact resource to
-    /// grant, and the scope letter. An allow answer drives
-    /// `gait_ops::permission::unlock` in-process (which writes the
-    /// `SandboxUnlockReply` to the session log) and returns `respawn: true`
-    /// so the reply folds without a re-append. A reject writes NO reply —
-    /// `unlock()` is allow-only, the log stays awaiting-unlock and `/unlock`
-    /// still works later — so the turn ends as today.
+    /// The sandbox-unlock prompt: what was blocked, each item's resource list
+    /// (from `item_resources`), and the scope letter. `n` picks
+    /// `resources[len - n]`: 1 is the exact resource, the highest number the
+    /// widest, matching the permission prompt's numbering; no number means
+    /// exact. An allow answer drives `gait_ops::permission::unlock`
+    /// in-process (which writes the `SandboxUnlockReply` to the session log)
+    /// and returns `respawn: true` so the reply folds without a re-append. A
+    /// reject writes NO reply — `unlock()` is allow-only, the log stays
+    /// awaiting-unlock and `/unlock` still works later — so the turn ends as
+    /// today.
     fn run_sandbox_unlock(
         &mut self,
         items: Vec<pb::SandboxUnlockItem>,
@@ -186,21 +189,33 @@ impl ReplBuilder {
             respawn: false,
         };
         // `unlock()` approves every pending item of the pause in one go and
-        // the user answers once; the grant is at the exact resource, so the
-        // prompt shows no numbered options.
-        let Some(first) = items.first() else {
+        // the user answers once. A pause with more than one item is exact
+        // only (the door enforces it), so those items show no numbered list;
+        // a single item lists its own resources broad → specific, numbered
+        // like the permission prompt: 1 = exact, highest = widest.
+        if items.is_empty() {
             return Ok(declined);
-        };
+        }
+        let single = items.len() == 1;
+        let first_resources = single
+            .then(|| gait_ops::permission::item_resources(&items[0]))
+            .unwrap_or_default();
+        let n_options = first_resources.len();
         let prompt_str = format!("  {}", RESET);
         let muted = self.renderer.theme().muted.fg();
         let accent = self.renderer.theme().accent.fg();
         eprint!("\r\n");
-        eprint!("{accent}⟳ {}{RESET}\r\n", first.tool_name);
+        eprint!("{accent}⟳ {}{RESET}\r\n", items[0].tool_name);
         for item in &items {
             eprint!(
                 "  {muted}{}{RESET}\r\n",
                 crate::ui::unlock::block_summary(item)
             );
+            if single {
+                for (i, res) in first_resources.iter().rev().enumerate() {
+                    eprint!("  {muted}[{}] {res}{RESET}\r\n", i + 1);
+                }
+            }
         }
         eprint!("\r\n");
         eprint!(
@@ -212,7 +227,7 @@ impl ReplBuilder {
             match self.reader.read_line(&pmt) {
                 Ok(Signal::Success(input)) => {
                     eprint!("{RESET}");
-                    match parse_unlock_response(&input, 1) {
+                    match parse_unlock_response(&input, n_options) {
                         Some(a) => break a,
                         None => {
                             eprint!("  {muted}unrecognized — e.g. 1, s, g, r{RESET}\r\n");
@@ -228,14 +243,14 @@ impl ReplBuilder {
             }
         };
 
-        let scope = match answer {
+        let (scope, option) = match answer {
             UnlockAnswer::Reject => {
                 self.write_raw(&format!(
                     "{muted}unlock declined — the sandboxed command stays blocked (/unlock can still approve it later){RESET}\r\n"
                 ));
                 return Ok(declined);
             }
-            UnlockAnswer::Allow { scope, .. } => scope,
+            UnlockAnswer::Allow { scope, option } => (scope, option),
         };
 
         let op_scope = match scope {
@@ -248,16 +263,42 @@ impl ReplBuilder {
             session_id: session_id.to_string(),
             scope: op_scope,
             agent: None,
-            choices: vec![],
+            // A single-item pause may grant a wider listed resource; a
+            // multi-item pause is exact-only (empty choices = exact).
+            choices: if single {
+                // n picks resources[len - n]: 1 = exact (the last entry).
+                let idx = first_resources.len().saturating_sub(option);
+                first_resources
+                    .get(idx)
+                    .map(|r| {
+                        vec![gait_ops::permission::UnlockChoice {
+                            id: items[0].id.clone(),
+                            resource: r.clone(),
+                        }]
+                    })
+                    .unwrap_or_default()
+            } else {
+                vec![]
+            },
         }) {
             Ok(outcome) => {
-                for w in &outcome.warnings {
-                    self.write_raw(&format!("[gait] unlock: {w}\r\n"));
-                }
-                if scope == UnlockScope::Global {
+                if !outcome.warnings.is_empty() {
+                    for w in &outcome.warnings {
+                        self.write_raw(&format!("[gait] unlock: {w}\r\n"));
+                    }
+                } else if scope == UnlockScope::Global {
+                    // Only reply items whose grant was actually persisted get
+                    // the saved line, and it names the item's own config key
+                    // and granted resource.
                     for it in &outcome.reply_items {
-                        let granted = it.resource.as_deref().unwrap_or(&first.resource);
-                        let line = crate::ui::unlock::saved_line(first, granted);
+                        if !outcome.persisted.iter().any(|p| p == &it.id) {
+                            continue;
+                        }
+                        let item = items.iter().find(|i| i.id == it.id);
+                        let line = crate::ui::unlock::saved_line(
+                            item.and_then(|i| i.config_key.as_deref()),
+                            it.resource.as_deref().unwrap_or_default(),
+                        );
                         self.write_raw(&format!("{line}\r\n"));
                     }
                 }
