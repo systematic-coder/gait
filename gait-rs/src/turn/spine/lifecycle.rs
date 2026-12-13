@@ -586,22 +586,18 @@ fn settle_turn(
             // checkpoint, RunEndState, summary for Done, then
             // RunComplete/RunCancelled/RunFailed), with the token minted
             // through the machine's own RunClosed transition.
-            let command = crate::turn::run_machine::close_command(after.clone())?;
-            debug_assert_eq!(
-                command.ending().name(),
-                after.name(),
-                "CloseRun keys on the state LEFT"
-            );
+            // The token is minted from the LOG: close_command re-reads the
+            // events (now holding the final TurnResult), checks the run and
+            // the ending state, and runs the machine's own RunClosed
+            // transition.
+            let command =
+                crate::turn::run_machine::close_command(&log.events(), started.run.index)?;
             crate::turn::run_machine::close_run(
                 &crate::turn::run_machine::CloseRunCtx {
                     log,
                     git,
                     codebase,
-                    run: started.run.index,
-                    baseline_checkpoint: started.run.baseline_checkpoint.clone(),
-                    start_seq: started.run.start_seq,
                     end_seq: turn_event.seq,
-                    outcome,
                 },
                 command,
             )?;
