@@ -93,7 +93,7 @@ pub(crate) fn input_of_outcome(outcome: &pb::turn_result::Outcome) -> Input {
 /// no open run means Closed; an unmatched TurnStart means Running; else the
 /// last turn's outcome decides (no turns at all means Opened).
 pub(crate) fn state_of_events(events: &[Event]) -> anyhow::Result<State> {
-    let Some(active) = crate::turn::run_lifecycle::latest_active_run(events)? else {
+    let Some(active) = active_run_of_events(events)? else {
         return Ok(State::Closed(Closed));
     };
     if active.unmatched_turn.is_some() {
@@ -112,6 +112,37 @@ pub(crate) fn state_of_events(events: &[Event]) -> anyhow::Result<State> {
         }
     })
 }
+
+/// The one reader of the open run from the log's events: `None` when no run
+/// is open (Closed), the latest `ActiveRun` otherwise. Both `state_of_events`
+/// and `close_command` go through it, so there is one owner.
+pub(crate) fn active_run_of_events(
+    events: &[Event],
+) -> anyhow::Result<Option<crate::turn::run_lifecycle::ActiveRun>> {
+    crate::turn::run_lifecycle::latest_active_run(events)
+}
+
+/// A close was asked for a run that is not the open one (per k1), raised
+/// through `coded_error::into_anyhow` like the machine's refusal codes.
+#[derive(Debug, coded_error::CodedError)]
+#[coded(namespace = "gait.run_lifecycle")]
+pub(crate) enum NotTheOpenRun {
+    #[coded(code = "not_the_open_run", class = Logical)]
+    NotTheOpenRun { asked_for: u32, open: u32 },
+}
+
+impl std::fmt::Display for NotTheOpenRun {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotTheOpenRun { asked_for, open } => write!(
+                f,
+                "run {asked_for} is not the open run (the open run is {open})"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for NotTheOpenRun {}
 
 /// `transition`, but a refusal becomes an error carrying the refusal's
 /// stable code, for callers that treat a refusal as a bug or a misue.
@@ -156,40 +187,110 @@ pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
 /// path and the recovery path.
 ///
 /// A `CloseRun` is a token, not a value: it is not `Clone` or `Copy` (one token
-/// closes one run), its field is private, and it can only be minted by
-/// [`close_command`], which runs the machine's own RunClosed transition first.
-/// Carrying one therefore proves a RunClosed transition happened — but NOT
-/// that the state was read from the log.
+/// closes one run), its fields are private, and it can only be minted by
+/// [`close_command`], which reads the run's state from the log and runs the
+/// machine's own RunClosed transition first. Carrying one therefore proves the
+/// close is for the open run, its log state was an ending, and a RunClosed
+/// transition happened.
 #[derive(Debug)]
 pub(crate) struct CloseRun {
-    ending: State,
+    run: u32,
+    ending: Ending,
+    start_seq: u64,
+    baseline_checkpoint: Option<String>,
 }
 
 impl CloseRun {
-    /// The ending state the token was minted from.
-    pub(crate) fn ending(&self) -> &State {
+    /// The run the token closes.
+    #[cfg(test)]
+    pub(crate) fn run(&self) -> u32 {
+        self.run
+    }
+
+    /// The narrowed ending the token was minted from.
+    #[cfg(test)]
+    pub(crate) fn ending(&self) -> &Ending {
         &self.ending
     }
 }
 
-/// `actions(old, new)`, pure. Keyed on the state LEFT (`ending`): a recovered
-/// unclosed tail never re-enters Done/Cancelled/Failed, so both the normal and
-/// the recovery path reach this through RunClosed.
-fn actions(old: State, new: State) -> Option<CloseRun> {
-    match (&old, &new) {
-        (State::Done(_) | State::Cancelled(_) | State::Failed(_), State::Closed(_)) => {
-            Some(CloseRun { ending: old })
-        }
-        _ => None,
-    }
+/// The ending a close token carries, narrowed from the log's final turn
+/// outcome: a Pause cannot be an ending, so `close_run`'s match needs no
+/// Pause arm.
+#[derive(Debug)]
+pub(crate) enum Ending {
+    #[allow(dead_code)] // carried for the token's payload parity with Failed
+    Done(pb::TurnDone),
+    #[allow(dead_code)] // carried for the token's payload parity with Failed
+    Cancelled(pb::TurnCancelled),
+    Failed(pb::TurnFailed),
 }
 
-/// The one door to a close token: run the machine's own RunClosed transition
-/// from `ending` (a non-ending state is refused with the machine's refusal),
-/// then mint the token from `actions(old, new)`.
-pub(crate) fn close_command(ending: State) -> anyhow::Result<CloseRun> {
-    let closed = transition_or_err(ending.clone(), Input::RunClosed(RunClosed))?;
-    Ok(actions(ending, closed).expect("an ending + RunClosed always yields a CloseRun command"))
+/// The one door to a close token. Reads the run's state from the LOG (the
+/// single source of truth — nothing else may mint a token), checks the run
+/// index against the open run, checks the state is an ending (Done,
+/// Cancelled, Failed), then runs the machine's own RunClosed transition and
+/// mints the token from what the log held.
+///
+/// Order of checks: no open run gives the machine's refusal
+/// `no_run_to_close` (e.g. a Paused run, or an already-closed one); a run
+/// mismatch gives `not_the_open_run`; then the state check.
+pub(crate) fn close_command(events: &[Event], run: u32) -> anyhow::Result<CloseRun> {
+    let Some(active) = active_run_of_events(events)? else {
+        // No open run: the machine's own refusal (Closed + RunClosed).
+        match transition_or_err(State::Closed(Closed), Input::RunClosed(RunClosed)) {
+            Err(err) => return Err(err),
+            Ok(_) => unreachable!("Closed + RunClosed is refused"),
+        }
+    };
+    if active.index != run {
+        return Err(coded_error::into_anyhow(NotTheOpenRun::NotTheOpenRun {
+            asked_for: run,
+            open: active.index,
+        }));
+    }
+    let state = state_of_events(events)?;
+    let closing = match &state {
+        State::Done(Done) | State::Cancelled(Cancelled) | State::Failed(Failed) => {}
+        other => {
+            // Not an ending: the machine's own refusal for that state +
+            // RunClosed (Paused + RunClosed gives no_run_to_close).
+            let refused = match RunLifecycle::transition(state.clone(), Input::RunClosed(RunClosed)) {
+                state_graph::Step::Moved(_) => {
+                    unreachable!("{} + RunClosed is never a move", other.name())
+                }
+                state_graph::Step::Refused(_, refusal) => refusal,
+            };
+            return Err(coded_error::into_anyhow(refused));
+        }
+    };
+    // The narrowed ending, built from the log's final turn outcome.
+    let outcome = active
+        .turns
+        .last()
+        .and_then(|turn| turn.outcome.as_ref())
+        .ok_or_else(|| {
+            anyhow::anyhow!("run {} is in an ending state but has no turn outcome", run)
+        })?;
+    let ending = match (closing, outcome) {
+        (_, pb::turn_result::Outcome::Done(done)) => Ending::Done(done.clone()),
+        (_, pb::turn_result::Outcome::Cancelled(cancelled)) => {
+            Ending::Cancelled(cancelled.clone())
+        }
+        (_, pb::turn_result::Outcome::Failed(failed)) => Ending::Failed(failed.clone()),
+        (_, pb::turn_result::Outcome::Pause(_)) => {
+            anyhow::bail!("run {} is in an ending state but its final turn outcome is a Pause", run)
+        }
+    };
+    // The machine's own RunClosed transition decides the move.
+    let closed = transition_or_err(state.clone(), Input::RunClosed(RunClosed))?;
+    debug_assert_eq!(closed.name(), "Closed");
+    Ok(CloseRun {
+        run: active.index,
+        ending,
+        start_seq: active.start_seq,
+        baseline_checkpoint: active.baseline_checkpoint.clone(),
+    })
 }
 
 /// Everything `close_run` needs: it holds none of it itself (the machine has no
@@ -200,14 +301,9 @@ pub(crate) struct CloseRunCtx<'a> {
     pub log: &'a crate::turn::SessionLog,
     pub git: &'a crate::turn::SessionGit,
     pub codebase: &'a std::path::Path,
-    pub run: u32,
-    pub baseline_checkpoint: Option<String>,
-    /// The RunStart's seq (the summary's window start).
-    pub start_seq: u64,
+    /// The seq of the run's final TurnResult event (the window's end).
     /// The seq of the run's final TurnResult event (the window's end).
     pub end_seq: u64,
-    /// The final turn's outcome — Done/Cancelled/Failed, never Pause.
-    pub outcome: &'a pb::turn_result::Outcome,
 }
 
 /// The run-closing block, in one place: RunFinal checkpoint, RunEndState with
@@ -216,27 +312,24 @@ pub(crate) struct CloseRunCtx<'a> {
 /// `settle_turn`) and the recovery path (`repair_incomplete_tail`) both reach
 /// it through RunClosed (see `close_command`).
 pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Result<()> {
-    // First, before any side effect: the token's ending must match the
-    // outcome the log records (Done/Cancelled/Failed, never Pause).
-    let ending = command.ending();
-    let outcome_matches = match (&ctx.outcome, ending) {
-        (pb::turn_result::Outcome::Done(_), State::Done(_))
-        | (pb::turn_result::Outcome::Cancelled(_), State::Cancelled(_))
-        | (pb::turn_result::Outcome::Failed(_), State::Failed(_)) => true,
-        _ => false,
+    // The token carries everything: the run, the narrowed ending (built from
+    // the log's final turn outcome — a Pause cannot be an ending), the
+    // RunStart's seq and the baseline checkpoint. `close_command` read all of
+    // it from the log; nothing here can disagree with it.
+    let (run, baseline_checkpoint, start_seq) = {
+        let CloseRun {
+            run,
+            baseline_checkpoint,
+            start_seq,
+            ..
+        } = &command;
+        (*run, baseline_checkpoint.clone(), *start_seq)
     };
-    if !outcome_matches {
-        anyhow::bail!(
-            "the close token's ending ({}) does not match the run's outcome ({:?})",
-            ending.name(),
-            ctx.outcome
-        );
-    }
     let checkpoint = ctx
         .git
         .checkpoint(
             ctx.codebase,
-            crate::git::checkpoint::CheckpointBoundary::RunFinal { run: ctx.run },
+            crate::git::checkpoint::CheckpointBoundary::RunFinal { run },
         )
         .ok()
         .filter(|sha| !sha.is_empty());
@@ -256,10 +349,10 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
         }),
         checkpoint: checkpoint.clone(),
     };
-    let scope = crate::proto::envelope::EventScope::Run { run: ctx.run };
-    match ctx.outcome {
-        pb::turn_result::Outcome::Done(_) => {
-            let changes = match (ctx.baseline_checkpoint.as_deref(), checkpoint.as_deref()) {
+    let scope = crate::proto::envelope::EventScope::Run { run };
+    match command.ending {
+        Ending::Done(_) => {
+            let changes = match (baseline_checkpoint.as_deref(), checkpoint.as_deref()) {
                 (Some(baseline), Some(final_checkpoint)) => {
                     ctx.git.diff_between(baseline, final_checkpoint).ok().flatten()
                 }
@@ -267,8 +360,8 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
             };
             let summary = crate::turn::run_summary::build(
                 &ctx.log.events(),
-                ctx.run,
-                ctx.start_seq,
+                run,
+                start_seq,
                 ctx.end_seq,
                 changes,
             );
@@ -280,7 +373,7 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
                 scope,
             )?;
         }
-        pb::turn_result::Outcome::Cancelled(_) => {
+        Ending::Cancelled(_) => {
             ctx.log.append_body(
                 crate::proto::events::run_cancelled(pb::RunCancelled {
                     final_state: Some(final_state),
@@ -288,14 +381,11 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
                 scope,
             )?;
         }
-        pb::turn_result::Outcome::Failed(failed) => {
+        Ending::Failed(failed) => {
             ctx.log.append_body(
-                crate::proto::events::run_failed(run_failed_event(final_state, failed)),
+                crate::proto::events::run_failed(run_failed_event(final_state, &failed)),
                 scope,
             )?;
-        }
-        pb::turn_result::Outcome::Pause(_) => {
-            anyhow::bail!("a paused run is resumed, not closed")
         }
     }
     Ok(())
@@ -998,125 +1088,10 @@ mod replay_tests {
 
 #[cfg(test)]
 mod close_tests {
-    use super::{actions, close_command, State, Closed, Cancelled, Done, Failed, Opened, Paused, Running};
+    use super::{close_command, Ending, CloseRunCtx};
     use crate::proto::gait::log::v1 as pb;
     use crate::proto::envelope::EventScope;
     use std::path::Path;
-
-    fn all_states() -> Vec<State> {
-        vec![
-            State::Closed(Closed),
-            State::Opened(Opened),
-            State::Running(Running),
-            State::Paused(Paused),
-            State::Done(Done),
-            State::Cancelled(Cancelled),
-            State::Failed(Failed),
-        ]
-    }
-
-    #[test]
-    fn actions_close_run_stories() {
-        for old in all_states() {
-            for new in all_states() {
-                let expected = match (&old, &new) {
-                    (
-                        State::Done(_) | State::Cancelled(_) | State::Failed(_),
-                        State::Closed(_),
-                    ) => true,
-                    _ => false,
-                };
-                let command = actions(old.clone(), new.clone());
-                assert_eq!(
-                    command.is_some(),
-                    expected,
-                    "{} -> {}",
-                    old.name(),
-                    new.name()
-                );
-                if let Some(command) = command {
-                    assert_eq!(command.ending(), &old, "{} -> {}", old.name(), new.name());
-                }
-            }
-        }
-        // The named stories, spelled out.
-        assert_eq!(
-            actions(State::Done(Done), State::Closed(Closed))
-                .unwrap()
-                .ending()
-                .name(),
-            "Done"
-        );
-        assert_eq!(
-            actions(State::Cancelled(Cancelled), State::Closed(Closed))
-                .unwrap()
-                .ending()
-                .name(),
-            "Cancelled"
-        );
-        assert_eq!(
-            actions(State::Failed(Failed), State::Closed(Closed))
-                .unwrap()
-                .ending()
-                .name(),
-            "Failed"
-        );
-        assert!(actions(State::Running(Running), State::Paused(Paused)).is_none());
-
-        // The one door mints the same tokens, and refuses every non-ending.
-        for state in all_states() {
-            let command = close_command(state.clone());
-            match &state {
-                State::Done(_) | State::Cancelled(_) | State::Failed(_) => {
-                    assert_eq!(command.unwrap().ending().name(), state.name());
-                }
-                _ => {
-                    let err = command.expect_err("a non-ending state is refused");
-                    assert_eq!(
-                        coded_error::facts_anyhow(&err).code,
-                        "gait.run_lifecycle.no_run_to_close",
-                        "{} is refused with the machine's refusal: {err}",
-                        state.name()
-                    );
-                }
-            }
-        }
-    }
-
-    fn base_log(outcome: pb::turn_result::Outcome) -> (crate::turn::SessionLog, u64) {
-        let log = crate::turn::SessionLog::ephemeral(Vec::new());
-        let start = log
-            .append_body(
-                crate::proto::events::run_start(pb::RunStart {
-                    run_id: "run-a".into(),
-                    index: 0,
-                    ..Default::default()
-                }),
-                EventScope::Run { run: 0 },
-            )
-            .unwrap();
-        log.append_body(
-            crate::proto::events::turn_start(pb::TurnStart {
-                turn_id: "t0".into(),
-                index: 0,
-                ..Default::default()
-            }),
-            EventScope::Turn { run: 0, turn: 0 },
-        )
-        .unwrap();
-        log.append_body(
-            crate::proto::events::turn_result(pb::TurnResult {
-                turn_id: "t0".into(),
-                index: 0,
-                steps: vec![pb::StepResult::default()],
-                outcome: Some(outcome),
-                ..Default::default()
-            }),
-            EventScope::Turn { run: 0, turn: 0 },
-        )
-        .unwrap();
-        (log, start.seq)
-    }
 
     fn outcome_of(ending: &str) -> pb::turn_result::Outcome {
         match ending {
@@ -1130,54 +1105,168 @@ mod close_tests {
         }
     }
 
-    #[test]
-    fn a_token_for_one_ending_cannot_close_another() {
-        use super::{close_command, CloseRunCtx};
-        use crate::turn::SessionGit;
+    /// A one-run log whose state, read by `state_of_events`, is the named
+    /// ending (or "Paused"). Reuses the shared test helper in run_lifecycle.
+    fn log_in_ending(ending: &str) -> crate::turn::SessionLog {
+        crate::turn::run_lifecycle::tests::log_in_state(ending)
+    }
 
+    #[test]
+    fn close_command_mints_a_token_for_each_ending_and_refuses_the_rest() {
+        // Each ending state mints a token whose narrowed ending matches.
+        for ending in ["Done", "Cancelled", "Failed"] {
+            let log = log_in_ending(ending);
+            let token = close_command(&log.events(), 0)
+                .unwrap_or_else(|e| panic!("{ending}: close_command failed: {e}"));
+            assert_eq!(token.run(), 0);
+            match (ending, token.ending()) {
+                ("Done", Ending::Done(_))
+                | ("Cancelled", Ending::Cancelled(_))
+                | ("Failed", Ending::Failed(_)) => {}
+                other => panic!("{ending}: wrong narrowed ending {other:?}"),
+            }
+            assert_eq!(
+                log.events().len(),
+                3,
+                "close_command appends nothing (the caller closes)"
+            );
+        }
+
+        // Every non-ending state is refused with the machine's own refusal.
+        for state in ["Closed", "Opened", "Running", "Paused"] {
+            let log = crate::turn::run_lifecycle::tests::log_in_state(state);
+            let before = log.events().len();
+            let err =
+                close_command(&log.events(), 0).expect_err("a non-ending state is refused");
+            assert_eq!(
+                coded_error::facts_anyhow(&err).code,
+                "gait.run_lifecycle.no_run_to_close",
+                "{state} is refused with the machine's own refusal: {err}"
+            );
+            assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        }
+    }
+
+    #[test]
+    fn a_paused_run_cannot_be_closed() {
+        let log = log_in_ending("Paused");
+        let before = log.events().len();
+        let err =
+            close_command(&log.events(), 0).expect_err("a Paused run is resumed, not closed");
+        assert_eq!(
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.no_run_to_close",
+            "Paused + RunClosed is the machine's no_run_to_close refusal: {err}"
+        );
+        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+    }
+
+    #[test]
+    fn a_second_close_of_a_closed_run_is_refused() {
         let codebase = tempfile::TempDir::new().unwrap();
-        let git = SessionGit::null();
+        let git = crate::turn::SessionGit::null();
         let path: &Path = codebase.path();
 
-        // The tail is a Cancelled run, but the token says Done.
-        let outcome = outcome_of("Cancelled");
-        let (log, start_seq) = base_log(outcome.clone());
+        let log = log_in_ending("Done");
         let end_seq = log.last_event().unwrap().seq;
-        let before = log.events().len();
-        let token = close_command(State::Done(Done)).unwrap();
-        let err = super::close_run(
+        let token = close_command(&log.events(), 0).unwrap();
+        super::close_run(
             &CloseRunCtx {
                 log: &log,
                 git: &git,
                 codebase: path,
-                run: 0,
-                baseline_checkpoint: None,
-                start_seq,
                 end_seq,
-                outcome: &outcome,
             },
             token,
         )
-        .expect_err("a Done token must not close a Cancelled run");
-        assert!(
-            err.to_string().contains("Done") && err.to_string().contains("Cancelled"),
-            "the refusal names both endings: {err}"
-        );
+        .unwrap();
+
+        let before = log.events().len();
+        let err = close_command(&log.events(), 0)
+            .expect_err("a closed run has no open run to close");
         assert_eq!(
-            log.events().len(),
-            before,
-            "a refused close appends nothing and takes no checkpoint"
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.no_run_to_close",
+            "a second close is the machine's no_run_to_close refusal: {err}"
         );
+        assert_eq!(log.events().len(), before, "a refused close appends nothing");
     }
 
     #[test]
-    fn close_command_refuses_a_state_that_is_not_an_ending() {
-        let err = super::close_command(State::Running(Running))
-            .expect_err("Running is not an ending state");
-        assert!(
-            err.to_string().contains("gait.run_lifecycle.no_run_to_close"),
-            "the error carries the machine's own refusal: {err}"
+    fn a_token_for_another_run_is_refused() {
+        let codebase = tempfile::TempDir::new().unwrap();
+        let git = crate::turn::SessionGit::null();
+        let path: &Path = codebase.path();
+
+        // Run 0: closed (Done then RunComplete). Run 1: open, Done.
+        let log = log_in_ending("Done");
+        let end_seq = log.last_event().unwrap().seq;
+        let token = close_command(&log.events(), 0).unwrap();
+        super::close_run(
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+                end_seq,
+            },
+            token,
+        )
+        .unwrap();
+        // Open run 1.
+        let _start = log
+            .append_body(
+                crate::proto::events::run_start(pb::RunStart {
+                    run_id: "run-b".into(),
+                    index: 1,
+                    ..Default::default()
+                }),
+                EventScope::Run { run: 1 },
+            )
+            .unwrap();
+        log.append_body(
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 1, turn: 0 },
+        )
+        .unwrap();
+        log.append_body(
+            crate::proto::events::turn_result(pb::TurnResult {
+                turn_id: "t0".into(),
+                index: 0,
+                steps: vec![pb::StepResult::default()],
+                outcome: Some(outcome_of("Done")),
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 1, turn: 0 },
+        )
+        .unwrap();
+
+        // Ask for run 0 while run 1 is open.
+        let before = log.events().len();
+        let err = close_command(&log.events(), 0).expect_err("run 0 is not the open run");
+        assert_eq!(
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.not_the_open_run",
+            "a run mismatch is not_the_open_run: {err}"
         );
+        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        // The open run itself can still be closed, for the right index; the
+        // token carries the RunStart's seq as the summary window's start.
+        let token = close_command(&log.events(), 1).unwrap();
+        assert_eq!(token.run(), 1);
+        super::close_run(
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+                end_seq: log.last_event().unwrap().seq,
+            },
+            token,
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1190,76 +1279,72 @@ mod close_tests {
             let git = SessionGit::null();
             let path: &Path = codebase.path();
 
-            // Normal path: the spine appended the final TurnResult, then closes
-            // the run through `close_run` (the `actions` CloseRun command).
-            let outcome = outcome_of(ending);
-            let (log, start_seq) = base_log(outcome.clone());
+            // Normal path: the spine appended the final TurnResult, then mints
+            // the token from the log (`close_command`) and closes.
+            let log = log_in_ending(ending);
             let end_seq = log.last_event().unwrap().seq;
-            // Both paths take the token through the machine's own
-            // RunClosed transition (`close_command`).
-            let token = super::close_command(match ending {
-                "Done" => State::Done(Done),
-                "Cancelled" => State::Cancelled(Cancelled),
-                _ => State::Failed(Failed),
-            })
-            .unwrap();
+            let token = close_command(&log.events(), 0).unwrap();
             super::close_run(
-                &super::CloseRunCtx {
+                &CloseRunCtx {
                     log: &log,
                     git: &git,
                     codebase: path,
-                    run: 0,
-                    baseline_checkpoint: None,
-                    start_seq,
                     end_seq,
-                    outcome: &outcome,
                 },
                 token,
             )
             .unwrap();
 
             // Recovery path: the same final turn found unclosed after a
-            // restart; `repair_incomplete_tail` closes it. Same final turn,
-            // same closing block — only the route differs.
-            let outcome = outcome_of(ending);
-            let (log2, start_seq) = base_log(outcome.clone());
-            let events = log2.events();
-            let last_turn = events
-                .iter()
-                .rev()
-                .find_map(|event| match crate::turn::event_kind(event) {
-                    Some(crate::proto::gait::log::v1::payload::Kind::TurnResult(result)) => {
-                        Some(result.clone())
-                    }
-                    _ => None,
-                })
+            // restart; `repair_incomplete_tail` mints the token itself from
+            // the log and closes. Same final turn, same closing block — only
+            // the route differs.
+            let (log2, _start_seq) = {
+                let log2 = log_in_ending(ending);
+                let events = log2.events();
+                let start_seq = events
+                    .iter()
+                    .find_map(|event| match crate::turn::event_kind(event) {
+                        Some(crate::proto::gait::log::v1::payload::Kind::RunStart(_)) => {
+                            Some(event.seq)
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let last_turn = events
+                    .iter()
+                    .rev()
+                    .find_map(|event| match crate::turn::event_kind(event) {
+                        Some(crate::proto::gait::log::v1::payload::Kind::TurnResult(result)) => {
+                            Some(result.clone())
+                        }
+                        _ => None,
+                    })
+                    .unwrap();
+                let active = ActiveRun {
+                    run_id: "run-a".into(),
+                    index: 0,
+                    baseline_checkpoint: None,
+                    turns: vec![last_turn],
+                    unmatched_turn: None,
+                    start_seq,
+                };
+                repair_incomplete_tail(
+                    &log2,
+                    &git,
+                    path,
+                    &active,
+                    &crate::turn::run_lifecycle::FailureCause::recovery(),
+                )
                 .unwrap();
-            let active = ActiveRun {
-                run_id: "run-a".into(),
-                index: 0,
-                baseline_checkpoint: None,
-                turns: vec![last_turn],
-                unmatched_turn: None,
-                start_seq,
+                (log2, start_seq)
             };
-            let token = super::close_command(match ending {
-                "Done" => State::Done(Done),
-                "Cancelled" => State::Cancelled(Cancelled),
-                _ => State::Failed(Failed),
-            })
-            .unwrap();
-            repair_incomplete_tail(
-                &log2,
-                &git,
-                path,
-                &active,
-                &crate::turn::run_lifecycle::FailureCause::recovery(),
-                token,
-            )
-            .unwrap();
 
             let normal = log.events().pop().expect("normal log has a closing event");
-            let recovered = log2.events().pop().expect("recovery log has a closing event");
+            let recovered = log2
+                .events()
+                .pop()
+                .expect("recovery log has a closing event");
             assert_eq!(
                 normal.body, recovered.body,
                 "{ending}: the closing event's payload must be identical"

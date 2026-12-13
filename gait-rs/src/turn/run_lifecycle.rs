@@ -30,8 +30,7 @@ pub(crate) fn begin_turn(
 ) -> anyhow::Result<StartedTurn> {
     use crate::proto::envelope::EventScope;
     use crate::turn::run_machine::{
-        close_command, state_of_events, transition_or_err, BeginTurn, Input, RunClosed, RunOpened,
-        State, TurnFailed,
+        state_of_events, transition_or_err, BeginTurn, Input, RunOpened, State, TurnFailed,
     };
 
     let mut events = log.events();
@@ -48,19 +47,20 @@ pub(crate) fn begin_turn(
         let active = latest_active_run(&events)?.ok_or_else(|| {
             anyhow::anyhow!("repairable state {state:?} but the log holds no open run")
         })?;
-        // The token proves the RunClosed transition below happened: the
-        // machine mints it from the ending state itself.
-        let command = close_command(state.clone())?;
-        state = transition_or_err(state, Input::RunClosed(RunClosed))?;
+        // The repair mints the close token itself, from the log: it appends
+        // the failed TurnResult, re-reads the events, and closes through
+        // close_command (the ONE door to a token).
         repair_incomplete_tail(
             log,
             git,
             codebase,
             &active,
             &FailureCause::recovery(),
-            command,
         )?;
         events = log.events();
+        // The repair changed the log (failed TurnResult + closing event);
+        // re-read the state from it rather than carrying the stale one.
+        state = state_of_events(&events)?;
     }
     let run = match state {
         State::Closed(_) => {
@@ -178,9 +178,8 @@ pub(crate) fn fail_open_turn(
     cause: &FailureCause,
 ) -> anyhow::Result<Option<u64>> {
     let events = log.events();
-    use crate::turn::run_machine::{state_of_events, transition_or_err, Input, RunClosed, State, TurnFailed};
-    use crate::turn::run_machine::close_command;
-    let state = state_of_events(&events)?;
+    use crate::turn::run_machine::State;
+    let state = crate::turn::run_machine::state_of_events(&events)?;
     let State::Running(_) = state else {
         return Ok(None);
     };
@@ -191,13 +190,7 @@ pub(crate) fn fail_open_turn(
         return Ok(None);
     };
     let started_ms = turn_start_ms(&events, active.index, unmatched.index).unwrap_or_else(wall_ms);
-    // The machine's own TurnFailed transition decides the ending — the token
-    // carries that state, not a hard-coded Failed.
-    let failed = transition_or_err(state, Input::TurnFailed(TurnFailed))?;
-    let command = close_command(failed.clone())?;
-    debug_assert_eq!(failed.name(), "Failed", "Running + TurnFailed => Failed");
-    repair_incomplete_tail(log, git, codebase, &active, cause, command)?;
-    transition_or_err(State::Failed(crate::turn::run_machine::Failed), Input::RunClosed(RunClosed))?;
+    repair_incomplete_tail(log, git, codebase, &active, cause)?;
     Ok(Some(started_ms))
 }
 
@@ -222,13 +215,12 @@ pub(crate) fn repair_incomplete_tail(
     codebase: &std::path::Path,
     active: &ActiveRun,
     cause: &FailureCause,
-    command: crate::turn::run_machine::CloseRun,
 ) -> anyhow::Result<()> {
     use crate::proto::envelope::EventScope;
     use pb::turn_result::Outcome;
 
     let mut end_seq = log.last_event().map_or(active.start_seq, |event| event.seq);
-    let final_outcome = if let Some(unmatched) = &active.unmatched_turn {
+    if let Some(unmatched) = &active.unmatched_turn {
         let now = wall_ms();
         // The turn's real start, so its result and its telemetry agree on it.
         let started_ms = turn_start_ms(&log.events(), active.index, unmatched.index).unwrap_or(now);
@@ -258,29 +250,25 @@ pub(crate) fn repair_incomplete_tail(
                 },
             )?
             .seq;
-        result.outcome.unwrap()
     } else {
-        active
-            .turns
-            .last()
-            .and_then(|turn| turn.outcome.clone())
-            .ok_or_else(|| anyhow::anyhow!("run {} has no recoverable tail", active.run_id))?
+        // No unmatched TurnStart: the tail's final turn already wrote its own
+        // result, so there is nothing to append — but a run with no turns has
+        // no recoverable tail at all.
+        if active.turns.is_empty() {
+            anyhow::bail!("run {} has no recoverable tail", active.run_id);
+        }
     };
 
-    // The recovery path reaches the ONE owner of the run-closing block with
-    // the same RunClosed-minted token the normal path uses. Every close passed
-    // RunClosed and the token's ending must match the outcome; it does not
-    // prove the state was read from the log.
+    // The recovery path mints the close token itself, from the log it just
+    // extended: the token proves the close is for the open run, its state was
+    // an ending, and the machine's own RunClosed transition happened.
+    let command = crate::turn::run_machine::close_command(&log.events(), active.index)?;
     crate::turn::run_machine::close_run(
         &crate::turn::run_machine::CloseRunCtx {
             log,
             git,
             codebase,
-            run: active.index,
-            baseline_checkpoint: active.baseline_checkpoint.clone(),
-            start_seq: active.start_seq,
             end_seq,
-            outcome: &final_outcome,
         },
         command,
     )
@@ -595,7 +583,7 @@ fn scope_is_valid(event: &Event) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::proto::envelope::{mint, EventScope};
     use tempfile::TempDir;
@@ -1169,7 +1157,7 @@ mod tests {
     // ── begin_turn from every start state, exact log events ────────────
 
     /// A log whose state, read by `state_of_events`, is the named one.
-    fn log_in_state(state: &str) -> crate::turn::SessionLog {
+    pub(crate) fn log_in_state(state: &str) -> crate::turn::SessionLog {
         use crate::proto::events;
         let log = crate::turn::SessionLog::ephemeral(Vec::new());
         let push = |body: pb::event::Body, scope: EventScope| {
