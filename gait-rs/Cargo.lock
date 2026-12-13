@@ -1923,6 +1923,8 @@ dependencies = [
  "serde_yaml",
  "serial_test",
  "similar",
+ "state-graph",
+ "state-graph-diagram",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -5168,6 +5170,32 @@ name = "stable_deref_trait"
 version = "1.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
+
+[[package]]
+name = "state-graph"
+version = "0.1.0"
+source = "git+https://github.com/systematic-coder/state-graph.git?rev=0350f527e6570283395ef3ccf6469beeafc06f54#0350f527e6570283395ef3ccf6469beeafc06f54"
+dependencies = [
+ "state-graph-macros",
+]
+
+[[package]]
+name = "state-graph-diagram"
+version = "0.1.0"
+source = "git+https://github.com/systematic-coder/state-graph.git?rev=0350f527e6570283395ef3ccf6469beeafc06f54#0350f527e6570283395ef3ccf6469beeafc06f54"
+dependencies = [
+ "state-graph",
+]
+
+[[package]]
+name = "state-graph-macros"
+version = "0.1.0"
+source = "git+https://github.com/systematic-coder/state-graph.git?rev=0350f527e6570283395ef3ccf6469beeafc06f54#0350f527e6570283395ef3ccf6469beeafc06f54"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn",
+]
 
 [[package]]
 name = "strict"
