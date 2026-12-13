@@ -1,6 +1,6 @@
 #![allow(dead_code)] // planned feature: kernel write-enforcement sandbox; wired up in a future change
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Result of applying the sandbox to this process.
 #[derive(Debug, Clone)]
@@ -30,20 +30,95 @@ pub enum NetworkPolicy {
     All,
 }
 
-/// Exact subpaths and glob patterns denied within an otherwise-granted scope.
-/// Applies to reads, metadata/stat, and unlink on macOS, where a denied path is
-/// indistinguishable from a missing one. On Linux (Landlock) reads and writes are
-/// denied, but `stat` is not controlled and the ancestors of a denied path can
-/// only be listed, not otherwise restricted; globs are app-level only. Does not
-/// affect execute (see spec Non-goals). A hard floor:
+/// Exact paths denied within an otherwise-granted scope. Each path excludes
+/// itself and everything beneath it. Applies to reads, metadata/stat, and unlink
+/// on macOS, where a denied path is indistinguishable from a missing one. On
+/// Linux (Landlock) reads and writes are denied, but `stat` is not controlled
+/// and the ancestors of a denied path can only be listed, not otherwise
+/// restricted. Does not affect execute (see spec Non-goals). A hard floor:
 /// nothing in the unlock-grant flow can lift these — the hand always sources this
 /// from its own local SandboxConfig, never from the wire (see build_scope_from_impulse).
+///
+/// The hand is the one owner of the deny rule: [`DenyPaths::covering`] answers
+/// it for the file tools and the shell denial hint. The kernel layers
+/// (`build_sbpl`, `landlock_plan`) take the same entries in resolved form via
+/// [`DenyPaths::resolved`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct DenyPolicy {
-    /// Exact paths/roots to exclude, including everything beneath them.
-    pub subpaths: Vec<PathBuf>,
-    /// Glob patterns (e.g. `"**/.env*"`) for cases that don't reduce to a literal path.
-    pub globs: Vec<String>,
+pub struct DenyPaths {
+    /// Paths to exclude, as configured and expanded, including everything beneath each.
+    pub paths: Vec<PathBuf>,
+}
+
+/// What [`DenyPaths::covering`] matched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenyHit<'a> {
+    /// The target lies under this deny entry, as configured and expanded (not
+    /// its resolved form).
+    Path(&'a Path),
+    /// The target itself cannot be resolved (relative, a link loop, an
+    /// unreadable component), so it cannot be shown to be outside the deny.
+    Unresolvable,
+}
+
+impl DenyHit<'_> {
+    /// The rule text a denial names: the matched entry, or `unresolvable path`.
+    pub fn rule(&self) -> String {
+        match self {
+            DenyHit::Path(p) => p.to_string_lossy().into_owned(),
+            DenyHit::Unresolvable => "unresolvable path".to_owned(),
+        }
+    }
+}
+
+/// The kernel-facing form of one deny entry: where it really lands
+/// ([`resolve_links`]), or, when that cannot be determined, the entry cleaned
+/// as written. An entry is never dropped.
+fn resolved_entry(entry: &Path) -> PathBuf {
+    resolve_links(entry).unwrap_or_else(|| {
+        if entry.is_absolute() {
+            normalize_lexical(entry)
+        } else {
+            entry.to_path_buf()
+        }
+    })
+}
+
+impl DenyPaths {
+    /// Each entry in its resolved form (see [`resolve_links`]), in order. An
+    /// entry that cannot be resolved keeps its cleaned as-written path.
+    pub fn resolved(&self) -> Vec<PathBuf> {
+        self.paths.iter().map(|p| resolved_entry(p)).collect()
+    }
+
+    /// The deny entry that covers `target`, if any. A target is covered when it
+    /// lies under an entry as written or under the entry's resolved form, so a
+    /// symlink into a denied directory is denied through its real path. An
+    /// entry is exempt for a target inside one of `allow_in_deny` when that
+    /// allow path lies inside the entry (compared in resolved form on both
+    /// sides, so a link that merely sits inside the allowed directory but points
+    /// out of it is still denied). A target that cannot be resolved is
+    /// [`DenyHit::Unresolvable`].
+    pub fn covering<'a>(&'a self, target: &Path, allow_in_deny: &[PathBuf]) -> Option<DenyHit<'a>> {
+        let Some(resolved) = resolve_links(target) else {
+            return Some(DenyHit::Unresolvable);
+        };
+        for entry in &self.paths {
+            let entry_resolved = resolved_entry(entry);
+            if !(target.starts_with(entry) || resolved.starts_with(&entry_resolved)) {
+                continue;
+            }
+            let exempt = allow_in_deny.iter().any(|allow| {
+                resolve_links(allow).is_some_and(|resolved_allow| {
+                    resolved_allow.starts_with(&entry_resolved)
+                        && resolved.starts_with(&resolved_allow)
+                })
+            });
+            if !exempt {
+                return Some(DenyHit::Path(entry.as_path()));
+            }
+        }
+        None
+    }
 }
 
 /// Scope of filesystem and network access for the sandboxed process.
@@ -60,11 +135,11 @@ pub struct SandboxScope {
     /// `network` — see `ToolAccess::local_bind` for why binding loopback isn't
     /// folded into the network tier.
     pub local_bind: bool,
-    /// Deny policy applied to the read scope — see [`DenyPolicy`] doc comment.
-    pub read_deny: DenyPolicy,
-    /// Deny policy applied to the write scope — see [`DenyPolicy`] doc comment.
-    pub write_deny: DenyPolicy,
-    /// Paths that stay writable although a `write_deny` subpath contains them. Set only by the hand from its own layout, never from the wire.
+    /// Deny paths applied to the read scope — see [`DenyPaths`] doc comment.
+    pub read_deny: DenyPaths,
+    /// Deny paths applied to the write scope — see [`DenyPaths`] doc comment.
+    pub write_deny: DenyPaths,
+    /// Paths that stay writable although a `write_deny` path contains them. Set only by the hand from its own layout, never from the wire.
     pub write_allow_in_deny: Vec<PathBuf>,
 }
 
@@ -230,8 +305,8 @@ pub fn brain_scope() -> SandboxScope {
         // The sealed brain itself never binds a local port — only tool/hand
         // processes it dispatches (e.g. a shell running `flutter test`) do.
         local_bind: false,
-        read_deny: DenyPolicy::default(),
-        write_deny: DenyPolicy::default(),
+        read_deny: DenyPaths::default(),
+        write_deny: DenyPaths::default(),
         write_allow_in_deny: Vec::new(),
     }
 }
@@ -360,7 +435,7 @@ fn repair_on_disk_case(resolved: std::path::PathBuf) -> Option<std::path::PathBu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
     // ── normalize_lexical tests ───────────────────────────────────────────────
 
@@ -587,8 +662,8 @@ mod tests {
             read_all: true,
             network: NetworkPolicy::Deny,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -616,8 +691,8 @@ mod tests {
             read_all: true,
             network: NetworkPolicy::All,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -641,8 +716,8 @@ mod tests {
             read_all: true,
             network: NetworkPolicy::Hosts(vec!["github.com".to_owned()]),
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -665,8 +740,8 @@ mod tests {
             read_all: false,
             network: NetworkPolicy::All,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
@@ -684,8 +759,8 @@ mod tests {
             read_all: false,
             network: NetworkPolicy::Hosts(vec!["github.com".into()]),
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
@@ -707,8 +782,8 @@ mod tests {
             read_all: false,
             network: NetworkPolicy::Deny,
             local_bind: true,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -726,8 +801,8 @@ mod tests {
             read_all: false,
             network: NetworkPolicy::All,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -738,20 +813,18 @@ mod tests {
     }
 
     #[test]
-    fn deny_subpaths_are_emitted_after_the_allows() {
+    fn deny_paths_are_emitted_after_the_allows() {
         let scope = SandboxScope {
             read_all: true,
             readable: vec![],
             writable: vec![PathBuf::from("/repo")],
             network: NetworkPolicy::Deny,
             local_bind: false,
-            read_deny: DenyPolicy {
-                subpaths: vec![PathBuf::from("/secret/id")],
-                globs: vec![],
+            read_deny: DenyPaths {
+                paths: vec![PathBuf::from("/secret/id")],
             },
-            write_deny: DenyPolicy {
-                subpaths: vec![PathBuf::from("/repo/.git")],
-                globs: vec![],
+            write_deny: DenyPaths {
+                paths: vec![PathBuf::from("/repo/.git")],
             },
             write_allow_in_deny: Vec::new(),
         };
@@ -767,13 +840,53 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_deny_under_a_symlinked_prefix_matches_the_path_the_kernel_sees() {
+        // A missing deny path under a symlinked directory: the profile must name
+        // the real directory, because the kernel sees the resolved path.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, tmp.path().join("link")).unwrap();
+        let scope = SandboxScope {
+            read_all: true,
+            read_deny: DenyPaths {
+                paths: vec![tmp.path().join("link/missing")],
+            },
+            ..Default::default()
+        };
+        let p = build_sbpl(&scope);
+        let kernel_path = canonical(&real).join("missing");
+        let expected = format!(
+            r#"(deny file-read* file-write* (subpath "{}"))"#,
+            kernel_path.display()
+        );
+        assert!(p.contains(&expected), "{p}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_missing_deny_path_is_resolved_through_a_symlinked_ancestor() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        std::os::unix::fs::symlink(&real, tmp.path().join("link")).unwrap();
+        let deny = DenyPaths {
+            paths: vec![tmp.path().join("link/missing/deeper")],
+        };
+        assert_eq!(
+            deny.resolved(),
+            vec![canonical(&real).join("missing/deeper")]
+        );
+    }
+
     #[test]
     fn the_profile_emits_an_allow_inside_a_deny_after_the_deny() {
         let scope = SandboxScope {
             writable: vec![PathBuf::from("/repo")],
-            write_deny: DenyPolicy {
-                subpaths: vec![PathBuf::from("/repo/gait")],
-                globs: vec![],
+            write_deny: DenyPaths {
+                paths: vec![PathBuf::from("/repo/gait")],
             },
             write_allow_in_deny: vec![PathBuf::from("/repo/gait/outputs")],
             ..Default::default()
@@ -805,11 +918,10 @@ mod tests {
             writable: vec![],
             network: NetworkPolicy::Deny,
             local_bind: false,
-            read_deny: DenyPolicy {
-                subpaths: vec![secret.clone()],
-                globs: vec![],
+            read_deny: DenyPaths {
+                paths: vec![secret.clone()],
             },
-            write_deny: DenyPolicy::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let profile = build_sbpl(&scope);
@@ -842,8 +954,8 @@ mod tests {
             writable: vec![PathBuf::from("/repo")],
             network: NetworkPolicy::Deny,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -877,8 +989,8 @@ mod tests {
             read_all: true,
             network: NetworkPolicy::Deny,
             local_bind: false,
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -890,132 +1002,6 @@ mod tests {
             p.contains(r#"(subpath "/repo/c\\d")"#),
             "backslash in path must be escaped: {p}"
         );
-    }
-
-    #[test]
-    fn sbpl_regex_for_a_name_glob_is_anchored_and_covers_the_subtree() {
-        use super::ceiling::compile_deny_glob;
-        use super::sbpl::{escape_ere_str, glob_to_sbpl_regex};
-
-        let g = compile_deny_glob("**/.env").unwrap();
-        assert_eq!(
-            glob_to_sbpl_regex(&g).as_deref(),
-            Some(r#"^.*/\.env(/.*)?$"#)
-        );
-        let g = compile_deny_glob("**/*.jwk").unwrap();
-        assert_eq!(
-            glob_to_sbpl_regex(&g).as_deref(),
-            Some(r#"^.*/[^/]*\.jwk(/.*)?$"#)
-        );
-
-        // An anchored shape: the non-glob prefix, canonicalised exactly as the
-        // subpath rules are, plus the segment globs.
-        let g = compile_deny_glob("/h/.gait-*/auth.json").unwrap();
-        let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
-        let expected = format!(
-            r#"^{}/\.gait-[^/]*/auth\.json(/.*)?$"#,
-            escape_ere_str(&canon.to_string_lossy())
-        );
-        assert_eq!(glob_to_sbpl_regex(&g), Some(expected));
-
-        // A leading-`*` shape has no literal path to anchor on: it no longer
-        // compiles (reported by `unsupported_deny_globs`), so no rule is
-        // emitted at all (a rule anchored at nothing would deny too much).
-        assert!(compile_deny_glob("*/.env").is_none());
-    }
-
-    #[test]
-    fn sbpl_regex_escapes_metacharacters_and_sbpl_string_characters() {
-        use super::ceiling::compile_deny_glob;
-        use super::sbpl::{glob_to_sbpl_regex, sbpl_escape_str};
-
-        // ERE metacharacters in a literal segment are escaped, so the path is
-        // matched literally: `.` and `+` here.
-        let g = compile_deny_glob("/opt/a.b+c/.env").unwrap();
-        assert_eq!(
-            glob_to_sbpl_regex(&g).as_deref(),
-            Some(r#"^/opt/a\.b\+c/\.env(/.*)?$"#)
-        );
-
-        // Both escaping layers on one path holding every awkward character
-        // (`.`, `+`, a quote, a backslash): the ERE layer escapes the regex
-        // metacharacters and leaves `"` alone, then the SBPL string layer
-        // escapes the backslash and the quote for the `#"..."` literal.
-        let pattern = r#"/opt/a.b+c/q"d\e/.env"#;
-        let g = compile_deny_glob(pattern).unwrap();
-        let re = glob_to_sbpl_regex(&g).unwrap();
-        assert_eq!(re, r#"^/opt/a\.b\+c/q"d\\e/\.env(/.*)?$"#);
-        assert_eq!(
-            sbpl_escape_str(&re),
-            r#"^/opt/a\\.b\\+c/q\"d\\\\e/\\.env(/.*)?$"#
-        );
-
-        // The rule as `build_sbpl` writes it, with both layers applied.
-        let scope = SandboxScope {
-            read_all: true,
-            readable: vec![],
-            writable: vec![],
-            network: NetworkPolicy::Deny,
-            local_bind: false,
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec![pattern.to_string()],
-            },
-            write_deny: DenyPolicy::default(),
-            write_allow_in_deny: Vec::new(),
-        };
-        let p = build_sbpl(&scope);
-        assert!(
-            p.contains(
-                r#"(deny file-read* file-write* (regex #"^/opt/a\\.b\\+c/q\"d\\\\e/\\.env(/.*)?$"))"#
-            ),
-            "{p}"
-        );
-    }
-
-    #[test]
-    fn sbpl_emits_glob_regex_denies_after_the_allows_and_subpath_denies() {
-        let scope = SandboxScope {
-            read_all: true,
-            readable: vec![],
-            writable: vec![PathBuf::from("/repo")],
-            network: NetworkPolicy::Deny,
-            local_bind: false,
-            read_deny: DenyPolicy {
-                subpaths: vec![PathBuf::from("/repo/secret")],
-                globs: vec!["**/.env".to_string()],
-            },
-            write_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/*.key".to_string()],
-            },
-            write_allow_in_deny: Vec::new(),
-        };
-        let p = build_sbpl(&scope);
-        let read_rule = p
-            .find(r#"(deny file-read* file-write* (regex #"^.*/\\.env(/.*)?$"))"#)
-            .unwrap_or_else(|| panic!("read glob rule missing: {p}"));
-        let write_rule = p
-            .find(r#"(deny file-write* (regex #"^.*/[^/]*\\.key(/.*)?$"))"#)
-            .unwrap_or_else(|| panic!("write glob rule missing: {p}"));
-        let allow = p.find("(allow file-read*)").unwrap();
-        let subpath_deny = p.find("(deny file-read* file-write* (subpath").unwrap();
-        assert!(read_rule > allow, "{p}");
-        assert!(read_rule > subpath_deny, "{p}");
-        assert!(write_rule > read_rule, "{p}");
-
-        // A glob that does not compile emits nothing.
-        let scope = SandboxScope {
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["/a/**/b".to_string()],
-            },
-            write_deny: DenyPolicy::default(),
-            write_allow_in_deny: Vec::new(),
-            ..scope
-        };
-        let p = build_sbpl(&scope);
-        assert!(!p.contains("(regex #\""), "{p}");
     }
 
     /// Regression guard: `brain_scope()` must emit a confined-read SBPL profile —
@@ -1465,203 +1451,32 @@ mod tests {
 
     #[test]
     fn deny_policy_default_is_empty() {
-        let d = DenyPolicy::default();
-        assert!(d.subpaths.is_empty());
-        assert!(d.globs.is_empty());
+        let d = DenyPaths::default();
+        assert!(d.paths.is_empty());
     }
 
     #[test]
     fn sandbox_scope_default_has_empty_deny() {
         let s = SandboxScope::default();
-        assert!(s.read_deny.subpaths.is_empty());
-        assert!(s.read_deny.globs.is_empty());
-        assert!(s.write_deny.subpaths.is_empty());
-        assert!(s.write_deny.globs.is_empty());
+        assert!(s.read_deny.paths.is_empty());
+        assert!(s.write_deny.paths.is_empty());
     }
 
     #[test]
-    fn split_deny_patterns_separates_literal_paths_from_globs() {
+    fn deny_paths_with_home_expands_tilde_and_codebase() {
         let patterns = vec![
-            "/etc/secrets".to_string(), // no glob metachar -> subpath
-            "**/.env*".to_string(),     // has * -> glob
-            "~/.ssh/**".to_string(),    // plain dir + /** -> subpath
-            "~/.ssh*/**".to_string(),   // metachar before /** -> glob
-        ];
-        let split = super::ceiling::split_deny_patterns(&patterns);
-        assert_eq!(
-            split.subpaths,
-            vec![
-                std::path::PathBuf::from("/etc/secrets"),
-                std::path::PathBuf::from("~/.ssh"),
-            ]
-        );
-        assert_eq!(
-            split.globs,
-            vec!["**/.env*".to_string(), "~/.ssh*/**".to_string()]
-        );
-    }
-
-    struct DenyRow(&'static str, &'static str, bool);
-
-    /// The shared table of (pattern, path, should-match) rows used by both
-    /// matcher tests. It covers every supported shape: leading `**/`, an
-    /// anchored literal prefix, and a trailing `/**` subtree — each with a
-    /// matching and a non-matching path.
-    fn deny_glob_table() -> Vec<DenyRow> {
-        vec![
-            DenyRow("**/.env", "/a/b/c/.env", true),
-            DenyRow("**/.env", "/.env", true),
-            DenyRow("**/.env", "/a/.envx", false),
-            DenyRow("**/*.jwk", "/x/y/k.jwk", true),
-            DenyRow("**/*.jwk", "/x/y/k.jwkx", false),
-            DenyRow("/h/.gait-*/auth.json", "/h/.gait-a/auth.json", true),
-            DenyRow("/h/.gait-*/auth.json", "/h/.gait-a/b/auth.json", false),
-            DenyRow("**/*.key", "/a/key", false),
-            // A glob class negated with `[!..]` must deny by exclusion, and
-            // `]` as the first class character is a literal: the SBPL regex
-            // has to agree with `DenyGlob::matches` on both.
-            DenyRow("**/[!a]*.key", "/x/b.key", true),
-            DenyRow("**/[!a]*.key", "/x/a.key", false),
-            DenyRow("**/[]a]*.key", "/x/].key", true),
-            // A leading `]` in a class is a literal member in both the glob
-            // matcher and the POSIX ERE, so the class here is {'], a'}.
-            DenyRow("**/[]a]*.key", "/x/z.key", false),
-            // Trailing `/**`: the base directory itself plus everything
-            // beneath it.
-            DenyRow("/h/.structmux-*/**", "/h/.structmux-a", true),
-            DenyRow("/h/.structmux-*/**", "/h/.structmux-a/x/y", true),
-            DenyRow("/h/.structmux-*/**", "/h/otherstructmux/x", false),
-        ]
-    }
-
-    /// The golden SBPL regex for each pattern in [`deny_glob_table`]. The gold
-    /// strings are the agreement check (`regex` is not a dev-dependency of
-    /// this crate, so there is no ERE engine to run here).
-    fn golden_sbpl_regex(pattern: &str) -> String {
-        match pattern {
-            "**/.env" => r#"^.*/\.env(/.*)?$"#.to_string(),
-            "**/*.jwk" => r#"^.*/[^/]*\.jwk(/.*)?$"#.to_string(),
-            "**/*.key" => r#"^.*/[^/]*\.key(/.*)?$"#.to_string(),
-            "**/[!a]*.key" => r#"^.*/[^a][^/]*\.key(/.*)?$"#.to_string(),
-            "**/[]a]*.key" => r#"^.*/[]a][^/]*\.key(/.*)?$"#.to_string(),
-            // An anchored shape canonicalises its literal prefix, exactly as
-            // the subpath rules do.
-            "/h/.gait-*/auth.json" => {
-                let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
-                format!(r#"^{}/\.gait-[^/]*/auth\.json(/.*)?$"#, canon.to_string_lossy())
-            }
-            "/h/.structmux-*/**" => {
-                let canon = std::fs::canonicalize("/h").unwrap_or_else(|_| "/h".into());
-                format!(r#"^{}/\.structmux-[^/]*(/.*)?$"#, canon.to_string_lossy())
-            }
-            other => panic!("no golden regex for {other:?}"),
-        }
-    }
-
-    #[test]
-    fn deny_glob_table_matches_expected_paths() {
-        use super::ceiling::compile_deny_glob;
-
-        for DenyRow(pattern, path, expected) in deny_glob_table() {
-            let g = compile_deny_glob(pattern)
-                .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
-            assert_eq!(
-                g.matches(Path::new(path)),
-                expected,
-                "pattern {pattern:?} vs path {path:?}"
-            );
-            // pattern() keeps the original string, canonicalisation is
-            // internal to the compiled pattern only.
-            assert_eq!(g.pattern(), pattern);
-        }
-    }
-
-    #[test]
-    fn the_matcher_and_the_sbpl_regex_agree_on_a_table_of_paths() {
-        use super::ceiling::compile_deny_glob;
-        use super::sbpl::glob_to_sbpl_regex;
-
-        // The SBPL regex derived from the same pattern has to agree with
-        // `DenyGlob::matches` AND `DenyGlob::covers` (the file-tool subtree
-        // check), so every row pins all three.
-        for DenyRow(pattern, path, expected) in deny_glob_table() {
-            let g = compile_deny_glob(pattern)
-                .unwrap_or_else(|| panic!("pattern {pattern:?} must compile"));
-            assert_eq!(
-                g.matches(Path::new(path)),
-                expected,
-                "matches: pattern {pattern:?} vs path {path:?}"
-            );
-            assert_eq!(
-                g.covers(Path::new(path)),
-                expected,
-                "covers: pattern {pattern:?} vs path {path:?}"
-            );
-            let re = glob_to_sbpl_regex(&g)
-                .unwrap_or_else(|| panic!("pattern {pattern:?} must yield an SBPL regex"));
-            assert_eq!(re, golden_sbpl_regex(pattern), "pattern {pattern:?}");
-        }
-    }
-
-    #[test]
-    fn unsupported_deny_globs_lists_a_middle_double_star() {
-        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
-        let globs = vec![
-            "/a/**/b".to_string(),
-            "**/.env".to_string(),
-            "/x/*.key".to_string(),
-        ];
-        assert_eq!(unsupported_deny_globs(&globs), vec!["/a/**/b".to_string()]);
-        assert!(compile_deny_glob("/a/**/b").is_none());
-    }
-
-    #[test]
-    fn a_trailing_double_star_deny_is_supported() {
-        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
-        // The spec shape `~/.structmux-*/**`: a trailing `/**` is supported and
-        // means the base directory itself plus everything beneath it — the
-        // same subtree semantics the plain-subpath form gets.
-        let g = compile_deny_glob("/h/.structmux-*/**")
-            .unwrap_or_else(|| panic!("trailing /** must compile"));
-        assert!(g.matches(Path::new("/h/.structmux-a")));
-        assert!(g.matches(Path::new("/h/.structmux-a/x")));
-        assert!(g.matches(Path::new("/h/.structmux-a/x/y/z")));
-        assert!(!g.matches(Path::new("/h/other/x")));
-        assert!(!g.matches(Path::new("/h/otherstructmux/x")));
-        // A trailing `/**` is a supported shape, so it is not reported.
-        let globs = vec!["/h/.structmux-*/**".to_string(), "/a/**/b".to_string()];
-        assert_eq!(unsupported_deny_globs(&globs), vec!["/a/**/b".to_string()]);
-    }
-
-    #[test]
-    fn a_glob_with_no_literal_first_segment_is_reported_unsupported() {
-        use super::ceiling::{compile_deny_glob, unsupported_deny_globs};
-        let globs = vec!["*/.env".to_string(), "/a/**/b".to_string()];
-        // Loud: reported as unsupported, not silently dropped.
-        assert_eq!(
-            unsupported_deny_globs(&globs),
-            vec!["*/.env".to_string(), "/a/**/b".to_string()]
-        );
-        // And rejected by the compiler, so the file-tool fallback applies.
-        assert!(compile_deny_glob("*/.env").is_none());
-    }
-
-    #[test]
-    fn split_deny_patterns_with_home_expands_tilde_and_codebase() {
-        let patterns = vec![
-            "~/.ssh/**".to_string(),
+            "~/.ssh".to_string(),
             "$CODEBASE/secret".to_string(),
             "/abs/x".to_string(),
         ];
-        let split = super::ceiling::split_deny_patterns_with_home(
+        let split = super::ceiling::deny_paths_with_home(
             &patterns,
             Some(std::path::Path::new("/h")),
             std::path::Path::new("/c"),
         )
         .unwrap();
-        assert!(split.globs.is_empty());
         assert_eq!(
-            split.subpaths,
+            split.paths,
             vec![
                 std::path::PathBuf::from("/h/.ssh"),
                 std::path::PathBuf::from("/c/secret"),
@@ -1671,13 +1486,13 @@ mod tests {
     }
 
     #[test]
-    fn split_deny_patterns_with_home_none_rejects_tilde_entry() {
+    fn deny_paths_with_home_none_rejects_tilde_entry() {
         let patterns = vec![
             "/abs/x".to_string(),
             "~/.ssh/**".to_string(),
             "$CODEBASE/s".to_string(),
         ];
-        let err = super::ceiling::split_deny_patterns_with_home(
+        let err = super::ceiling::deny_paths_with_home(
             &patterns,
             None,
             std::path::Path::new("/c"),
@@ -1687,31 +1502,33 @@ mod tests {
     }
 
     #[test]
-    fn split_deny_patterns_with_home_none_keeps_non_tilde_entries() {
+    fn deny_paths_with_home_none_keeps_non_tilde_entries() {
         let patterns = vec![
             "/abs/x".to_string(),
             "$CODEBASE/s".to_string(),
             "**/*.pem".to_string(),
         ];
-        let split = super::ceiling::split_deny_patterns_with_home(
+        // The entries are taken literally: a wildcard entry is kept as written
+        // (config refuses it before it gets here).
+        let split = super::ceiling::deny_paths_with_home(
             &patterns,
             None,
             std::path::Path::new("/c"),
         )
         .unwrap();
         assert_eq!(
-            split.subpaths,
+            split.paths,
             vec![
                 std::path::PathBuf::from("/abs/x"),
                 std::path::PathBuf::from("/c/s"),
+                std::path::PathBuf::from("**/*.pem"),
             ]
         );
-        assert_eq!(split.globs, vec!["**/*.pem".to_string()]);
     }
 
     #[test]
-    fn split_deny_patterns_with_home_none_rejects_bare_tilde_and_tilde_glob() {
-        let err = super::ceiling::split_deny_patterns_with_home(
+    fn deny_paths_with_home_none_rejects_bare_tilde_and_tilde_glob() {
+        let err = super::ceiling::deny_paths_with_home(
             &["~".to_string()],
             None,
             std::path::Path::new("/c"),
@@ -1719,7 +1536,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.entry, "~");
 
-        let err = super::ceiling::split_deny_patterns_with_home(
+        let err = super::ceiling::deny_paths_with_home(
             &["~/x/*".to_string()],
             None,
             std::path::Path::new("/c"),
@@ -1830,126 +1647,6 @@ pub(crate) mod sbpl {
     pub(crate) fn sbpl_escape_str(s: &str) -> String {
         s.replace('\\', "\\\\")
             .replace('"', "\\\"")
-    }
-
-    /// Escape one character that is a POSIX ERE metacharacter.
-    fn escape_ere_char(c: char) -> String {
-        match c {
-            '.' | '+' | '(' | ')' | '{' | '}' | '|' | '^' | '$' | '\\' | '*' | '?' | '[' => {
-                format!("\\{c}")
-            }
-            _ => c.to_string(),
-        }
-    }
-
-    /// Escape every POSIX ERE metacharacter in a literal string.
-    pub(crate) fn escape_ere_str(s: &str) -> String {
-        s.chars().map(escape_ere_char).collect()
-    }
-
-    /// Translate one glob path segment to a POSIX ERE fragment: `*` never
-    /// crosses `/`, `?` is one non-separator char, `[..]` classes pass
-    /// through, every other ERE metacharacter is escaped.
-    fn glob_segment_to_ere(segment: &str) -> String {
-        let mut out = String::new();
-        let mut chars = segment.chars();
-        while let Some(c) = chars.next() {
-            match c {
-                '*' => out.push_str("[^/]*"),
-                '?' => out.push_str("[^/]"),
-                '[' => {
-                    out.push('[');
-                    for c in chars.by_ref() {
-                        // A leading `!` in a glob class is negation, which
-                        // POSIX ERE writes as `^`; a leading `]` is a literal
-                        // `]` inside the class (it must not close it).
-                        if out.len() == 1 {
-                            if c == '!' {
-                                out.push('^');
-                                continue;
-                            }
-                            if c == ']' {
-                                // POSIX ERE also takes a `]` in first
-                                // position as a literal class member,
-                                // so it passes through unescaped.
-                                out.push(c);
-                                continue;
-                            }
-                        }
-                        out.push(c);
-                        if c == ']' {
-                            break;
-                        }
-                    }
-                }
-                _ => out.push_str(&escape_ere_char(c)),
-            }
-        }
-        out
-    }
-
-    /// Derive an anchored POSIX ERE from a deny glob, ending in `(/.*)?$` so
-    /// a matched directory is denied together with its whole subtree (the
-    /// same wholesale denial Linux gives it).
-    ///
-    /// - A leading `**/` becomes `.*/` (any depth), with no path prefix.
-    /// - Otherwise the non-glob leading path prefix is canonicalised exactly
-    ///   as the subpath rules are (so `/var` vs `/private/var` and symlinked
-    ///   prefixes cannot bypass the deny); a pattern whose first segment
-    ///   already contains a metacharacter has no usable anchor and yields
-    ///   `None`.
-    /// - `*` becomes `[^/]*`, `?` becomes `[^/]`, `[..]` classes pass
-    ///   through, and every other regex metacharacter is escaped.
-    ///
-    /// The returned string is NOT yet SBPL-escaped; callers embed it with
-    /// [`sbpl_escape_str`].
-    pub fn glob_to_sbpl_regex(glob: &super::ceiling::DenyGlob) -> Option<String> {
-        let pattern = glob.pattern();
-        let mut comps: Vec<&str> = pattern.split('/').collect();
-        // `dir/**` (including a dir whose name has a wildcard) means "the
-        // directory and everything under it": drop the `**`, the trailing
-        // `(/.*)?` already covers the subtree.
-        if comps.last() == Some(&"**") {
-            comps.pop();
-        }
-        let mut re = String::from("^");
-        if comps.first() == Some(&"**") {
-            re.push_str(".*/");
-            let segs: Vec<String> = comps[1..].iter().map(|c| glob_segment_to_ere(c)).collect();
-            re.push_str(&segs.join("/"));
-        } else {
-            let is_meta = |c: &str| c.contains(['*', '?', '[']);
-            let split = comps.iter().position(|c| is_meta(c)).unwrap_or(comps.len());
-            if split == 0 {
-                // No literal leading path to anchor on: the kernel rule could
-                // not be pinned to the configured tree.
-                return None;
-            }
-            let prefix = comps[..split].join("/");
-            let prefix_path = std::path::Path::new(&prefix);
-            let canon =
-                std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
-            re.push_str(&escape_ere_str(&canon.to_string_lossy()));
-            let segs: Vec<String> = comps[split..].iter().map(|c| glob_segment_to_ere(c)).collect();
-            if !segs.is_empty() {
-                re.push('/');
-                re.push_str(&segs.join("/"));
-            }
-        }
-        re.push_str("(/.*)?$");
-        Some(re)
-    }
-
-    /// Emit one glob deny as an SBPL regex rule, if the glob compiles and has
-    /// a usable anchor. Globs that do not compile emit nothing.
-    fn emit_glob_regex_deny(s: &mut String, glob: &str, ops: &str) {
-        let Some(dg) = super::ceiling::compile_deny_glob(glob) else {
-            return;
-        };
-        let Some(re) = glob_to_sbpl_regex(&dg) else {
-            return;
-        };
-        writeln!(s, "(deny {} (regex #\"{}\"))", ops, sbpl_escape_str(&re)).unwrap();
     }
 
     /// Build a macOS Seatbelt SBPL profile string from a [`SandboxScope`].
@@ -2071,9 +1768,10 @@ pub(crate) mod sbpl {
                     writeln!(s, r#"(allow file-read* (subpath "{root}"))"#).unwrap();
                 }
             }
-            // Explicit scope paths (canonicalized by caller or best-effort here).
+            // Explicit scope paths, resolved through the one resolver
+            // ([`resolve_links`]) so the kernel sees the real path.
             for p in &scope.readable {
-                let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+                let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
                 writeln!(s, r#"(allow file-read* (subpath "{}"))"#, sbpl_escape(&c)).unwrap();
             }
             // Broad stat/readdir — needed by many tools even when read content is restricted.
@@ -2081,10 +1779,10 @@ pub(crate) mod sbpl {
         }
 
         // Writes (and reads under writable, so tools can read what they write).
-        // Canonicalize writable paths so symlinks in the path (e.g. /var → /private/var
+        // Resolve writable paths so symlinks in the path (e.g. /var → /private/var
         // on macOS) are resolved to the kernel-visible path before embedding in the profile.
         for p in &scope.writable {
-            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
             writeln!(
                 s,
                 r#"(allow file-write* file-read* (subpath "{}"))"#,
@@ -2093,37 +1791,25 @@ pub(crate) mod sbpl {
             .unwrap();
         }
 
-        // Deny subpaths win over every allow above (Seatbelt: the last matching
+        // Deny paths win over every allow above (Seatbelt: the last matching
         // rule decides), so they are emitted after the read and write allows.
-        for p in &scope.read_deny.subpaths {
-            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+        // Each is the entry's resolved form, the path the kernel sees.
+        for p in scope.read_deny.resolved() {
             writeln!(
                 s,
                 r#"(deny file-read* file-write* (subpath "{}"))"#,
-                sbpl_escape(&c)
+                sbpl_escape(&p)
             )
             .unwrap();
         }
-        for p in &scope.write_deny.subpaths {
-            let c = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-            writeln!(s, r#"(deny file-write* (subpath "{}"))"#, sbpl_escape(&c)).unwrap();
-        }
-
-        // Deny globs become anchored regex rules, emitted after the subpath
-        // denies (last match wins). Kernel-enforced at open time, so files
-        // created after scope construction are covered too. Globs that do not
-        // compile, or have no usable anchor, emit nothing.
-        for g in &scope.read_deny.globs {
-            emit_glob_regex_deny(&mut s, g, "file-read* file-write*");
-        }
-        for g in &scope.write_deny.globs {
-            emit_glob_regex_deny(&mut s, g, "file-write*");
+        for p in scope.write_deny.resolved() {
+            writeln!(s, r#"(deny file-write* (subpath "{}"))"#, sbpl_escape(&p)).unwrap();
         }
 
         // Allows inside a write deny come after every deny (last match wins).
         let canon_all = |ps: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
             ps.iter()
-                .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()))
+                .map(|p| super::resolve_links(p).unwrap_or_else(|| p.clone()))
                 .collect()
         };
         let roots = canon_all(&scope.writable);
@@ -2203,153 +1889,11 @@ pub mod ceiling {
     //! Output: a `SandboxScope` that is *bounded* by both — the config can only widen,
     //! the access flags can only narrow. No I/O, no FFI: same inputs → same output.
 
-    use super::{DenyPolicy, NetworkPolicy, SandboxScope};
+    use super::{DenyPaths, NetworkPolicy, SandboxScope};
     use gait_platform::{NativePlatform, Platform};
     use gait_types::config::{NetworkConfig, SandboxConfig};
     use gait_types::types::ToolAccess;
     use std::path::{Path, PathBuf};
-
-    /// A compiled deny glob: the only glob matcher for deny policies.
-    /// `*` and `?` never cross a `/` (`require_literal_separator: true`), so
-    /// `~/.gait-*/auth.json` matches `/h/.gait-a/auth.json` but not
-    /// `/h/.gait-a/b/auth.json`. Matching is case-sensitive and a leading dot
-    /// needs no literal-dot prefix.
-    pub struct DenyGlob {
-        pattern: String,
-        compiled: glob::Pattern,
-        // The literal prefix before the first metacharacter, canonicalised and
-        // regex-escaped (empty for a leading `**/` pattern, which has no
-        // anchor). Anchored patterns match canonical paths, so a deny reached
-        // through a symlinked HOME or codebase still matches.
-        anchored_prefix: String,
-        subtree: bool,
-    }
-
-    impl DenyGlob {
-        /// The only matcher: does this deny glob match `path`?
-        pub fn matches(&self, path: &Path) -> bool {
-            if self.subtree {
-                // Trailing `/**`: the base directory itself plus everything
-                // beneath it. The `glob` crate's `a/**` does not match `a`
-                // itself, so match the stripped base against the path or any
-                // of its ancestors (component-wise `starts_with` cannot be
-                // used: the base may contain wildcard segments).
-                path.ancestors()
-                    .any(|a| self.compiled.matches_path_with(a, DENY_GLOB_OPTIONS))
-            } else {
-                self.compiled.matches_path_with(path, DENY_GLOB_OPTIONS)
-            }
-        }
-
-        /// The original pattern string.
-        pub fn pattern(&self) -> &str {
-            &self.pattern
-        }
-
-        /// Does this deny glob match `path` or any of its ancestors? Used by
-        /// the file-tool check so a deny on a directory also denies everything
-        /// inside it, even when the pattern names the directory with a
-        /// wildcard or a trailing `/**`.
-        pub fn covers(&self, path: &Path) -> bool {
-            path.ancestors().any(|a| self.matches(a))
-        }
-    }
-
-    const DENY_GLOB_OPTIONS: glob::MatchOptions = glob::MatchOptions {
-        require_literal_separator: true,
-        require_literal_leading_dot: false,
-        case_sensitive: true,
-    };
-
-    /// A `**` component is supported as the leading `**/` and as a trailing
-    /// `/**` (subtree semantics: the base directory itself plus everything
-    /// beneath it). Anywhere else the shape is unsupported (reported by
-    /// [`unsupported_deny_globs`], rejected by [`compile_deny_glob`]).
-    fn unsupported_deny_glob(pattern: &str) -> bool {
-        let components: Vec<&str> = pattern.split('/').collect();
-        let trailing = components.len() > 1 && components.last() == Some(&"**");
-        components.iter().enumerate().any(|(i, c)| {
-            *c == "**"
-                && !(i == 0 && components.len() > 1)
-                && !(trailing && i == components.len() - 1)
-        })
-    }
-
-    /// Compile one deny glob. Returns `None` for an unsupported shape (a `**`
-    /// anywhere except as the leading `**/` or trailing `/**` component) or a
-    /// pattern that does not compile.
-    pub fn compile_deny_glob(pattern: &str) -> Option<DenyGlob> {
-        if unsupported_deny_glob(pattern) {
-            return None;
-        }
-        if !has_literal_first_segment(pattern) {
-            return None;
-        }
-        // A trailing `/**` is supported, but the `glob` crate's `a/**` does not
-        // match `a` itself. Strip it and match the remainder with subtree
-        // semantics instead.
-        let mut subtree = false;
-        let mut base = pattern;
-        if let Some(dir) = base.strip_suffix("/**") {
-            if !dir.is_empty() {
-                subtree = true;
-                base = dir;
-            }
-        }
-        // Canonicalise the literal prefix (the part before the first segment
-        // with a metacharacter) and regex-escape it, the same way the SBPL
-        // regex does. The Linux walk matches canonical paths, so
-        // `~/.gait-*/auth.json` must still match when HOME is a symlink.
-        let comps: Vec<&str> = base.split('/').collect();
-        let is_meta = |c: &str| c.contains(['*', '?', '[']);
-        let split = comps.iter().position(|c| is_meta(c)).unwrap_or(comps.len());
-        let anchored_prefix = if split == 0 {
-            String::new()
-        } else {
-            let prefix = comps[..split].join("/");
-            let prefix_path = Path::new(&prefix);
-            let canon =
-                std::fs::canonicalize(prefix_path).unwrap_or_else(|_| prefix_path.to_path_buf());
-            glob::Pattern::escape(&canon.to_string_lossy())
-        };
-        // Rebuild the compiled pattern from the canonicalised literal prefix
-        // plus the untouched wildcard remainder.
-        let effective = if split == 0 {
-            base.to_string()
-        } else if split == comps.len() {
-            anchored_prefix.clone()
-        } else {
-            format!("{}/{}", anchored_prefix, comps[split..].join("/"))
-        };
-        let compiled = glob::Pattern::new(&effective).ok()?;
-        Some(DenyGlob {
-            pattern: pattern.to_string(),
-            compiled,
-            anchored_prefix,
-            subtree,
-        })
-    }
-
-    /// The deny globs whose shape is unsupported: a `**` anywhere except as the
-    /// leading `**/` or trailing `/**` component, and a glob whose first
-    /// segment has no literal path to anchor on (e.g. `*/.env`) — the SBPL
-    /// layer cannot express it. The caller logs these; they would otherwise be
-    /// silently dropped.
-    pub fn unsupported_deny_globs(globs: &[String]) -> Vec<String> {
-        globs
-            .iter()
-            .filter(|g| unsupported_deny_glob(g) || !has_literal_first_segment(g))
-            .cloned()
-            .collect()
-    }
-
-    /// Does the glob have a literal first `/`-separated segment to anchor on?
-    /// A leading `**/` is its own anchor (any depth), so only a first segment
-    /// with a single-star/`?`/`[` metacharacter counts as unanchorable.
-    fn has_literal_first_segment(pattern: &str) -> bool {
-        let first = pattern.split('/').next().unwrap_or("");
-        first == "**" || !first.contains(['*', '?', '['])
-    }
 
     #[derive(Debug, thiserror::Error, coded_error::CodedError)]
     #[coded(namespace = "gait.sandbox")]
@@ -2363,31 +1907,16 @@ pub mod ceiling {
         platform.home_dir().ok_or(ScopePathError::HomeUnavailable)
     }
 
-    /// Split a flat list of deny-config strings into exact subpaths vs. glob
-    /// patterns. A plain path, or a plain path followed by `/**`, is a subpath:
-    /// it is excluded wholesale, including everything beneath it. Anything else
-    /// with a glob metacharacter (`*`, `?`, `[`) is a glob. Globs are applied
-    /// only by the app-level checks; neither the macOS profile nor Landlock can
-    /// express them. Public so hand.rs can call it when loading its local
-    /// SandboxConfig.
-    pub fn split_deny_patterns(patterns: &[String]) -> DenyPolicy {
-        let is_glob = |s: &str| s.contains(['*', '?', '[']);
-        let mut subpaths = Vec::new();
-        let mut globs = Vec::new();
-        for p in patterns {
-            // `dir/**` means "everything under dir", the same as the plain path
-            // `dir`. Landlock cannot apply globs, so keeping it a glob would leave
-            // the most common deny form (`~/.config/**`) unenforced on Linux.
-            match p.strip_suffix("/**") {
-                Some(dir) if !dir.is_empty() && !is_glob(dir) => subpaths.push(PathBuf::from(dir)),
-                _ if is_glob(p) => globs.push(p.clone()),
-                _ => subpaths.push(PathBuf::from(p)),
-            }
+    /// The deny entries from config, as paths: each is taken literally (config
+    /// refuses wildcard and relative entries). Public so hand.rs can call it
+    /// when loading its local SandboxConfig.
+    pub fn deny_paths(patterns: &[String]) -> DenyPaths {
+        DenyPaths {
+            paths: patterns.iter().map(PathBuf::from).collect(),
         }
-        DenyPolicy { subpaths, globs }
     }
 
-    /// [`split_deny_patterns`] after expanding each pattern through the same
+    /// [`deny_paths`] after expanding each entry through the same
     /// `expand_path_vars` used for the sandbox's readable/writable entries
     /// (`~/` -> home, `$CODEBASE` -> codebase). One expansion door for all
     /// path config; no second expander.
@@ -2397,11 +1926,11 @@ pub mod ceiling {
     /// `expand_path_vars` would expand with the home) cannot be resolved, so
     /// the call is an error ([`DenyHomeUnresolved`] naming the first such
     /// entry) — fail closed instead of silently narrowing the policy.
-    pub fn split_deny_patterns_with_home(
+    pub fn deny_paths_with_home(
         patterns: &[String],
         home: Option<&Path>,
         codebase: &Path,
-    ) -> Result<DenyPolicy, DenyHomeUnresolved> {
+    ) -> Result<DenyPaths, DenyHomeUnresolved> {
         if home.is_none() {
             for p in patterns {
                 if p == "~" || p.starts_with("~/") {
@@ -2417,7 +1946,7 @@ pub mod ceiling {
                     .into_owned()
             })
             .collect();
-        Ok(split_deny_patterns(&expanded))
+        Ok(deny_paths(&expanded))
     }
 
     /// A deny entry begins with `~` but the home directory could not be
@@ -2670,8 +2199,8 @@ pub mod ceiling {
             // by the tool/whitelist access flag, not by the network policy.
             local_bind: access.local_bind,
             // Deny policy wiring lands in Task 7 (path-var expansion of cfg.deny).
-            read_deny: DenyPolicy::default(),
-            write_deny: DenyPolicy::default(),
+            read_deny: DenyPaths::default(),
+            write_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         }
     }

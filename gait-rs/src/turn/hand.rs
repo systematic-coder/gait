@@ -19,7 +19,7 @@ use super::unlock_key;
 use crate::git::Repos;
 use crate::proto::gait::log::v1::SandboxUnlockItem;
 use crate::proto::Recorder;
-use crate::sandbox::{DenyPolicy, NetworkPolicy, SandboxScope};
+use crate::sandbox::{DenyPaths, NetworkPolicy, SandboxScope};
 use crate::tools::fs_backend::{BufferedFs, FsBackend, LocalFs};
 use crate::tools::{builtin_tools, ToolCtx, ToolError};
 use gait_proto::gait::sandbox::v1::{
@@ -272,8 +272,8 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
 
     // App-level deny-policy gate, check-before-serve: it covers only the read,
     // write and apply_patch tools, never `shell`. The kernel layer is separate:
-    // on Linux the Landlock planner carves the deny subpaths out of the grants,
-    // and on macOS the Seatbelt profile emits regex `deny` rules (sandbox.rs
+    // on Linux the Landlock planner carves the deny paths out of the grants,
+    // and on macOS the Seatbelt profile emits `deny` subpath rules (sandbox.rs
     // `build_sbpl`), checked at open time.
     let proactive_denial =
         classify_proactive_denial(&config.tool, &impulse, &config.codebase, &seal_scope);
@@ -509,8 +509,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     } else if config.tool == "shell" && config.seal {
         // Precedence: (1) a claimable path, (2) network (existing hint), (3)
         // the old generic denial with no hint. Path claims use the seal scope:
-        // classify_denial_by_path matches globs directly, which is the same
-        // mechanism the file tools use.
+        // classify_denial_by_path is the same deny owner the file tools use.
         super::denial_hint::classify_shell_denial(
             &super::denial_hint::denied_paths_in_output(output_str, &shell_cmd, &shell_cwd),
             &seal_scope,
@@ -630,7 +629,7 @@ fn local_deny_policy(
     gait_dir: &Path,
     codebase: &Path,
 ) -> Result<
-    (crate::sandbox::DenyPolicy, crate::sandbox::DenyPolicy),
+    (crate::sandbox::DenyPaths, crate::sandbox::DenyPaths),
     gait_sandbox::sandbox::ceiling::DenyHomeUnresolved,
 > {
     local_deny_policy_with(
@@ -652,7 +651,7 @@ fn local_deny_policy_with(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     native_home: impl Fn() -> Option<PathBuf>,
 ) -> Result<
-    (crate::sandbox::DenyPolicy, crate::sandbox::DenyPolicy),
+    (crate::sandbox::DenyPaths, crate::sandbox::DenyPaths),
     gait_sandbox::sandbox::ceiling::DenyHomeUnresolved,
 > {
     let home = var("HOME")
@@ -661,12 +660,12 @@ fn local_deny_policy_with(
         .filter(|p| p.is_absolute())
         .or_else(native_home);
     let (mut read, mut write) = (
-        gait_sandbox::sandbox::ceiling::split_deny_patterns_with_home(
+        gait_sandbox::sandbox::ceiling::deny_paths_with_home(
             &cfg.sandbox.deny.read,
             home.as_deref(),
             codebase,
         )?,
-        gait_sandbox::sandbox::ceiling::split_deny_patterns_with_home(
+        gait_sandbox::sandbox::ceiling::deny_paths_with_home(
             &cfg.sandbox.deny.write,
             home.as_deref(),
             codebase,
@@ -674,8 +673,8 @@ fn local_deny_policy_with(
     );
     // The gait dir's own identity folders are read-denied here; their writes
     // are covered by the whole-gait-dir write deny below.
-    read.subpaths.push(gait_dir.join("identity"));
-    read.subpaths.push(gait_dir.join("identity-root"));
+    read.paths.push(gait_dir.join("identity"));
+    read.paths.push(gait_dir.join("identity-root"));
     // The agent's identity folders: the device key must never reach the model.
     // The spine names them; the minted default beside gait_dir is always covered.
     let mut identity: Vec<PathBuf> = Vec::new();
@@ -689,14 +688,14 @@ fn local_deny_policy_with(
         identity.push(machine);
     }
     for path in identity {
-        read.subpaths.push(path.clone());
-        write.subpaths.push(path);
+        read.paths.push(path.clone());
+        write.paths.push(path);
     }
     // The whole gait dir is write-denied: its config (gait.jsonc sets
     // `providers`, so an agent cannot redirect a provider), identity, and the
     // control and audit files. The session's outputs and process logs are
     // carved back in by `gait_dir_write_allow`.
-    write.subpaths.push(gait_dir.to_path_buf());
+    write.paths.push(gait_dir.to_path_buf());
     Ok((read, write))
 }
 
@@ -768,8 +767,8 @@ struct ProactiveDenial {
 /// uses — see `delegated_target`) and check it against the hard-floored
 /// `read_deny`/`write_deny` on `scope` BEFORE the tool ever touches disk. This
 /// is the app-level gate: on Linux the Landlock planner carves the deny
-/// subpaths out of the grants and on macOS the SBPL regex rules are emitted
-/// too, but this check runs before the tool touches disk.
+/// paths out of the grants and on macOS the SBPL deny rules are emitted too,
+/// but this check runs before the tool touches disk.
 ///
 /// `shell` is deliberately NOT covered here — a shell command can touch
 /// arbitrary paths gait can't enumerate without parsing shell syntax, which is
@@ -819,73 +818,18 @@ fn classify_proactive_denial(
     }
 }
 
-/// Compare a known target path against a deny policy, using the `glob` crate
-/// for pattern matching. The path is denied if it matches as written OR if its
-/// fully-resolved form (symlinks followed) matches a resolved deny subpath or
-/// deny glob; a target that cannot be resolved is denied ("unresolvable path").
-/// Returns the first matched pattern string, or `None` if the path isn't
-/// denied by any pattern. This is the ONLY classification mechanism
-/// available — the kernel doesn't report which rule fired even when it does
-/// enforce something, so gait must do this comparison itself using data it
-/// already has locally.
+/// The matched deny rule for a known target path, or `None` when no deny
+/// covers it. The owner of the rule is [`DenyPaths::covering`]; this only
+/// names the match as a string for the event log and the model hint. This is
+/// the ONLY classification mechanism available — the kernel doesn't report
+/// which rule fired even when it does enforce something, so gait must do this
+/// comparison itself using data it already has locally.
 pub(super) fn classify_denial_by_path(
     target: &Path,
-    deny: &DenyPolicy,
+    deny: &DenyPaths,
     allow_in_deny: &[PathBuf],
 ) -> Option<String> {
-    let resolved = crate::sandbox::resolve_links(target);
-    if resolved.is_none() {
-        return Some("unresolvable path".to_owned());
-    }
-    let resolved = resolved.unwrap();
-    let as_written = |subpath: &Path| target.starts_with(subpath);
-    let as_resolved = |subpath: &Path| {
-        crate::sandbox::resolve_links(subpath).is_some_and(|sp| resolved.starts_with(&sp))
-    };
-    for subpath in &deny.subpaths {
-        if as_written(subpath) || as_resolved(subpath) {
-            // A target inside an `allow_in_deny` path is exempt when that
-            // allow path itself lies inside this deny subpath — compare the
-            // RESOLVED forms on both sides, so a symlink that merely *sits*
-            // inside the allowed directory but points out of it (e.g. at the
-            // gait dir's own config) is still denied.
-            let exempt = allow_in_deny.iter().any(|allow| {
-                crate::sandbox::resolve_links(allow).is_some_and(|resolved_allow| {
-                    crate::sandbox::resolve_links(subpath).is_some_and(|resolved_deny| {
-                        resolved_allow.starts_with(&resolved_deny)
-                            && resolved.starts_with(&resolved_allow)
-                    })
-                })
-            });
-            if exempt {
-                continue;
-            }
-            return Some(subpath.to_string_lossy().into_owned());
-        }
-    }
-    for pattern in &deny.globs {
-        if let Some(compiled) = gait_sandbox::sandbox::ceiling::compile_deny_glob(pattern) {
-            // `covers` includes the path's ancestors, so a deny on a
-            // directory (by name or with a trailing `/**`) denies everything
-            // inside it, matching the wholesale denial the Linux walk gives
-            // a matched directory.
-            if compiled.covers(target) || compiled.covers(&resolved) {
-                return Some(pattern.clone());
-            }
-        } else {
-            // Fallback for shapes the new matcher rejects (no literal first
-            // segment, a mid-pattern `**`): the old plain `glob::Pattern`
-            // behaviour, so the file-tool check is never weaker than before.
-            if let Ok(compiled) = glob::Pattern::new(pattern) {
-                if compiled.matches_path_with(target, glob::MatchOptions::new())
-                    || compiled.matches_path_with(&resolved, glob::MatchOptions::new())
-                {
-                    return Some(pattern.clone());
-                }
-            }
-        }
-    }
-    None
+    deny.covering(target, allow_in_deny).map(|hit| hit.rule())
 }
 
 /// The writable paths inside the gait dir's write deny: this session's tool
@@ -1069,13 +1013,12 @@ mod tests {
 
     #[test]
     fn classify_denial_by_path_matches_glob_and_subpath() {
-        let deny = DenyPolicy {
-            subpaths: vec![PathBuf::from("/ws/repo/.ssh")],
-            globs: vec!["**/.env*".to_string()],
+        let deny = DenyPaths {
+            paths: vec![PathBuf::from("/ws/repo/.ssh"), PathBuf::from("/ws/repo/.env")],
         };
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/.env"), &deny, &[]),
-            Some("**/.env*".to_string())
+            Some("/ws/repo/.env".to_string())
         );
         assert_eq!(
             classify_denial_by_path(Path::new("/ws/repo/.ssh/id_rsa"), &deny, &[]),
@@ -1087,55 +1030,46 @@ mod tests {
         );
     }
 
+    /// Guard: a file entry denies that file only, never a sibling that
+    /// shares its name as a prefix.
     #[test]
-    fn an_unsupported_glob_falls_back_to_the_old_matcher_in_the_file_tool_check() {
-        // A trailing `/**` compiles under the new matcher; a pattern with no
-        // literal first segment does not. The file-tool check must still deny
-        // with the old plain `glob::Pattern` behaviour — never weaker than main.
-        let deny = DenyPolicy {
-            subpaths: vec![],
-            globs: vec![
-                "/ws/.structmux-*/**".to_string(),
-                "*/.env".to_string(),
-                "/a/**/b".to_string(),
-            ],
+    fn a_file_deny_blocks_dot_env_but_not_dot_env_example() {
+        let deny = DenyPaths {
+            paths: vec![PathBuf::from("/ws/.env")],
         };
-        assert_eq!(
-            classify_denial_by_path(Path::new("/ws/.structmux-a"), &deny, &[]),
-            Some("/ws/.structmux-*/**".to_string())
-        );
-        assert_eq!(
-            classify_denial_by_path(Path::new("/ws/.structmux-a/x"), &deny, &[]),
-            Some("/ws/.structmux-*/**".to_string())
-        );
-        assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/.env"), &deny, &[]),
-            Some("*/.env".to_string())
-        );
-        assert_eq!(
-            classify_denial_by_path(Path::new("/a/x/y/b"), &deny, &[]),
-            Some("/a/**/b".to_string())
-        );
-        assert_eq!(
-            classify_denial_by_path(Path::new("/ws/repo/src/main.rs"), &deny, &[]),
-            None
-        );
+        assert!(classify_denial_by_path(Path::new("/ws/.env"), &deny, &[]).is_some());
+        assert!(classify_denial_by_path(Path::new("/ws/.env.example"), &deny, &[]).is_none());
     }
 
+    /// Guard: a directory entry denies everything beneath it.
     #[test]
-    fn a_single_segment_wildcard_deny_does_not_cross_a_slash() {
-        let deny = DenyPolicy {
-            subpaths: vec![],
-            globs: vec!["/h/.gait-*/auth.json".to_string()],
+    fn a_directory_deny_covers_a_nested_file() {
+        let deny = DenyPaths {
+            paths: vec![PathBuf::from("/ws/secret")],
         };
-        assert_eq!(
-            classify_denial_by_path(Path::new("/h/.gait-a/auth.json"), &deny, &[]),
-            Some("/h/.gait-*/auth.json".to_string())
-        );
-        assert_eq!(
-            classify_denial_by_path(Path::new("/h/.gait-a/b/auth.json"), &deny, &[]),
-            None,
-            "a `*` in a single deny segment must not match across a `/`"
+        assert!(classify_denial_by_path(Path::new("/ws/secret"), &deny, &[]).is_some());
+        assert!(classify_denial_by_path(Path::new("/ws/secret/a/b.txt"), &deny, &[]).is_some());
+        assert!(classify_denial_by_path(Path::new("/ws/secrets.txt"), &deny, &[]).is_none());
+    }
+
+    /// Guard: a link whose target is a missing file inside a denied directory
+    /// is denied to write, because the target is resolved through the dangling
+    /// link (a canonicalize-based check would not resolve it).
+    #[cfg(unix)]
+    #[test]
+    fn a_dangling_link_into_a_denied_dir_is_denied_to_write() {
+        let base = tempfile::TempDir::new().unwrap();
+        let denied = base.path().join("denied");
+        std::fs::create_dir_all(&denied).unwrap();
+        let ws = base.path().join("ws");
+        std::fs::create_dir_all(&ws).unwrap();
+        std::os::unix::fs::symlink(denied.join("new.txt"), ws.join("ln")).unwrap();
+        let deny = DenyPaths {
+            paths: vec![denied],
+        };
+        assert!(
+            classify_denial_by_path(&ws.join("ln"), &deny, &[]).is_some(),
+            "a write through a dangling link into the denied directory must be denied"
         );
     }
 
@@ -1148,9 +1082,8 @@ mod tests {
         std::fs::write(secret_dir.join("key"), "s").unwrap();
 
         // A deny subpath on the real directory...
-        let deny = DenyPolicy {
-            subpaths: vec![secret_dir.clone()],
-            globs: vec![],
+        let deny = DenyPaths {
+            paths: vec![secret_dir.clone()],
         };
 
         // ...denies a read of the real file THROUGH a link from elsewhere.
@@ -1166,9 +1099,8 @@ mod tests {
         // written through a link (the link resolves onto the real directory).
         let link_dir = tempfile::TempDir::new().unwrap();
         std::os::unix::fs::symlink(&secret_dir, link_dir.path().join("mirror")).unwrap();
-        let deny_via_link = DenyPolicy {
-            subpaths: vec![link_dir.path().join("mirror")],
-            globs: vec![],
+        let deny_via_link = DenyPaths {
+            paths: vec![link_dir.path().join("mirror")],
         };
         assert_eq!(
             classify_denial_by_path(&secret_dir.join("key"), &deny_via_link, &[]),
@@ -1197,9 +1129,8 @@ mod tests {
         std::fs::write(gait_dir.path().join("gait.jsonc"), "{}").unwrap();
         let allow = gait_dir.path().join("sessions/s1/outputs");
 
-        let deny = DenyPolicy {
-            subpaths: vec![gait_dir.path().to_path_buf()],
-            globs: vec![],
+        let deny = DenyPaths {
+            paths: vec![gait_dir.path().to_path_buf()],
         };
 
         // A child of the allowed directory is exempt...
@@ -1236,9 +1167,8 @@ mod tests {
         // A symlink INSIDE the allowed directory pointing at the config file.
         std::os::unix::fs::symlink(gait_dir.path().join("gait.jsonc"), allow.join("ln")).unwrap();
 
-        let deny = DenyPolicy {
-            subpaths: vec![gait_dir.path().to_path_buf()],
-            globs: vec![],
+        let deny = DenyPaths {
+            paths: vec![gait_dir.path().to_path_buf()],
         };
 
         assert!(
@@ -1256,9 +1186,8 @@ mod tests {
         // Identity (the session dir itself) is a different deny subpath that
         // does not contain the allow path.
         let identity = gait_dir.path().join("sessions/s1");
-        let deny = DenyPolicy {
-            subpaths: vec![identity.clone(), gait_dir.path().to_path_buf()],
-            globs: vec![],
+        let deny = DenyPaths {
+            paths: vec![identity.clone(), gait_dir.path().to_path_buf()],
         };
 
         assert!(
@@ -1290,9 +1219,8 @@ mod tests {
         };
         let codebase = Path::new("/ws/repo");
         let scope = SandboxScope {
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/.env*".to_string()],
+            read_deny: DenyPaths {
+                paths: vec![PathBuf::from("/ws/repo/.env")],
             },
             ..SandboxScope::default()
         };
@@ -1300,7 +1228,7 @@ mod tests {
         let denial = classify_proactive_denial("read", &impulse, codebase, &scope)
             .expect("must classify .env as denied");
         assert_eq!(denial.dimension, "read");
-        assert_eq!(denial.pattern, "**/.env*");
+        assert_eq!(denial.pattern, "/ws/repo/.env");
         assert_eq!(denial.target, PathBuf::from("/ws/repo/.env"));
     }
 
@@ -1327,9 +1255,8 @@ mod tests {
         };
         let codebase = Path::new("/ws/repo");
         let scope = SandboxScope {
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/.env*".to_string()],
+            read_deny: DenyPaths {
+                paths: vec![PathBuf::from("/ws/repo/.env")],
             },
             ..SandboxScope::default()
         };
@@ -1360,9 +1287,8 @@ mod tests {
         };
         let codebase = Path::new("/ws/repo");
         let scope = SandboxScope {
-            read_deny: DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/.env*".to_string()],
+            read_deny: DenyPaths {
+                paths: vec![PathBuf::from("/ws/repo/.env")],
             },
             ..SandboxScope::default()
         };
@@ -1390,37 +1316,19 @@ mod tests {
 
         // (a) deny subpath written with the on-disk case: targets opened with
         // other case spellings are still denied.
-        let deny = DenyPolicy {
-            subpaths: vec![base.path().join("secrets")],
-            globs: vec![],
+        let deny = DenyPaths {
+            paths: vec![base.path().join("secrets")],
         };
         assert!(classify_denial_by_path(&base.path().join("Secrets/x"), &deny, &[]).is_some());
         assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny, &[]).is_some());
 
-        // (b) deny subpath written with the WRONG case: the resolved path has
+        // (b) deny path written with the WRONG case: the resolved path has
         // the on-disk case, so the real target is still denied.
-        let deny_upper = DenyPolicy {
-            subpaths: vec![base.path().join("SECRETS")],
-            globs: vec![],
+        let deny_upper = DenyPaths {
+            paths: vec![base.path().join("SECRETS")],
         };
         assert!(
             classify_denial_by_path(&base.path().join("secrets/x"), &deny_upper, &[]).is_some()
-        );
-
-        // (c) deny glob on the directory: wrong-case spelling of the target is denied.
-        let deny_glob = DenyPolicy {
-            subpaths: vec![],
-            globs: vec!["**/secrets/**".to_string()],
-        };
-        assert!(classify_denial_by_path(&base.path().join("SECRETS/x"), &deny_glob, &[]).is_some());
-
-        // (d) deny glob on a file: wrong-case spelling of the file is denied.
-        let deny_file = DenyPolicy {
-            subpaths: vec![],
-            globs: vec!["**/secret.env".to_string()],
-        };
-        assert!(
-            classify_denial_by_path(&base.path().join("SECRET.ENV"), &deny_file, &[]).is_some()
         );
     }
 
@@ -1457,13 +1365,11 @@ mod tests {
                     as i32,
             };
             let scope = SandboxScope {
-                read_deny: DenyPolicy {
-                    subpaths: vec![base.path().join("secrets")],
-                    globs: vec![],
+                read_deny: DenyPaths {
+                    paths: vec![base.path().join("secrets")],
                 },
-                write_deny: DenyPolicy {
-                    subpaths: vec![base.path().join("secrets")],
-                    globs: vec![],
+                write_deny: DenyPaths {
+                    paths: vec![base.path().join("secrets")],
                 },
                 ..SandboxScope::default()
             };
@@ -1478,75 +1384,6 @@ mod tests {
         }
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn a_name_deny_covers_the_subtree_of_a_matched_directory_in_the_file_tool_check() {
-        let base = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(base.path().join("secretdir/inner")).unwrap();
-        std::fs::write(base.path().join("secretdir/inner/x"), "s").unwrap();
-        std::fs::write(base.path().join("secretdir/y"), "s").unwrap();
-        std::fs::write(base.path().join("open.txt"), "o").unwrap();
-
-        let deny_glob = DenyPolicy {
-            subpaths: vec![],
-            globs: vec!["**/secretdir".to_string()],
-        };
-
-        // The matched directory itself and everything beneath it are denied;
-        // an unrelated sibling is not.
-        assert!(
-            classify_denial_by_path(&base.path().join("secretdir"), &deny_glob, &[]).is_some(),
-            "the matched directory is denied"
-        );
-        assert!(
-            classify_denial_by_path(&base.path().join("secretdir/y"), &deny_glob, &[]).is_some(),
-            "a direct child of the matched directory is denied"
-        );
-        assert!(
-            classify_denial_by_path(&base.path().join("secretdir/inner/x"), &deny_glob, &[])
-                .is_some(),
-            "a grandchild of the matched directory is denied"
-        );
-        assert!(
-            classify_denial_by_path(&base.path().join("open.txt"), &deny_glob, &[]).is_none(),
-            "an unrelated sibling stays readable"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn an_anchored_glob_matches_through_a_symlinked_home() {
-        let real_home = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(real_home.path().join(".gait-a")).unwrap();
-        std::fs::write(real_home.path().join(".gait-a/auth.json"), "s").unwrap();
-
-        let link_parent = tempfile::TempDir::new().unwrap();
-        let home_link = link_parent.path().join("home");
-        std::os::unix::fs::symlink(real_home.path(), &home_link).unwrap();
-
-        // The deny is configured with the symlinked spelling of HOME (as it
-        // would be if HOME or the codebase is reached through a symlink);
-        // the canonical literal prefix must still match the canonical path.
-        let deny_glob = DenyPolicy {
-            subpaths: vec![],
-            globs: vec![format!("{}/.gait-*/auth.json", home_link.display())],
-        };
-
-        assert!(
-            classify_denial_by_path(&home_link.join(".gait-a/auth.json"), &deny_glob, &[])
-                .is_some(),
-            "the symlinked spelling of the target is denied"
-        );
-        assert!(
-            classify_denial_by_path(&real_home.path().join(".gait-a/auth.json"), &deny_glob, &[])
-                .is_some(),
-            "the canonical spelling of the target is denied"
-        );
-        assert!(
-            classify_denial_by_path(&home_link.join(".gait-a/other"), &deny_glob, &[]).is_none()
-        );
-    }
-
     #[test]
     fn build_scope_from_impulse_ignores_wire_supplied_deny() {
         use gait_proto::gait::sandbox::v1::{DenyPolicy as ProtoDenyPolicy, Impulse, Scope};
@@ -1559,14 +1396,8 @@ mod tests {
             local_bind: false,
             // A compromised/buggy brain tries to ship an empty deny to defeat
             // the floor — this must be ignored, not honored.
-            read_deny: Some(ProtoDenyPolicy {
-                subpaths: vec![],
-                globs: vec![],
-            }),
-            write_deny: Some(ProtoDenyPolicy {
-                subpaths: vec![],
-                globs: vec![],
-            }),
+            read_deny: Some(ProtoDenyPolicy::default()),
+            write_deny: Some(ProtoDenyPolicy::default()),
         };
         let impulse = Impulse {
             tool: "read".into(),
@@ -1606,14 +1437,14 @@ mod tests {
             .or_else(|| gait_sandbox::sandbox::ceiling::native_home().ok())
             .expect("the default tilde deny needs a home directory");
         assert!(
-            scope.read_deny.subpaths.contains(&home.join(".ssh")),
+            scope.read_deny.paths.contains(&home.join(".ssh")),
             "read_deny must come from local config, not the wire — got {:?}",
-            scope.read_deny.subpaths
+            scope.read_deny.paths
         );
         assert!(
-            scope.write_deny.subpaths.contains(&home.join(".ssh")),
+            scope.write_deny.paths.contains(&home.join(".ssh")),
             "write_deny must come from local config, not the wire — got {:?}",
-            scope.write_deny.subpaths
+            scope.write_deny.paths
         );
     }
 
@@ -1828,8 +1659,8 @@ mod tests {
         gait_ops::workspace::run_init(dir.path()).unwrap();
         let g = dir.path();
         let (read, _write) = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
-        assert!(read.subpaths.contains(&g.join("identity")));
-        assert!(read.subpaths.contains(&g.join("identity-root")));
+        assert!(read.paths.contains(&g.join("identity")));
+        assert!(read.paths.contains(&g.join("identity-root")));
         assert!(classify_denial_by_path(&g.join("identity/device.jwk.json"), &read, &[]).is_some());
         assert!(
             classify_denial_by_path(&g.join("identity-root/root.jwk.json"), &read, &[]).is_some()
@@ -1883,7 +1714,7 @@ mod tests {
             .unwrap();
         let machine = home.path().join(".local/share/machine-identity");
         assert!(!machine.exists());
-        assert!(read_deny.subpaths.contains(&machine));
+        assert!(read_deny.paths.contains(&machine));
         let scope = SandboxScope {
             read_deny,
             write_deny,

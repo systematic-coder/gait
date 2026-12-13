@@ -12,7 +12,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gait_sandbox::sandbox::{DenyPolicy, SandboxScope};
+use gait_sandbox::sandbox::{DenyPaths, SandboxScope};
 
 /// POSIX error strings that indicate a filesystem permission denial (EACCES /
 /// EPERM) in a shell command's combined output.
@@ -289,7 +289,7 @@ pub(crate) fn classify_shell_denial(
     dimension: &str,
 ) -> Option<(PathBuf, String)> {
     for path in paths {
-        let deny: &DenyPolicy = if dimension == "read" {
+        let deny: &DenyPaths = if dimension == "read" {
             &scope.read_deny
         } else {
             &scope.write_deny
@@ -299,8 +299,8 @@ pub(crate) fn classify_shell_denial(
         } else {
             &scope.write_allow_in_deny
         };
-        if let Some(pattern) = super::hand::classify_denial_by_path(path, deny, allow_in_deny) {
-            return Some((path.clone(), pattern));
+        if let Some(hit) = deny.covering(path, allow_in_deny) {
+            return Some((path.clone(), hit.rule()));
         }
         if path_is_granted(path, scope, dimension) {
             continue;
@@ -409,14 +409,13 @@ pub(crate) fn bind_denial_hint() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gait_sandbox::sandbox::DenyPolicy;
 
     fn scope_with(
         readable: &[&str],
         writable: &[&str],
         read_all: bool,
-        read_deny: DenyPolicy,
-        write_deny: DenyPolicy,
+        read_deny: DenyPaths,
+        write_deny: DenyPaths,
     ) -> SandboxScope {
         SandboxScope {
             readable: readable.iter().map(PathBuf::from).collect(),
@@ -499,21 +498,20 @@ mod tests {
     }
 
     #[test]
-    fn a_path_in_a_name_deny_is_named_with_its_pattern() {
+    fn a_path_in_a_deny_is_named_with_its_entry() {
         let scope = scope_with(
             &["/ws"],
             &["/ws"],
             false,
-            DenyPolicy {
-                subpaths: vec![],
-                globs: vec!["**/.env".to_string()],
+            DenyPaths {
+                paths: vec![PathBuf::from("/ws/.env")],
             },
-            DenyPolicy::default(),
+            DenyPaths::default(),
         );
         let (path, rule) = classify_shell_denial(&[PathBuf::from("/ws/.env")], &scope, "read")
             .expect("a denied path must be claimed");
         assert_eq!(path, PathBuf::from("/ws/.env"));
-        assert_eq!(rule, "**/.env");
+        assert_eq!(rule, "/ws/.env");
     }
 
     #[test]
@@ -522,8 +520,8 @@ mod tests {
             &["/ws"],
             &["/ws"],
             false,
-            DenyPolicy::default(),
-            DenyPolicy::default(),
+            DenyPaths::default(),
+            DenyPaths::default(),
         );
         let (path, rule) = classify_shell_denial(&[PathBuf::from("/elsewhere/x")], &scope, "read")
             .expect("an out-of-roots path must be claimed");
@@ -537,8 +535,8 @@ mod tests {
             &["/ws/read"],
             &["/ws/write"],
             false,
-            DenyPolicy::default(),
-            DenyPolicy::default(),
+            DenyPaths::default(),
+            DenyPaths::default(),
         );
         // /usr/bin/x: a platform system read (read_all false).
         // /ws/write/out.txt: under a writable root, granted for read AND write.
@@ -562,10 +560,9 @@ mod tests {
             &["/ws"],
             &["/ws"],
             false,
-            DenyPolicy::default(),
-            DenyPolicy {
-                subpaths: vec![PathBuf::from("/ws/gait.jsonc")],
-                globs: vec![],
+            DenyPaths::default(),
+            DenyPaths {
+                paths: vec![PathBuf::from("/ws/gait.jsonc")],
             },
         );
         let (path, rule) =
