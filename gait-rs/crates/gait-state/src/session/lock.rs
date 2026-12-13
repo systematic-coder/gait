@@ -139,7 +139,11 @@ impl SessionLock {
                     // A dead holder's file: remove it only if it is still the one
                     // we read, so a lock another caller just took is never removed.
                     if std::fs::read_to_string(&path).unwrap_or_default() == raw {
-                        let _ = std::fs::remove_file(&path);
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                        }
                     }
                 }
                 Err(e) => return Err(e.into()),

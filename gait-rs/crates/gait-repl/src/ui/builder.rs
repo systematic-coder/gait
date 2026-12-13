@@ -771,12 +771,9 @@ mod tests {
             preview: None,
         }];
         let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(
-            gait_core::session::live::log_path(tmp.path(), "sess1")
-                .parent()
-                .unwrap(),
-        )
-        .unwrap();
+        let log = gait_core::session::live::log_path(tmp.path(), "sess1");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
         let outcome = builder
             .run_permission(items, tmp.path(), "sess1")
             .expect("run_permission must not error on a deny reply");
@@ -804,12 +801,9 @@ mod tests {
         }]);
 
         let tmp = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir_all(
-            gait_core::session::live::log_path(tmp.path(), "sess1")
-                .parent()
-                .unwrap(),
-        )
-        .unwrap();
+        let log = gait_core::session::live::log_path(tmp.path(), "sess1");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
         builder
             .run_interaction(tmp.path(), "sess1")
             .expect("permission prompt must complete");
