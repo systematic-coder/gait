@@ -135,7 +135,7 @@ pub(crate) struct FailureCause {
 }
 
 impl FailureCause {
-    fn recovery() -> Self {
+    pub(crate) fn recovery() -> Self {
         Self {
             reason: "coordinator_recovery".into(),
             message: "recovered an unmatched TurnStart after coordinator restart".into(),
@@ -201,7 +201,7 @@ fn turn_start_ms(events: &[Event], run: u32, turn: u32) -> Option<u64> {
         .map(|event| event.ts)
 }
 
-fn repair_incomplete_tail(
+pub(crate) fn repair_incomplete_tail(
     log: &crate::turn::SessionLog,
     git: &crate::turn::SessionGit,
     codebase: &std::path::Path,
@@ -251,70 +251,18 @@ fn repair_incomplete_tail(
             .ok_or_else(|| anyhow::anyhow!("run {} has no recoverable tail", active.run_id))?
     };
 
-    let checkpoint = git
-        .checkpoint(
-            codebase,
-            crate::git::checkpoint::CheckpointBoundary::RunFinal { run: active.index },
-        )
-        .ok()
-        .filter(|sha| !sha.is_empty());
-    let dirty_files = crate::git::codebase::CodebaseRepo::dirty_files(
-        &crate::git::codebase::GitCodebaseRepo,
+    // The recovery path reaches the ONE owner of the run-closing block through
+    // the same CloseRun command (`actions`) the normal path takes via RunClosed.
+    crate::turn::run_machine::close_run(&crate::turn::run_machine::CloseRunCtx {
+        log,
+        git,
         codebase,
-    );
-    let final_state = pb::RunEndState {
-        codebase: Some(pb::CodebaseState {
-            hash: crate::git::codebase::CodebaseRepo::head_hash(
-                &crate::git::codebase::GitCodebaseRepo,
-                codebase,
-            )
-            .unwrap_or_default(),
-            dirty: !dirty_files.is_empty(),
-            dirty_files,
-        }),
-        checkpoint: checkpoint.clone(),
-    };
-    let scope = EventScope::Run { run: active.index };
-    match final_outcome {
-        Outcome::Done(_) => {
-            let changes = match (active.baseline_checkpoint.as_deref(), checkpoint.as_deref()) {
-                (Some(baseline), Some(final_checkpoint)) => {
-                    git.diff_between(baseline, final_checkpoint).ok().flatten()
-                }
-                _ => None,
-            };
-            let summary = crate::turn::run_summary::build(
-                &log.events(),
-                active.index,
-                active.start_seq,
-                end_seq,
-                changes,
-            );
-            log.append_body(
-                crate::proto::events::run_complete(pb::RunComplete {
-                    final_state: Some(final_state),
-                    summary: Some(summary),
-                }),
-                scope,
-            )?;
-        }
-        Outcome::Cancelled(_) => {
-            log.append_body(
-                crate::proto::events::run_cancelled(pb::RunCancelled {
-                    final_state: Some(final_state),
-                }),
-                scope,
-            )?;
-        }
-        Outcome::Failed(failed) => {
-            log.append_body(
-                crate::proto::events::run_failed(run_failed_event(final_state, &failed)),
-                scope,
-            )?;
-        }
-        Outcome::Pause(_) => anyhow::bail!("paused runs are resumed, not repaired"),
-    }
-    Ok(())
+        run: active.index,
+        baseline_checkpoint: active.baseline_checkpoint.clone(),
+        start_seq: active.start_seq,
+        end_seq,
+        outcome: &final_outcome,
+    })
 }
 
 fn wall_ms() -> u64 {

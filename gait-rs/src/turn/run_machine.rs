@@ -148,6 +148,122 @@ pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
     Ok(state)
 }
 
+/// What a state move obliges the caller to DO, beyond appending the move's own
+/// record. Only one move carries commands: a run ending (Done/Cancelled/Failed
+/// + RunClosed => Closed) must be closed with the run-closing block — the ONE
+/// owner below, `close_run`, shared by the normal path and the recovery path.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum RunCommand {
+    CloseRun { ending: State },
+}
+
+/// `actions(old, new) -> Vec<RunCommand>`, pure. Keyed on the state LEFT
+/// (`ending`): a recovered unclosed tail never re-enters Done/Cancelled/Failed,
+/// so both the normal and the recovery path reach this through RunClosed.
+pub(crate) fn actions(old: State, new: State) -> Vec<RunCommand> {
+    match (&old, &new) {
+        (State::Done(_) | State::Cancelled(_) | State::Failed(_), State::Closed(_)) => {
+            vec![RunCommand::CloseRun { ending: old }]
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// Everything `close_run` needs: it holds none of it itself (the machine has no
+/// data — see m1). The event appends, git, and telemetry stay outside the
+/// machine, but the run-closing block is owned here so the two call sites that
+/// used to duplicate it cannot drift apart.
+pub(crate) struct CloseRunCtx<'a> {
+    pub log: &'a crate::turn::SessionLog,
+    pub git: &'a crate::turn::SessionGit,
+    pub codebase: &'a std::path::Path,
+    pub run: u32,
+    pub baseline_checkpoint: Option<String>,
+    /// The RunStart's seq (the summary's window start).
+    pub start_seq: u64,
+    /// The seq of the run's final TurnResult event (the window's end).
+    pub end_seq: u64,
+    /// The final turn's outcome — Done/Cancelled/Failed, never Pause.
+    pub outcome: &'a pb::turn_result::Outcome,
+}
+
+/// The run-closing block, in one place: RunFinal checkpoint, RunEndState with
+/// dirty files, the summary for Done, then RunComplete / RunCancelled /
+/// RunFailed. Perform it for the `actions(old, new)` CloseRun command: the
+/// normal path (spine `settle_turn`) and the recovery path
+/// (`repair_incomplete_tail`) both reach it through RunClosed.
+pub(crate) fn close_run(ctx: &CloseRunCtx<'_>) -> anyhow::Result<()> {
+    let checkpoint = ctx
+        .git
+        .checkpoint(
+            ctx.codebase,
+            crate::git::checkpoint::CheckpointBoundary::RunFinal { run: ctx.run },
+        )
+        .ok()
+        .filter(|sha| !sha.is_empty());
+    let dirty_files = crate::git::codebase::CodebaseRepo::dirty_files(
+        &crate::git::codebase::GitCodebaseRepo,
+        ctx.codebase,
+    );
+    let final_state = pb::RunEndState {
+        codebase: Some(pb::CodebaseState {
+            hash: crate::git::codebase::CodebaseRepo::head_hash(
+                &crate::git::codebase::GitCodebaseRepo,
+                ctx.codebase,
+            )
+            .unwrap_or_default(),
+            dirty: !dirty_files.is_empty(),
+            dirty_files,
+        }),
+        checkpoint: checkpoint.clone(),
+    };
+    let scope = crate::proto::envelope::EventScope::Run { run: ctx.run };
+    match ctx.outcome {
+        pb::turn_result::Outcome::Done(_) => {
+            let changes = match (ctx.baseline_checkpoint.as_deref(), checkpoint.as_deref()) {
+                (Some(baseline), Some(final_checkpoint)) => {
+                    ctx.git.diff_between(baseline, final_checkpoint).ok().flatten()
+                }
+                _ => None,
+            };
+            let summary = crate::turn::run_summary::build(
+                &ctx.log.events(),
+                ctx.run,
+                ctx.start_seq,
+                ctx.end_seq,
+                changes,
+            );
+            ctx.log.append_body(
+                crate::proto::events::run_complete(pb::RunComplete {
+                    final_state: Some(final_state),
+                    summary: Some(summary),
+                }),
+                scope,
+            )?;
+        }
+        pb::turn_result::Outcome::Cancelled(_) => {
+            ctx.log.append_body(
+                crate::proto::events::run_cancelled(pb::RunCancelled {
+                    final_state: Some(final_state),
+                }),
+                scope,
+            )?;
+        }
+        pb::turn_result::Outcome::Failed(failed) => {
+            ctx.log.append_body(
+                crate::proto::events::run_failed(crate::turn::run_lifecycle::run_failed_event(
+                    final_state, failed,
+                )),
+                scope,
+            )?;
+        }
+        pb::turn_result::Outcome::Pause(_) => {
+            anyhow::bail!("a paused run is resumed, not closed")
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -705,6 +821,186 @@ mod replay_tests {
         ];
         for (outcome, expected) in cases {
             assert_eq!(input_of_outcome(&outcome), expected);
+        }
+    }
+}
+
+#[cfg(test)]
+mod close_tests {
+    use super::{actions, RunCommand, State, Closed, Cancelled, Done, Failed, Opened, Paused, Running};
+    use crate::proto::gait::log::v1 as pb;
+    use crate::proto::envelope::EventScope;
+    use std::path::Path;
+
+    fn all_states() -> Vec<State> {
+        vec![
+            State::Closed(Closed),
+            State::Opened(Opened),
+            State::Running(Running),
+            State::Paused(Paused),
+            State::Done(Done),
+            State::Cancelled(Cancelled),
+            State::Failed(Failed),
+        ]
+    }
+
+    #[test]
+    fn actions_close_run_stories() {
+        // Only Done/Cancelled/Failed -> Closed moves; it yields exactly one
+        // CloseRun keyed on the state LEFT. Every other pair yields nothing.
+        for old in all_states() {
+            for new in all_states() {
+                let expected = match (&old, &new) {
+                    (
+                        State::Done(_) | State::Cancelled(_) | State::Failed(_),
+                        State::Closed(_),
+                    ) => vec![RunCommand::CloseRun {
+                        ending: old.clone(),
+                    }],
+                    _ => vec![],
+                };
+                assert_eq!(
+                    actions(old.clone(), new.clone()),
+                    expected,
+                    "{} -> {}",
+                    old.name(),
+                    new.name()
+                );
+            }
+        }
+        // The named stories, spelled out.
+        assert_eq!(
+            actions(State::Done(Done), State::Closed(Closed)),
+            vec![RunCommand::CloseRun { ending: State::Done(Done) }]
+        );
+        assert_eq!(
+            actions(State::Cancelled(Cancelled), State::Closed(Closed)),
+            vec![RunCommand::CloseRun {
+                ending: State::Cancelled(Cancelled)
+            }]
+        );
+        assert_eq!(
+            actions(State::Failed(Failed), State::Closed(Closed)),
+            vec![RunCommand::CloseRun {
+                ending: State::Failed(Failed)
+            }]
+        );
+        assert!(actions(State::Running(Running), State::Paused(Paused)).is_empty());
+    }
+
+    fn base_log(outcome: pb::turn_result::Outcome) -> (crate::turn::SessionLog, u64) {
+        let log = crate::turn::SessionLog::ephemeral(Vec::new());
+        let start = log
+            .append_body(
+                crate::proto::events::run_start(pb::RunStart {
+                    run_id: "run-a".into(),
+                    index: 0,
+                    ..Default::default()
+                }),
+                EventScope::Run { run: 0 },
+            )
+            .unwrap();
+        log.append_body(
+            crate::proto::events::turn_start(pb::TurnStart {
+                turn_id: "t0".into(),
+                index: 0,
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        )
+        .unwrap();
+        log.append_body(
+            crate::proto::events::turn_result(pb::TurnResult {
+                turn_id: "t0".into(),
+                index: 0,
+                steps: vec![pb::StepResult::default()],
+                outcome: Some(outcome),
+                ..Default::default()
+            }),
+            EventScope::Turn { run: 0, turn: 0 },
+        )
+        .unwrap();
+        (log, start.seq)
+    }
+
+    fn outcome_of(ending: &str) -> pb::turn_result::Outcome {
+        match ending {
+            "Done" => pb::turn_result::Outcome::Done(pb::TurnDone::default()),
+            "Cancelled" => pb::turn_result::Outcome::Cancelled(pb::TurnCancelled::default()),
+            _ => pb::turn_result::Outcome::Failed(pb::TurnFailed {
+                reason: "error".into(),
+                message: "boom".into(),
+                ..Default::default()
+            }),
+        }
+    }
+
+    #[test]
+    fn the_normal_close_and_the_recovery_close_write_the_same_closing_event() {
+        use crate::turn::run_lifecycle::{repair_incomplete_tail, ActiveRun};
+        use crate::turn::SessionGit;
+
+        for ending in ["Done", "Cancelled", "Failed"] {
+            let codebase = tempfile::TempDir::new().unwrap();
+            let git = SessionGit::null();
+            let path: &Path = codebase.path();
+
+            // Normal path: the spine appended the final TurnResult, then closes
+            // the run through `close_run` (the `actions` CloseRun command).
+            let outcome = outcome_of(ending);
+            let (log, start_seq) = base_log(outcome.clone());
+            let end_seq = log.last_event().unwrap().seq;
+            super::close_run(&super::CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+                run: 0,
+                baseline_checkpoint: None,
+                start_seq,
+                end_seq,
+                outcome: &outcome,
+            })
+            .unwrap();
+
+            // Recovery path: the same final turn found unclosed after a
+            // restart; `repair_incomplete_tail` closes it. Same final turn,
+            // same closing block — only the route differs.
+            let outcome = outcome_of(ending);
+            let (log2, start_seq) = base_log(outcome.clone());
+            let events = log2.events();
+            let last_turn = events
+                .iter()
+                .rev()
+                .find_map(|event| match crate::turn::event_kind(event) {
+                    Some(crate::proto::gait::log::v1::payload::Kind::TurnResult(result)) => {
+                        Some(result.clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let active = ActiveRun {
+                run_id: "run-a".into(),
+                index: 0,
+                baseline_checkpoint: None,
+                turns: vec![last_turn],
+                unmatched_turn: None,
+                start_seq,
+            };
+            repair_incomplete_tail(
+                &log2,
+                &git,
+                path,
+                &active,
+                &crate::turn::run_lifecycle::FailureCause::recovery(),
+            )
+            .unwrap();
+
+            let normal = log.events().pop().expect("normal log has a closing event");
+            let recovered = log2.events().pop().expect("recovery log has a closing event");
+            assert_eq!(
+                normal.body, recovered.body,
+                "{ending}: the closing event's payload must be identical"
+            );
         }
     }
 }
