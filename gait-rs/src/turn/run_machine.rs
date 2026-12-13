@@ -1142,7 +1142,9 @@ mod close_tests {
         }
 
         // Every non-ending state is refused with the machine's own refusal.
-        for state in ["Closed", "Opened", "Running", "Paused"] {
+        // (Paused and Closed refusals are pinned by `a_paused_run_cannot_be_closed`
+        // and `a_second_close_of_a_closed_run_is_refused`.)
+        for state in ["Opened", "Running"] {
             let log = crate::turn::run_lifecycle::tests::log_in_state(state);
             let before = log.events().len();
             let err =
@@ -1154,6 +1156,24 @@ mod close_tests {
             );
             assert_eq!(log.events().len(), before, "a refused close appends nothing");
         }
+    }
+
+    /// The checks in `close_command` run in the brief's order: no open run
+    /// (the machine's `no_run_to_close` refusal), then run mismatch
+    /// (`not_the_open_run`), then the ending-state check. An open Paused run
+    /// asked for the wrong index must hit the mismatch first, not the
+    /// state check.
+    #[test]
+    fn the_run_mismatch_is_checked_before_the_state() {
+        let log = log_in_ending("Paused");
+        let before = log.events().len();
+        let err = close_command(&log.events(), 1).expect_err("run 0 is not the open run");
+        assert_eq!(
+            coded_error::facts_anyhow(&err).code,
+            "gait.run_lifecycle.not_the_open_run",
+            "the run mismatch wins over the Paused state check: {err}"
+        );
+        assert_eq!(log.events().len(), before, "a refused close appends nothing");
     }
 
     #[test]
