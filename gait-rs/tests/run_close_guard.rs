@@ -64,10 +64,11 @@ fn closing_build_lines(source: &str) -> Vec<usize> {
             let Some(at) = line.find(payload) else {
                 continue;
             };
-            // A type annotation or return type is not a literal.
+            // A type annotation or return type is not a literal. (Note: a
+            // trailing `|` is NOT exempt — a closure body like
+            // `.map(|_| pb::RunFailed { .. })` builds a literal.)
             let before = line[..at].trim_end();
-            let type_position =
-                before.ends_with("->") || before.ends_with(':') || before.ends_with('|');
+            let type_position = before.ends_with("->") || before.ends_with(':');
             if !type_position {
                 build = true;
             }
