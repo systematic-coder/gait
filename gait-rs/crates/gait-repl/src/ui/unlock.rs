@@ -97,6 +97,23 @@ pub fn saved_line(config_key: Option<&str>, granted_resource: &str) -> String {
     )
 }
 
+/// The line printed when an unlock fails. With `check` (a session and its
+/// gait dir) it also names the command that shows the session's status.
+/// Built here, not at the call site, so the error is formatted outside the
+/// `Err` arm that holds it.
+pub fn unlock_failed_line(
+    e: &dyn std::fmt::Display,
+    check: Option<(&str, &std::path::Path)>,
+) -> String {
+    match check {
+        Some((session, dir)) => format!(
+            "[gait] unlock failed: {e} — check: gait status {session} --gait-dir {}",
+            dir.display()
+        ),
+        None => format!("[gait] unlock failed: {e}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,7 +127,7 @@ mod tests {
             preview: None,
             config_key: Some("sandbox.writable".into()),
             config_value: Some("/opt/data/out.bin".into()),
-                resources: vec![],
+            resources: vec![],
         }
     }
 

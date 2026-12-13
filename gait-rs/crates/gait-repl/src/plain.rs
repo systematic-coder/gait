@@ -980,7 +980,8 @@ impl PlainSource {
                             return false;
                         }
                         Err(e) => {
-                            self.eprintln(&format!("[gait] unlock failed: {e}"));
+                            let line = crate::ui::unlock::unlock_failed_line(&e, None);
+                            self.eprintln(&line);
                             return false;
                         }
                     }
@@ -1047,11 +1048,11 @@ impl PlainSource {
                 true
             }
             Err(e) => {
-                self.eprintln(&format!(
-                    "[gait] unlock failed: {e} — check: gait status {} --gait-dir {}",
-                    self.session_id,
-                    self.gait_dir.display()
-                ));
+                let line = crate::ui::unlock::unlock_failed_line(
+                    &e,
+                    Some((&self.session_id, self.gait_dir.as_path())),
+                );
+                self.eprintln(&line);
                 false
             }
         }
@@ -1309,7 +1310,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         };
         wire::append(&log, events::sandbox_unlock(&[item])).unwrap();
         assert!(
@@ -1325,13 +1326,15 @@ mod tests {
         let shared: Shared = Rc::new(RefCell::new(PlainState {
             control: None,
             sandbox_on: true,
-            pending: Pending::SandboxUnlock(vec![gait_core::proto::gait::log::v1::SandboxUnlockItem {
-                id: "u1".into(),
-                tool_name: "write".into(),
-                resource: "/tmp/a.txt".into(),
-                dimension: "write".into(),
-                ..Default::default()
-            }]),
+            pending: Pending::SandboxUnlock(vec![
+                gait_core::proto::gait::log::v1::SandboxUnlockItem {
+                    id: "u1".into(),
+                    tool_name: "write".into(),
+                    resource: "/tmp/a.txt".into(),
+                    dimension: "write".into(),
+                    ..Default::default()
+                },
+            ]),
             turn_text: String::new(),
         }));
         let mut source = PlainSource {
