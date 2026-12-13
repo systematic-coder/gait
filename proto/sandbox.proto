@@ -120,7 +120,7 @@ message Scope {
   // Seatbelt operation (network-bind) gated on its own, not folded into a
   // NetworkScope mode.
   bool local_bind = 5;
-  // Exact subpaths and glob patterns denied within an otherwise-granted read
+  // Exact subpaths denied within an otherwise-granted read
   // scope. Applies to reads, metadata/stat, and unlink — a denied path is
   // indistinguishable from a missing one. A hard floor: the hand always
   // sources this from its own local SandboxConfig, never from the wire —

@@ -624,7 +624,7 @@ message SandboxDenied {
   optional string hint     = 5;  // coaching text (e.g. names a shell_whitelist
                                   // pattern that would have matched, or points
                                   // at the shell tool's cwd param)
-  // The deny pattern (subpath or glob) that matched, when gait's own
+  // The deny path that matched, when gait's own
   // path-vs-pattern comparison confirms this was a policy-driven denial
   // rather than a plain scope-too-narrow one. Absent when unclassified
   // (e.g. shell denials where no candidate path could be extracted from

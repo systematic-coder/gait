@@ -86,7 +86,7 @@ impl Fixture {
         std::fs::create_dir_all(&tmp).unwrap();
         let mode = match tool {
             "shell" | "grep" => OutputCaptureMode::Spool,
-            "read" | "write" | "ls" => OutputCaptureMode::Returned,
+            "read" | "write" | "apply_patch" | "ls" => OutputCaptureMode::Returned,
             _ => panic!("unsupported test tool"),
         };
         let spool = self.outputs().join("spool").join(format!("{tool}.out"));
@@ -1007,11 +1007,139 @@ fn a_sealed_shell_read_of_a_name_denied_file_names_the_pattern() {
         "the secret must not be printed: {outcome:?}"
     );
     let denied = sandbox_denied_of(&outcome)
-        .unwrap_or_else(|| panic!("a name-denied read must be a sandbox denial: {outcome:?}"));
+        .unwrap_or_else(|| panic!("a denied read must be a sandbox denial: {outcome:?}"));
     assert_eq!(denied.dimension, "read", "{denied:?}");
     assert_eq!(
         denied.matched_deny_pattern.as_deref(),
         Some(secret.to_string_lossy().as_ref()),
         "{denied:?}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
+    // Guard test for the exact-deny design: a literal `.env` deny must be
+    // refused by the read tool, the write tool, apply_patch and the sealed
+    // shell alike (check-before-serve for the file tools, the Landlock carve
+    // for the shell), while `.env.example` next to it stays open to all four.
+    // The shell's denial must name the deny entry exactly as configured and
+    // expanded, not a resolved or rewritten form.
+    let f = Fixture::new();
+    let denied = f.codebase.path().join(".env");
+    let allowed = f.codebase.path().join(".env.example");
+    std::fs::write(&denied, "MARKER-AGREE-SECRET").unwrap();
+    std::fs::write(&allowed, "MARKER-AGREE-PLAIN").unwrap();
+    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"], "write":["$CODEBASE/.env"]}}}"#);
+
+    // read: refused, content never surfaces.
+    let read = f.call("read", serde_json::json!({"file_path": ".env"}), true);
+    let read_text = format!("{read:?}");
+    assert!(
+        read_text.contains("denied by sandbox deny policy"),
+        "read must refuse the denied file: {read_text}"
+    );
+    assert!(!read_text.contains("MARKER-AGREE-SECRET"), "{read_text}");
+
+    // write: refused, file unchanged.
+    let write = f.call(
+        "write",
+        serde_json::json!({"file_path": ".env", "content": "OVERWRITTEN"}),
+        true,
+    );
+    let write_text = format!("{write:?}");
+    assert!(
+        write_text.contains("denied by sandbox deny policy"),
+        "write must refuse the denied file: {write_text}"
+    );
+    assert_eq!(
+        std::fs::read(&denied).unwrap(),
+        b"MARKER-AGREE-SECRET",
+        "the denied write must not have changed the file"
+    );
+
+    // apply_patch: refused on the existing file it would update.
+    let patch = f.call(
+        "apply_patch",
+        serde_json::json!({"patch": "*** Begin Patch\n*** Update File: .env\n@@\n-MARKER-AGREE-SECRET\n+REPLACED\n*** End Patch"}),
+        true,
+    );
+    let patch_text = format!("{patch:?}");
+    assert!(
+        patch_text.contains("denied by sandbox deny policy"),
+        "apply_patch must refuse the denied file: {patch_text}"
+    );
+    assert!(!patch_text.contains("MARKER-AGREE-SECRET"), "{patch_text}");
+    assert_eq!(
+        std::fs::read(&denied).unwrap(),
+        b"MARKER-AGREE-SECRET",
+        "the denied patch must not have changed the file"
+    );
+
+    // shell: the kernel carve refuses the read, and the denial names the
+    // expanded deny entry as configured.
+    let shell = f.call(
+        "shell",
+        serde_json::json!({
+            "cmd": format!("cat {}", denied.display()),
+            "reason": "shell agreement",
+            "cwd": "."
+        }),
+        true,
+    );
+    assert!(
+        !f.spooled("shell").contains("MARKER-AGREE-SECRET"),
+        "the shell must not surface the denied file's content: {shell:?}"
+    );
+    let shell_denied = sandbox_denied_of(&shell)
+        .unwrap_or_else(|| panic!("a denied shell read must be a sandbox denial: {shell:?}"));
+    assert_eq!(shell_denied.dimension, "read", "{shell_denied:?}");
+    assert_eq!(
+        shell_denied.matched_deny_pattern.as_deref(),
+        Some(denied.to_string_lossy().as_ref()),
+        "the shell must name the deny entry as configured and expanded: {shell_denied:?}"
+    );
+
+    // Control: `.env.example` next to it is allowed by all four.
+    let read_ok = f.call("read", serde_json::json!({"file_path": ".env.example"}), true);
+    assert!(
+        format!("{read_ok:?}").contains("MARKER-AGREE-PLAIN"),
+        "read must allow .env.example: {read_ok:?}"
+    );
+    let write_ok = f.call(
+        "write",
+        serde_json::json!({"file_path": ".env.example", "content": "MARKER-AGREE-PLAIN"}),
+        true,
+    );
+    assert!(
+        !format!("{write_ok:?}").contains("denied by sandbox deny policy"),
+        "write must allow .env.example: {write_ok:?}"
+    );
+    let patch_ok = f.call(
+        "apply_patch",
+        serde_json::json!({"patch": "*** Begin Patch\n*** Update File: .env.example\n@@\n-MARKER-AGREE-PLAIN\n+MARKER-AGREE-UPDATED\n*** End Patch"}),
+        true,
+    );
+    assert!(
+        !format!("{patch_ok:?}").contains("denied by sandbox deny policy"),
+        "apply_patch must allow .env.example: {patch_ok:?}"
+    );
+    assert_eq!(
+        std::fs::read(&allowed).unwrap(),
+        b"MARKER-AGREE-UPDATED",
+        "the allowed patch must have landed"
+    );
+    let shell_ok = f.call(
+        "shell",
+        serde_json::json!({
+            "cmd": format!("cat {}", allowed.display()),
+            "reason": "shell agreement control",
+            "cwd": "."
+        }),
+        true,
+    );
+    assert!(
+        f.spooled("shell").contains("MARKER-AGREE-UPDATED"),
+        "the shell must read .env.example: {shell_ok:?}"
     );
 }
