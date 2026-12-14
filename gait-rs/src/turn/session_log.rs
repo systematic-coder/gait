@@ -662,6 +662,41 @@ mod tests {
                 "{name} must be appended to the log"
             );
         }
+        // A body with no payload kind — a `Replace` rewrite, an envelope-only
+        // body, or a `Redact` — has no kind to judge and still relays, as
+        // before. A regression that bails on `None` must fail here.
+        use crate::proto::gait::log::v1::{Payload, Redact, Replace};
+        for (name, no_kind_body) in [
+            (
+                "Replace",
+                event::Body::Replace(Replace {
+                    target: "orig-id".to_string(),
+                    replacement: Some(Payload::default()),
+                    reason: None,
+                }),
+            ),
+            ("Redact", event::Body::Redact(Redact::default())),
+        ] {
+            log.relay_event(&envelope_mint(no_kind_body))
+                .unwrap_or_else(|error| panic!("a {name} body must still relay: {error}"));
+            appended += 1;
+            assert_eq!(
+                log.events().len(),
+                appended,
+                "a {name} body must be appended to the log"
+            );
+        }
+        // An envelope-only body (no `body` at all) relays too: it has no kind
+        // to judge. A regression that bails on `None` must fail here.
+        let mut envelope_only = envelope_mint(body("discard"));
+        envelope_only.body = None;
+        log.relay_event(&envelope_only)
+            .unwrap_or_else(|error| panic!("an envelope-only body must still relay: {error}"));
+        assert_eq!(
+            log.events().len(),
+            appended + 1,
+            "an envelope-only body must be appended to the log"
+        );
     }
 
     #[test]
