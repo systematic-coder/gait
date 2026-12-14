@@ -495,10 +495,12 @@ mod tests {
     fn a_reply_while_another_process_holds_the_session_lock_is_refused() {
         use gait_core::permissions::PermissionChoice::Global;
         let (dir, log) = fresh_ws("rg-held");
-        // Pid 1 is a live process that is not this one: a CLI door elsewhere.
+        // A lock held outside the session lock's own registry stands in for a
+        // CLI door in another process.
         let session_dir = gait_core::session::live::worktree_dir(dir.path(), "rg-held");
         std::fs::create_dir_all(&session_dir).unwrap();
-        std::fs::write(session_dir.join("lock"), "1").unwrap();
+        let other_holder = std::fs::File::create(session_dir.join("lock")).unwrap();
+        other_holder.try_lock().unwrap();
         let config_before = std::fs::read_to_string(dir.path().join("gait.jsonc")).unwrap();
         let err = reply_through_door_auto(dir.path(), "rg-held", &[item()], &[Global("ls".into())])
             .unwrap_err();

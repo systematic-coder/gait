@@ -1196,8 +1196,10 @@ mod tests {
         let ws = ws_with_session("sps0002");
         write_empty_log(ws.path(), "sps0002");
         // Lock held by *this* (live) process => is_running() is true.
-        let lock = gait_state::session::live::worktree_dir(ws.path(), "sps0002").join("lock");
-        std::fs::write(&lock, std::process::id().to_string()).unwrap();
+        let _lock = gait_state::session::SessionLock::acquire(
+            &gait_state::session::live::worktree_dir(ws.path(), "sps0002"),
+        )
+        .unwrap();
 
         let out = ps(ws.path()).unwrap();
         let row = out
@@ -1382,9 +1384,8 @@ mod tests {
         let ws = ws_with_session("srun01");
         write_empty_log(ws.path(), "srun01");
         // Our own live PID in the lock => running.
-        std::fs::write(
-            gait_state::session::live::worktree_dir(ws.path(), "srun01").join("lock"),
-            std::process::id().to_string(),
+        let _lock = gait_state::session::SessionLock::acquire(
+            &gait_state::session::live::worktree_dir(ws.path(), "srun01"),
         )
         .unwrap();
         let plan = classify_bulk(ws.path(), BulkVerb::Persist).unwrap();
@@ -1419,9 +1420,8 @@ mod tests {
     #[test]
     fn classify_skips_a_never_prompted_dir_with_a_live_lock() {
         let ws = ws_with_session("snolog2");
-        std::fs::write(
-            gait_state::session::live::worktree_dir(ws.path(), "snolog2").join("lock"),
-            std::process::id().to_string(),
+        let _lock = gait_state::session::SessionLock::acquire(
+            &gait_state::session::live::worktree_dir(ws.path(), "snolog2"),
         )
         .unwrap();
         for verb in [BulkVerb::Persist, BulkVerb::Discard] {
@@ -1515,9 +1515,8 @@ mod tests {
 
         // Our own live PID in the lock => running => skipped.
         let ws = ws_with_session("sx2");
-        std::fs::write(
-            gait_state::session::live::worktree_dir(ws.path(), "sx2").join("lock"),
-            std::process::id().to_string(),
+        let _lock = gait_state::session::SessionLock::acquire(
+            &gait_state::session::live::worktree_dir(ws.path(), "sx2"),
         )
         .unwrap();
         assert_eq!(

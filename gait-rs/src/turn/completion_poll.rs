@@ -543,9 +543,8 @@ mod tests {
             notify_done: false,
         })
         .unwrap();
-        // Write our own pid as the lock — so kill(pid, 0) succeeds and is_done = false.
-        let lock_path3 = child03_dir.join("lock");
-        std::fs::write(&lock_path3, std::process::id().to_string()).unwrap();
+        // Hold the child's lock so is_done = false.
+        let _lock3 = crate::session::SessionLock::acquire(&child03_dir).unwrap();
 
         let already = HashSet::new();
         let pending = pending_agent_completions(gait_dir, "sparent", &already);

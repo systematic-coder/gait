@@ -100,15 +100,15 @@ fn bake_hanging(gait_dir: &Path, delay_ms: u64) {
 /// the turn is genuinely in flight. Mirrors prompt.rs's helper of the same
 /// name.
 async fn wait_until_locked(gait_dir: &Path, session_id: &str) {
-    let lock = gait_dir.join(".active").join(session_id).join("lock");
+    let session_dir = gait_dir.join(".active").join(session_id);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     while tokio::time::Instant::now() < deadline {
-        if lock.exists() {
+        if gait_state::session::SessionLock::is_running(&session_dir) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("timed out waiting for session lock at {}", lock.display());
+    panic!("timed out waiting for session lock at {}", session_dir.display());
 }
 
 fn init_git_repo(dir: &Path) {

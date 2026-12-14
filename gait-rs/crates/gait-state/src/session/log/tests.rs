@@ -512,8 +512,8 @@ fn write_toggle_appends_when_session_quiescent() {
 fn write_toggle_rejected_when_session_live() {
     let dir = TempDir::new().unwrap();
     let tx_path = dir.path().join("log.jsonl");
-    // Fabricate a "live" lock: current process PID (guaranteed alive during the test).
-    std::fs::write(dir.path().join("lock"), std::process::id().to_string()).unwrap();
+    // A live lock: held through the real lock for the duration of the test.
+    let _lock = crate::session::SessionLock::acquire(dir.path()).unwrap();
 
     let result = write_toggle(&tx_path, dir.path(), "skill", "tdd", true);
     assert!(
@@ -531,8 +531,8 @@ fn write_toggle_rejected_when_session_live() {
 fn write_registry_rejected_when_session_live() {
     let dir = TempDir::new().unwrap();
     let tx_path = dir.path().join("log.jsonl");
-    // Fabricate a "live" lock: current process PID (guaranteed alive during the test).
-    std::fs::write(dir.path().join("lock"), std::process::id().to_string()).unwrap();
+    // A live lock: held through the real lock for the duration of the test.
+    let _lock = crate::session::SessionLock::acquire(dir.path()).unwrap();
 
     let result = write_registry(&tx_path, dir.path(), "skill", "tdd", true);
     assert!(

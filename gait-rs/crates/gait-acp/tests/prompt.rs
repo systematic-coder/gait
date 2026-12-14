@@ -131,31 +131,24 @@ fn bake_hanging(gait_dir: &Path, delay_ms: u64) {
 /// the file means `SessionLock::acquire` has run for this session -- the turn
 /// is genuinely in flight, not "probably started by now."
 async fn wait_until_locked(gait_dir: &Path, session_id: &str) {
-    let lock = gait_dir.join(".active").join(session_id).join("lock");
+    let session_dir = gait_dir.join(".active").join(session_id);
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
     while tokio::time::Instant::now() < deadline {
-        if lock.exists() {
+        if gait_state::session::SessionLock::is_running(&session_dir) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("timed out waiting for session lock at {}", lock.display());
+    panic!("timed out waiting for session lock at {}", session_dir.display());
 }
 
-/// `SessionLock`'s `Drop` removes the lock file unconditionally, so "the file
-/// is gone" is equivalent to "the guard that `Persistence::init_workspace`
-/// returned has been dropped" -- i.e. the turn (and the thread that owned it)
-/// is done. Checked as a plain file-existence probe rather than a
-/// pid-liveness one: the PID written into the lock is this test process's own
-/// (the turn runs on an in-process OS thread, not a real brain subprocess), so
-/// it is trivially "alive" the whole time regardless of what happens to the
-/// mock brain child process.
+/// The lock is released when the guard that `Persistence::init_workspace`
+/// returned is dropped -- i.e. the turn (and the thread that owned it) is
+/// done. Checked by asking the lock itself, not the pid inside it: the pid is
+/// this test process's own (the turn runs on an in-process OS thread, not a
+/// real brain subprocess).
 fn session_is_locked(gait_dir: &Path, session_id: &str) -> bool {
-    gait_dir
-        .join(".active")
-        .join(session_id)
-        .join("lock")
-        .exists()
+    gait_state::session::SessionLock::is_running(&gait_dir.join(".active").join(session_id))
 }
 
 /// git init + an initial empty-tree commit. Replaces tests/repl_live_render.rs's
