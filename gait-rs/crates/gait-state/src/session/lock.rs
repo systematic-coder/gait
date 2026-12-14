@@ -27,6 +27,9 @@ fn held_in_process() -> &'static std::sync::Mutex<std::collections::HashSet<Path
     HELD.get_or_init(Default::default)
 }
 
+const BUSY_RETRIES: u32 = 20;
+const BUSY_RETRY_PAUSE: std::time::Duration = std::time::Duration::from_millis(10);
+
 pub struct SessionLock {
     path: PathBuf,
     /// The open, flock-ed lock file for a lock this handle acquired. The kernel
@@ -54,7 +57,9 @@ impl SessionLock {
     /// Take the lock: an exclusive `flock` on the lock file, never released by
     /// deleting the file. The holder's pid is written inside for display only.
     /// Of any number of racing callers exactly one wins; the rest get
-    /// `AlreadyRunning`.
+    /// `AlreadyRunning`. A busy lock is retried for a fraction of a second first:
+    /// a process forked from another thread holds a copy of the descriptor until
+    /// its `exec` closes it, which makes a free lock look busy for a moment.
     pub fn acquire(session_dir: &Path) -> anyhow::Result<Self> {
         use std::io::Write;
         let path = session_dir.join("lock");
@@ -64,17 +69,24 @@ impl SessionLock {
             .create(true)
             .truncate(false)
             .open(&path)?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                let raw = std::fs::read_to_string(&path).unwrap_or_default();
-                return Err(AlreadyRunning {
-                    dir: session_dir.display().to_string(),
-                    pid: raw.split_whitespace().next().unwrap_or("?").to_owned(),
+        let busy = || {
+            let raw = std::fs::read_to_string(&path).unwrap_or_default();
+            anyhow::Error::from(AlreadyRunning {
+                dir: format!("{}", session_dir.display()),
+                pid: raw.split_whitespace().next().unwrap_or("?").to_owned(),
+            })
+        };
+        let mut attempts_left = BUSY_RETRIES;
+        loop {
+            match file.try_lock() {
+                Ok(()) => break,
+                Err(std::fs::TryLockError::WouldBlock) if attempts_left > 0 => {
+                    attempts_left -= 1;
+                    std::thread::sleep(BUSY_RETRY_PAUSE);
                 }
-                .into());
+                Err(std::fs::TryLockError::WouldBlock) => return Err(busy()),
+                Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
             }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e.into()),
         }
         file.set_len(0)?;
         file.write_all(std::process::id().to_string().as_bytes())?;
