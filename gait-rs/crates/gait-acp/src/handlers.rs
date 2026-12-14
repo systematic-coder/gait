@@ -685,7 +685,18 @@ pub fn build_agent_with_attestation(
                         tracing::info_span!("acp.close", acp_session_id = %req.session_id.0),
                         req.meta.as_ref(),
                     );
-                    tracing::Instrument::instrument(async move { lifecycle::close_session(&map, req, responder) }, span)
+                    tracing::Instrument::instrument(
+                        async move {
+                            // Closing joins the turn and takes the session lock: it blocks.
+                            let span = tracing::Span::current();
+                            tokio::task::spawn_blocking(move || {
+                                span.in_scope(|| lifecycle::close_session(&map, req, responder))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(agent_client_protocol::Error::into_internal_error(e)))
+                        },
+                        span,
+                    )
                 }
             },
             agent_client_protocol::on_receive_request!(),
@@ -701,7 +712,18 @@ pub fn build_agent_with_attestation(
                         tracing::info_span!("acp.delete", acp_session_id = %req.session_id.0),
                         req.meta.as_ref(),
                     );
-                    tracing::Instrument::instrument(async move { lifecycle::delete_session(&map, req, responder) }, span)
+                    tracing::Instrument::instrument(
+                        async move {
+                            // Closing joins the turn and takes the session lock: it blocks.
+                            let span = tracing::Span::current();
+                            tokio::task::spawn_blocking(move || {
+                                span.in_scope(|| lifecycle::delete_session(&map, req, responder))
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(agent_client_protocol::Error::into_internal_error(e)))
+                        },
+                        span,
+                    )
                 }
             },
             agent_client_protocol::on_receive_request!(),

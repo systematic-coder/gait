@@ -155,7 +155,10 @@ fn violations(source: &str) -> Vec<(usize, String)> {
                 header_start = i + 1;
             }
             ';' => header_start = i + 1,
-            '(' => parens.push((ident_before(&code, i).to_string(), i)),
+            '(' => {
+                let callee = ident_before(&code, i);
+                parens.push((callee.rsplit("::").next().unwrap_or(callee).to_string(), i));
+            }
             ')' => {
                 parens.pop();
             }
