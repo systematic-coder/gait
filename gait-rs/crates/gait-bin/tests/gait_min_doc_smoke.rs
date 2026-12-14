@@ -3,8 +3,11 @@
 //! Extracts every fenced `cargo build` command from `docs/gait-min.md`,
 //! asserts they are exactly the two documented full/Min build commands (so
 //! the doc can't silently drift from the real composition), then actually
-//! runs both — proving the copy-pasteable instructions in the doc work,
-//! not just that they parse.
+//! checks both with `cargo check` — proving the package, binary and feature
+//! names in the copy-pasteable instructions exist, not just that they parse.
+//! It must not run `cargo build`: that relinks `target/debug/gait` (a new
+//! file) while other tests of this program spawn it, and a running `gait`
+//! whose file was replaced cannot re-spawn itself (`__brain` ENOENT).
 //!
 //! Does not require any particular feature set to run itself (it only
 //! shells out to `cargo`), so it runs under both `full` and `min` test
@@ -56,17 +59,19 @@ fn gait_min_doc_build_commands_are_exact_and_work() {
     );
 
     for cmd in &expected {
-        let mut parts = cmd.split_whitespace();
+        let check = cmd.replacen("cargo build", "cargo check", 1);
+        assert_ne!(&check, cmd, "the documented command starts with `cargo build`");
+        let mut parts = check.split_whitespace();
         let bin = parts.next().expect("non-empty command");
         let args: Vec<&str> = parts.collect();
         let output = Command::new(bin)
             .args(&args)
             .current_dir(&workspace_root)
             .output()
-            .unwrap_or_else(|e| panic!("failed to spawn `{cmd}`: {e}"));
+            .unwrap_or_else(|e| panic!("failed to spawn `{check}`: {e}"));
         assert!(
             output.status.success(),
-            "`{cmd}` failed:\nstdout: {}\nstderr: {}",
+            "`{check}` failed:\nstdout: {}\nstderr: {}",
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
