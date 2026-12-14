@@ -251,6 +251,65 @@ mod session_ops {
         }
         assert!(registry.get("stop").is_none());
     }
+
+    /// `deny` (like `undo`, `allow`, `unlock` and `reply`) takes the session
+    /// lock, whose `acquire` retries a busy lock with a blocking sleep. The op
+    /// must run that wait on the blocking pool, not on a runtime thread: with
+    /// the lock held from the test, a ticking task on the same
+    /// `current_thread` runtime must still advance while the call waits out
+    /// the busy retries, and the call then comes back with the busy conflict.
+    /// (`deny` is used as the representative because it is the one session op
+    /// with a `typed` call path; the others are `cli`-only.)
+    #[test]
+    fn deny_blocked_on_a_busy_lock_does_not_stall_the_runtime() {
+        let dir = gait_dir();
+        let id = "sdenybusy1";
+        let tx_path = gait_state::session::live::log_path(dir.path(), id);
+        std::fs::create_dir_all(tx_path.parent().unwrap()).unwrap();
+        // The op takes the lock before reading any state, so an empty log
+        // file is enough: the busy lock surfaces before anything else.
+        std::fs::write(&tx_path, b"").unwrap();
+
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let session_dir =
+                    gait_state::session::live::worktree_dir(dir.path(), id);
+                std::fs::create_dir_all(&session_dir).unwrap();
+                let _busy = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
+
+                let ctx = ctx(dir.path());
+                let reg = registry();
+                let call = reg.call_typed::<ops::Deny>(
+                    &ctx,
+                    SessionId {
+                        id: Ref::new(id),
+                    },
+                    CallOptions::default(),
+                );
+                // While the call waits out the busy-lock retries (which sleep
+                // blocking), a ticking task on this same runtime must still
+                // advance: the two run concurrently on the one thread.
+                async fn ticker() -> usize {
+                    let mut ticks = 0;
+                    for _ in 0..50 {
+                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                        ticks += 1;
+                    }
+                    ticks
+                }
+                let (ticks, result) = tokio::join!(ticker(), call);
+                assert_eq!(ticks, 50, "the runtime stalled while the lock was busy");
+                let err = result.unwrap_err();
+                assert_eq!(
+                    not_found_code(err.error()),
+                    "gait.op.conflict",
+                    "the busy lock must surface as the lock conflict, got {err:#}"
+                );
+            });
+    }
 }
 
 /// `init` and `link` are `local:` ops: they run through the registry with no connection,

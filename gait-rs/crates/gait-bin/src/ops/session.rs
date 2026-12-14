@@ -6,7 +6,7 @@ use clap::ValueEnum;
 use gait_ops::permission::GrantScope;
 use gait_ops::session::{BulkPlan, BulkVerb};
 use op_registry::{CallOptions, OpParams, Ref, UsageError};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 output! {
     /// One active session.
@@ -409,14 +409,19 @@ pub async fn undo(
     params: UndoParams,
     _opts: CallOptions,
 ) -> anyhow::Result<UndoResult> {
-    let out = gait_ops::session::undo(gait_ops::session::UndoParams {
+    // `undo` takes the session lock, which retries a busy lock with a
+    // blocking sleep: run it on the blocking pool, not a runtime thread.
+    let op_params = gait_ops::session::UndoParams {
         gait_dir: dir(ctx)?,
         session_id: params.id.as_raw().to_owned(),
         turn: params.turn,
         code: params.code,
         transcript: params.transcript,
         list: params.list,
-    })?;
+    };
+    let out = tokio::task::spawn_blocking(move || gait_ops::session::undo(op_params))
+        .await
+        .map_err(|error| anyhow::anyhow!("undo thread: {error}"))??;
     Ok(UndoResult {
         turns: out
             .turns
@@ -433,7 +438,7 @@ pub async fn undo(
     })
 }
 
-fn act(
+fn act_blocking(
     gait_dir: &Path,
     verb: BulkVerb,
     id: Option<Ref>,
@@ -521,6 +526,21 @@ fn act(
     })
 }
 
+/// The locking body of `persist`/`discard` (`bulk_act` takes each session's
+/// lock, which retries a busy lock with a blocking sleep): run it on the
+/// blocking pool, not a runtime thread.
+async fn act(
+    gait_dir: PathBuf,
+    verb: BulkVerb,
+    id: Option<Ref>,
+    dry_run: bool,
+    force: bool,
+) -> anyhow::Result<SessionAct> {
+    tokio::task::spawn_blocking(move || act_blocking(&gait_dir, verb, id, dry_run, force))
+        .await
+        .map_err(|error| anyhow::anyhow!("session act thread: {error}"))?
+}
+
 /// Merge a session onto main and remove its worktree, or all idle sessions with `--all --yes`.
 pub async fn persist(
     ctx: &GaitContext,
@@ -528,12 +548,13 @@ pub async fn persist(
     _opts: CallOptions,
 ) -> anyhow::Result<SessionAct> {
     act(
-        &dir(ctx)?,
+        dir(ctx)?,
         BulkVerb::Persist,
         params.id,
         params.dry_run,
         false,
     )
+    .await
 }
 
 /// Remove a session's worktree without merging; unrecoverable. `--all --yes --force` does it for all idle sessions.
@@ -543,12 +564,13 @@ pub async fn discard(
     _opts: CallOptions,
 ) -> anyhow::Result<SessionAct> {
     act(
-        &dir(ctx)?,
+        dir(ctx)?,
         BulkVerb::Discard,
         params.id,
         params.dry_run,
         params.force,
     )
+    .await
 }
 
 /// Approve the permission requests a session is waiting on.
@@ -563,14 +585,19 @@ pub async fn allow(
         AllowScope::Global => (GrantScope::Global, "global"),
         AllowScope::Mode => (GrantScope::Mode, "mode"),
     };
-    let out = gait_ops::permission::allow(
-        &dir(ctx)?,
-        params.id.as_raw(),
-        gait_ops::permission::AllowParams {
-            scope,
-            pattern: params.pattern,
-        },
-    )?;
+    // `allow` takes the session lock, which retries a busy lock with a
+    // blocking sleep: run it on the blocking pool, not a runtime thread.
+    let gait_dir = dir(ctx)?;
+    let session_id = params.id.as_raw().to_owned();
+    let op_params = gait_ops::permission::AllowParams {
+        scope,
+        pattern: params.pattern,
+    };
+    let out = tokio::task::spawn_blocking(move || {
+        gait_ops::permission::allow(&gait_dir, &session_id, op_params)
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("allow thread: {error}"))??;
     Ok(AllowResult {
         session_id: params.id.as_raw().to_owned(),
         scope: name.into(),
@@ -584,7 +611,15 @@ pub async fn deny(
     params: SessionId,
     _opts: CallOptions,
 ) -> anyhow::Result<DenyResult> {
-    let out = gait_ops::permission::deny(&dir(ctx)?, params.id.as_raw())?;
+    // `deny` takes the session lock, which retries a busy lock with a
+    // blocking sleep: run it on the blocking pool, not a runtime thread.
+    let gait_dir = dir(ctx)?;
+    let session_id = params.id.as_raw().to_owned();
+    let out = tokio::task::spawn_blocking(move || {
+        gait_ops::permission::deny(&gait_dir, &session_id)
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("deny thread: {error}"))??;
     Ok(DenyResult {
         session_id: params.id.as_raw().to_owned(),
         denied_count: out.reply_items.len(),
@@ -622,13 +657,18 @@ pub async fn unlock(
                 .unwrap_or_default()
         }
     };
-    let out = gait_ops::permission::unlock(gait_ops::permission::UnlockParams {
+    // `unlock` takes the session lock, which retries a busy lock with a
+    // blocking sleep: run it on the blocking pool, not a runtime thread.
+    let op_params = gait_ops::permission::UnlockParams {
         gait_dir: dir(ctx)?,
         session_id: params.id.as_raw().to_owned(),
         scope,
         agent: params.agent,
         choices,
-    })?;
+    };
+    let out = tokio::task::spawn_blocking(move || gait_ops::permission::unlock(op_params))
+        .await
+        .map_err(|error| anyhow::anyhow!("unlock thread: {error}"))??;
     Ok(UnlockResult {
         session_id: params.id.as_raw().to_owned(),
         scope: name.into(),
@@ -645,7 +685,16 @@ pub async fn reply(
     _opts: CallOptions,
 ) -> anyhow::Result<ReplyResult> {
     use gait_ops::interaction::ReplyKind;
-    let out = gait_ops::interaction::reply(&dir(ctx)?, params.id.as_raw(), params.message)?;
+    // `reply` takes the session lock, which retries a busy lock with a
+    // blocking sleep: run it on the blocking pool, not a runtime thread.
+    let gait_dir = dir(ctx)?;
+    let session_id = params.id.as_raw().to_owned();
+    let message = params.message;
+    let out = tokio::task::spawn_blocking(move || {
+        gait_ops::interaction::reply(&gait_dir, &session_id, message)
+    })
+    .await
+    .map_err(|error| anyhow::anyhow!("reply thread: {error}"))??;
     Ok(ReplyResult {
         session_id: params.id.as_raw().to_owned(),
         kind: match out.kind {
