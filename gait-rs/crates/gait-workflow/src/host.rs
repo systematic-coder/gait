@@ -764,6 +764,7 @@ impl<'a> StepEngine<'a> {
         let max_attempts = opts.retry.as_ref().map_or(1, |r| r.times as usize + 1);
         // The failed attempt's message and stable code (None when uncoded).
         let mut last_failure: Option<(String, Option<String>)> = None;
+        let mut stopped = false;
         let result = {
             let mut attempt = 1;
             loop {
@@ -788,6 +789,10 @@ impl<'a> StepEngine<'a> {
                 };
                 match outcome {
                     Ok(outcome) => break Ok(outcome),
+                    Err(e) if crate::exec_shell::is_stopped(&e) => {
+                        stopped = true;
+                        break Err(());
+                    }
                     Err(e) => {
                         last_failure = Some((e.to_string(), error_code(&e)));
                     }
@@ -1126,6 +1131,20 @@ impl<'a> StepEngine<'a> {
                 }
             }
         };
+
+        // A stopped step has no result, whatever `retry` or `onFail` say: it is
+        // logged as cancelled, which `continue` runs again.
+        if stopped {
+            let message = "shell stopped by a signal".to_string();
+            let log_result = self
+                .run_log
+                .node_cancelled(&id, &message, 1)
+                .map_err(StepError::LogWrite);
+            self.unregister_in_flight(&id);
+            let ev = log_result?;
+            self.observer.borrow_mut().on_event(&ev);
+            return Err(StepError::ShellFailure(message));
+        }
 
         match result {
             Ok(res) => {

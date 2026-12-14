@@ -61,6 +61,12 @@ fn defer_all(join: Option<JoinHandle<()>>) {
     }
 }
 
+/// Whether a stop has begun in this run. A step that ends by a signal while this
+/// is set was stopped, not finished.
+pub fn is_stopping() -> bool {
+    STOPPING.load(Ordering::SeqCst)
+}
+
 /// A new run starts: an earlier run's stop does not apply to it.
 pub fn reset() {
     STOPPING.store(false, Ordering::SeqCst);
