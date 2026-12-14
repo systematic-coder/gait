@@ -11,16 +11,6 @@ pub enum ShellError {
     #[error("shell timed out after {0}ms")]
     #[coded(code = "timed_out", class = Transient)]
     TimedOut(u64),
-    /// A signal stop (`live_stop::kill_all`) ended the shell. The step did not
-    /// finish, so it has no result: a result would be replayed by `continue`.
-    #[error("shell stopped by a signal")]
-    #[coded(code = "stopped", class = Transient)]
-    Stopped,
-}
-
-/// Whether `error` says a signal stop ended the step (see [`ShellError::Stopped`]).
-pub(crate) fn is_stopped(error: &anyhow::Error) -> bool {
-    crate::turn_exec::error_code(error).as_deref() == Some("gait.shell.stopped")
 }
 
 /// A shell step's process group, killed when this is dropped while armed (the
@@ -153,13 +143,6 @@ pub async fn exec_shell_opts_on(
             finished.map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?
         }
     };
-
-    // During a stop, a shell that ended by a signal (no exit code) or with a
-    // failure code (a shell reports 143 when its child took the SIGTERM) ended
-    // because of the stop: the step did not finish. A clean exit did finish.
-    if result.status.code() != Some(0) && crate::live_stop::is_stopping() {
-        return Err(coded_error::into_anyhow(ShellError::Stopped));
-    }
 
     let stdout = String::from_utf8_lossy(&result.stdout).to_string();
     let stderr = String::from_utf8_lossy(&result.stderr).to_string();

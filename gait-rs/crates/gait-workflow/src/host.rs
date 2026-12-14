@@ -360,6 +360,22 @@ impl<'a> StepEngine<'a> {
         self.state.borrow().pause.is_some()
     }
 
+    /// The one door for a step a stop ended: log it Cancelled (`continue` runs it
+    /// again), never as an error or an `onFail: continue` result, which `continue`
+    /// would replay. Callers check `live_stop::is_stopping()` at each place an
+    /// attempt or a before hook fails, and skip retry, `onFail` and error hooks.
+    fn log_stopped(&self, id: &str) -> Result<String, StepError> {
+        let message = "stopped by a signal".to_string();
+        let log_result = self
+            .run_log
+            .node_cancelled(id, &message, 1)
+            .map_err(StepError::LogWrite);
+        self.unregister_in_flight(id);
+        let ev = log_result?;
+        self.observer.borrow_mut().on_event(&ev);
+        Ok(message)
+    }
+
     /// Write a terminal Cancelled event for every registered step, notify
     /// the observer, and clear the registry. Idempotent: a step that already
     /// wrote its terminal event is no longer registered, so nothing is
@@ -703,6 +719,9 @@ impl<'a> StepEngine<'a> {
             let env = hook_env("")?;
             let (exit, _) = self.run_hook(cmd, &env, 120_000, None).await;
             if exit != 0 {
+                if crate::live_stop::is_stopping() {
+                    return Err(StepError::TurnFailure(self.log_stopped(&id)?));
+                }
                 let message = format!("before hook failed with exit code {exit}");
                 if let Some(error_cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
@@ -764,6 +783,7 @@ impl<'a> StepEngine<'a> {
         let max_attempts = opts.retry.as_ref().map_or(1, |r| r.times as usize + 1);
         // The failed attempt's message and stable code (None when uncoded).
         let mut last_failure: Option<(String, Option<String>)> = None;
+        let mut stopped = false;
         let result = {
             let mut attempt = 1;
             loop {
@@ -788,6 +808,10 @@ impl<'a> StepEngine<'a> {
                 };
                 match outcome {
                     Ok(outcome) => break Ok(outcome),
+                    Err(_) if crate::live_stop::is_stopping() => {
+                        stopped = true;
+                        break Err(());
+                    }
                     Err(e) => {
                         last_failure = Some((e.to_string(), error_code(&e)));
                     }
@@ -798,6 +822,10 @@ impl<'a> StepEngine<'a> {
                 }
             }
         };
+
+        if stopped {
+            return Err(StepError::TurnFailure(self.log_stopped(&id)?));
+        }
 
         match result {
             Ok(outcome) => {
@@ -1066,6 +1094,9 @@ impl<'a> StepEngine<'a> {
             let env = hook_env("")?;
             let (exit, _) = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
             if exit != 0 {
+                if crate::live_stop::is_stopping() {
+                    return Err(StepError::ShellFailure(self.log_stopped(&id)?));
+                }
                 let message = format!("before hook failed with exit code {exit}");
                 if let Some(error_cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
@@ -1109,6 +1140,17 @@ impl<'a> StepEngine<'a> {
                     self.back_off(delay).await;
                 }
                 match exec_shell_opts_on(self.clock.as_ref(), &opts, &ctx, &[], &host_env).await {
+                    // A stop under way: whatever ended this attempt but a clean exit
+                    // (a signal, a failure code such as the 143 a shell reports when
+                    // its child took the SIGTERM, or an error) is the stop.
+                    Ok(res) if res.exit != Some(0) && crate::live_stop::is_stopping() => {
+                        stopped = true;
+                        break Err(());
+                    }
+                    Err(_) if crate::live_stop::is_stopping() => {
+                        stopped = true;
+                        break Err(());
+                    }
                     // A non-zero exit is a RESULT, not an error: no retry.
                     Ok(res) if res.error.is_none() => break Ok(res),
                     Ok(res) => {
@@ -1116,10 +1158,6 @@ impl<'a> StepEngine<'a> {
                             res.error.clone().unwrap_or_else(|| "shell failed".into()),
                             None,
                         ));
-                    }
-                    Err(e) if crate::exec_shell::is_stopped(&e) => {
-                        stopped = true;
-                        break Err(());
                     }
                     Err(e) => {
                         last_failure = Some((e.to_string(), error_code(&e)));
@@ -1132,18 +1170,9 @@ impl<'a> StepEngine<'a> {
             }
         };
 
-        // A stopped step has no result, whatever `retry` or `onFail` say: it is
-        // logged as cancelled, which `continue` runs again.
+        // A stopped step has no result, whatever `retry` or `onFail` say.
         if stopped {
-            let message = "shell stopped by a signal".to_string();
-            let log_result = self
-                .run_log
-                .node_cancelled(&id, &message, 1)
-                .map_err(StepError::LogWrite);
-            self.unregister_in_flight(&id);
-            let ev = log_result?;
-            self.observer.borrow_mut().on_event(&ev);
-            return Err(StepError::ShellFailure(message));
+            return Err(StepError::ShellFailure(self.log_stopped(&id)?));
         }
 
         match result {
