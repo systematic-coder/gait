@@ -35,8 +35,6 @@ pub use context::{GaitContext, Globals};
 pub use hooks::{GaitCallHook, GaitHooks};
 pub use turn::Repl;
 
-/// An admin failure that is not the caller's mistake: keeps a code it already
-/// has (not found, usage), else is infrastructure (exit 69).
 /// Run a blocking op (one that takes the session lock, which retries a busy lock
 /// with a blocking sleep) on the blocking pool, not a runtime thread.
 pub(crate) async fn off_runtime<T, F>(f: F) -> anyhow::Result<T>
@@ -49,6 +47,8 @@ where
         .map_err(|error| anyhow::anyhow!("blocking op thread: {error}"))?
 }
 
+/// An admin failure that is not the caller's mistake: keeps a code it already
+/// has (not found, usage), else is infrastructure (exit 69).
 pub(crate) fn infra(error: impl Into<anyhow::Error>) -> anyhow::Error {
     let error = error.into();
     if coded_error::from_anyhow(&error).is_some() {
