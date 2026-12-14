@@ -291,17 +291,28 @@ mod session_ops {
                 );
                 // While the call waits out the busy-lock retries (which sleep
                 // blocking), a ticking task on this same runtime must still
-                // advance: the two run concurrently on the one thread.
-                async fn ticker() -> usize {
-                    let mut ticks = 0;
-                    for _ in 0..50 {
-                        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-                        ticks += 1;
+                // advance. The ticker (30 x 2 ms = 60 ms) is much shorter than
+                // the busy-retry window (~200 ms), and its progress is read
+                // IMMEDIATELY when the call returns — before the ticker task
+                // could ever catch up afterwards. If the call blocked the
+                // runtime thread, the ticker would not have been polled at all
+                // and the count would still be 0.
+                let ticks = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let ticker_ticks = ticks.clone();
+                let ticker = tokio::spawn(async move {
+                    for _ in 0..30 {
+                        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                        ticker_ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     }
-                    ticks
-                }
-                let (ticks, result) = tokio::join!(ticker(), call);
-                assert_eq!(ticks, 50, "the runtime stalled while the lock was busy");
+                });
+                let result = call.await;
+                let observed = ticks.load(std::sync::atomic::Ordering::SeqCst);
+                let _ = ticker.await;
+                assert_eq!(
+                    observed, 30,
+                    "the runtime stalled while the lock was busy: the ticker \
+                     only reached {observed}/30 ticks"
+                );
                 let err = result.unwrap_err();
                 assert_eq!(
                     not_found_code(err.error()),

@@ -1944,4 +1944,137 @@ mod tests {
         assert!(title.contains("/etc/x/y"), "{title}");
         assert!(title.contains("sandbox.allow_paths"), "{title}");
     }
+
+    // ---- the locking fallbacks never sleep on a runtime thread ----
+    //
+    // s2 asked for one `current_thread` test per locking call site of
+    // `AcpTurnSource::next`'s fallbacks. The three fallbacks funnel into
+    // exactly two lock-taking bodies: `reply_for_items` (the permission arm)
+    // and `reply_auto` (shared verbatim by the clarify and inform arms — same
+    // call with the same arguments, so one test covers both arms). The unlock
+    // arm's `unlock_auto` gets its own test. The `assume_held` proof paths
+    // take no sleep and stay inline, so they need no test.
+    //
+    // Each test holds the session lock from the test, starts the locking call
+    // (on the blocking pool, exactly as `in_blocking` runs it), and shows a
+    // ticking task on the same runtime still advancing while the call waits
+    // out the busy retries. The ticker (30 x 2 ms = 60 ms) is far shorter
+    // than the ~200 ms retry window and is read immediately when the call
+    // returns, so it cannot catch up afterwards; if the call blocked the
+    // runtime thread the ticker would never have been polled. The call then
+    // comes back with the busy conflict.
+
+    /// One session's dirs inside a temp gait dir: the live worktree, its log
+    /// (an empty file is enough — the busy lock surfaces before any state is
+    /// read) and the lock file flock-ed from the test's own descriptor.
+    ///
+    /// The flock is taken on a raw `File`, NOT through
+    /// `SessionLock::acquire`: the `_auto` ops route via
+    /// `assume_held`, which succeeds whenever this PROCESS holds the lock —
+    /// an in-process `SessionLock` would send them down the inline proof
+    /// path instead of the locking fallback under test. A raw descriptor
+    /// keeps `held_in_process` empty while the kernel `flock` still makes
+    /// the lock busy.
+    fn busy_session(dir: &std::path::Path, sid: &str) -> (PathBuf, std::fs::File) {
+        let session_dir = gait_state::session::live::worktree_dir(dir, sid);
+        let log = gait_state::session::live::log_path(dir, sid);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, b"").unwrap();
+        let lock_path = session_dir.join("lock");
+        let mut file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock_path)
+            .unwrap();
+        file.try_lock().expect("the test must hold the flock");
+        (session_dir, file)
+    }
+
+    /// Runs `f` on the blocking pool and asserts a ticker on the same
+    /// `current_thread` runtime finished before the call returned with the
+    /// busy conflict.
+    async fn assert_ticker_advances_while_op_waits<F, T>(f: F)
+    where
+        F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let ticks = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let ticker_ticks = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            for _ in 0..30 {
+                tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+                ticker_ticks.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        let result = tokio::task::spawn_blocking(f).await.unwrap();
+        // Read the ticker IMMEDIATELY when the call returns.
+        let observed = ticks.load(std::sync::atomic::Ordering::SeqCst);
+        if let Err(e) = &result {
+            eprintln!("op error: {e:#}");
+        }
+        let _ = ticker.await;
+        assert_eq!(
+            observed, 30,
+            "the runtime stalled while the lock was busy: {observed}/30 ticks"
+        );
+        let Err(err) = result else {
+            panic!("the busy lock must be a conflict");
+        };
+        assert!(
+            err.to_string().contains("conflict"),
+            "the busy lock must surface as the lock conflict, got {err:#}"
+        );
+    }
+
+    /// The permission arm's fallback `gait_ops::permission::reply_for_items`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn reply_for_items_on_a_busy_lock_does_not_stall_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_session_dir, _held) = busy_session(dir.path(), "sreplybusy");
+        assert_ticker_advances_while_op_waits(move || {
+            gait_ops::permission::reply_for_items(
+                dir.path(),
+                "sreplybusy",
+                vec![PermissionItem {
+                    id: "tc1".into(),
+                    cmd: "ls".into(),
+                    ..Default::default()
+                }],
+                vec![],
+            )
+        })
+        .await;
+    }
+
+    /// The clarify and inform arms' fallback
+    /// `gait_ops::interaction::reply_auto` (both arms call it identically, so
+    /// one test covers both).
+    #[tokio::test(flavor = "current_thread")]
+    async fn reply_auto_on_a_busy_lock_does_not_stall_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_session_dir, _held) = busy_session(dir.path(), "sreplyautobusy");
+        assert_ticker_advances_while_op_waits(move || {
+            gait_ops::interaction::reply_auto(dir.path(), "sreplyautobusy", "ok".into())
+        })
+        .await;
+    }
+
+    /// The unlock arm's fallback `gait_ops::permission::unlock_auto`.
+    #[tokio::test(flavor = "current_thread")]
+    async fn unlock_auto_on_a_busy_lock_does_not_stall_the_runtime() {
+        let dir = tempfile::tempdir().unwrap();
+        let (_session_dir, _held) = busy_session(dir.path(), "sunlockbusy");
+        assert_ticker_advances_while_op_waits(move || {
+            gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
+                gait_dir: dir.path().to_path_buf(),
+                session_id: "sunlockbusy".into(),
+                scope: GrantScope::Once,
+                agent: None,
+                choices: vec![],
+            })
+        })
+        .await;
+    }
 }
