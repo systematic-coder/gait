@@ -1,6 +1,6 @@
 //! Inference ops: the named model profiles of a gait directory, and choosing
 //! one for a session. Thin over `gait_ops::inference`.
-use super::{infra, require_active, GaitContext};
+use super::{infra, off_runtime, require_active, GaitContext};
 use op_registry::{CallOptions, OpParams, Ref};
 
 output! {
@@ -126,13 +126,12 @@ pub async fn add(
     })
 }
 
-fn apply(ctx: &GaitContext, session: &str, name: &str) -> anyhow::Result<InferenceSelected> {
-    let dir = ctx.gait_dir()?;
-    require_active(&dir, session)?;
-    let selection = gait_ops::inference::resolve_selection(&dir, name).map_err(infra)?;
+fn apply(dir: &std::path::Path, session: &str, name: &str) -> anyhow::Result<InferenceSelected> {
+    require_active(dir, session)?;
+    let selection = gait_ops::inference::resolve_selection(dir, name).map_err(infra)?;
     gait_core::embed::record_session_update(
         &gait_core::git::Repos::production(),
-        &dir,
+        dir,
         session,
         vec![selection.event_body],
     )
@@ -150,7 +149,10 @@ pub async fn select(
     params: InferenceSelectParams,
     _opts: CallOptions,
 ) -> anyhow::Result<InferenceSelected> {
-    apply(ctx, &params.session, params.id.as_raw())
+    let dir = ctx.gait_dir()?;
+    let session = params.session;
+    let name = params.id.as_raw().to_owned();
+    off_runtime(move || apply(&dir, &session, &name)).await
 }
 
 /// Put a session back on the default inference.
@@ -159,5 +161,7 @@ pub async fn clear(
     params: InferenceClearParams,
     _opts: CallOptions,
 ) -> anyhow::Result<InferenceSelected> {
-    apply(ctx, &params.session, "default")
+    let dir = ctx.gait_dir()?;
+    let session = params.session;
+    off_runtime(move || apply(&dir, &session, "default")).await
 }

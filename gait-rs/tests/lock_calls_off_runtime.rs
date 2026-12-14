@@ -24,8 +24,16 @@ const LOCKING_CALLS: &[&str] = &[
     "remove_then",
     "finish_close",
     "finish_delete",
+    "record_session_update",
+    "record_cancellation",
 ];
-const OFF_THREAD: &[&str] = &["in_blocking", "spawn_blocking", "undo_off_thread", "block_in_place"];
+const OFF_THREAD: &[&str] = &[
+    "in_blocking",
+    "off_runtime",
+    "spawn_blocking",
+    "undo_off_thread",
+    "block_in_place",
+];
 
 /// `source` with comments, string and char literals blanked (same length, same
 /// newlines), so that a name in a comment or a string is not a call.
@@ -117,7 +125,24 @@ enum Block {
 }
 
 fn ident_before(code: &str, at: usize) -> &str {
-    let head = code[..at].trim_end();
+    let mut head = code[..at].trim_end();
+    // `name::<T>(`: step back over the generic arguments to the name.
+    if head.ends_with('>') {
+        let mut depth = 0usize;
+        for (k, ch) in head.char_indices().rev() {
+            match ch {
+                '>' => depth += 1,
+                '<' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        head = head[..k].trim_end().trim_end_matches("::");
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
     let start = head
         .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
         .map_or(0, |n| n + 1);
@@ -132,6 +157,7 @@ fn violations(source: &str) -> Vec<(usize, String)> {
     let mut blocks: Vec<(Block, usize)> = Vec::new();
     let mut parens: Vec<(String, usize)> = Vec::new();
     let mut header_start = 0;
+    let mut brackets = 0usize;
     for (i, ch) in code.char_indices() {
         match ch {
             '{' => {
@@ -154,7 +180,19 @@ fn violations(source: &str) -> Vec<(usize, String)> {
                 blocks.pop();
                 header_start = i + 1;
             }
-            ';' => header_start = i + 1,
+            '[' => brackets += 1,
+            ']' => brackets = brackets.saturating_sub(1),
+            // A `;` ends a statement only outside brackets and outside the parentheses
+            // that were opened after the innermost block (`[u8; 4]`, a call's arguments).
+            ';' if brackets == 0
+                && match (parens.last(), blocks.last()) {
+                    (Some((_, paren_at)), Some((_, block_at))) => block_at > paren_at,
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                } =>
+            {
+                header_start = i + 1
+            }
             '(' => {
                 let callee = ident_before(&code, i);
                 parens.push((callee.rsplit("::").next().unwrap_or(callee).to_string(), i));
@@ -262,4 +300,18 @@ fn code_after_a_test_module_is_still_scanned_and_noise_is_not() {
 #[test]
 fn a_definition_is_not_a_call() {
     assert!(violations("async fn bulk_act(x: u8) {}\nfn undo(p: P) {}\n").is_empty());
+}
+
+#[test]
+fn a_semicolon_in_a_signature_does_not_hide_an_async_fn() {
+    let source = "async fn f(key: [u8; 4]) {\n    bulk_act(x);\n}\n";
+    assert_eq!(violations(source), vec![(2, "bulk_act(x);".to_string())]);
+}
+
+#[test]
+fn a_call_with_generic_arguments_is_still_a_call() {
+    let bare = "async fn f() {\n    bulk_act::<u8>(x);\n}\n";
+    assert_eq!(violations(bare).len(), 1);
+    let wrapped = "async fn f() {\n    spawn_blocking::<_, u8>(move || bulk_act(x));\n}\n";
+    assert!(violations(wrapped).is_empty());
 }
