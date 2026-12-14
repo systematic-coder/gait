@@ -173,6 +173,13 @@ pub(crate) async fn drive_turn(
     let outcome = gait_turn_runner::run_single_prompt(opts, Some(task), &mut sink)
         .await
         .map_err(wrap_config_error)?;
+    // A stop kills the brain, and a killed turn does not always come back failed:
+    // it can end Cancelled, or with no result at all (exit code None, the same
+    // as a turn that finished). While a stop is under way that is an error, so the
+    // host logs the step as stopped (`StepEngine::log_stopped`), not as finished.
+    if crate::live_stop::is_stopping() && ended_without_finishing(&outcome) {
+        anyhow::bail!("turn stopped before it finished");
+    }
     // A failed turn is an error, so `retry` and `onFail` apply to it.
     if outcome.exit_code.is_some_and(|code| code != 0) {
         anyhow::bail!("turn failed: {}", outcome.text.unwrap_or_default());
@@ -184,6 +191,18 @@ pub(crate) async fn drive_turn(
         session_id: Some(session_id),
         usage: outcome.run_result.as_ref().and_then(usage_of_run_result),
     })
+}
+
+/// Whether a turn ended Cancelled or without any result (the run ended open),
+/// rather than with a result of its own (done, paused or failed).
+fn ended_without_finishing(outcome: &gait_turn_runner::TurnRunOutcome) -> bool {
+    use gait_core::proto::gait::log::v1::turn_result::Outcome;
+    let last = outcome
+        .run_result
+        .as_ref()
+        .and_then(|run| run.turns.last())
+        .and_then(|turn| turn.outcome.as_ref());
+    outcome.opened || matches!(last, Some(Outcome::Cancelled(_)))
 }
 
 fn wrap_config_error(error: anyhow::Error) -> anyhow::Error {
@@ -366,6 +385,48 @@ mod tests {
     fn uncoded_error_is_unchanged() {
         let error = anyhow::anyhow!("plain error");
         assert_eq!(wrapped(error).to_string(), "plain error");
+    }
+
+    fn run_outcome(
+        opened: bool,
+        last: Option<gait_core::proto::gait::log::v1::turn_result::Outcome>,
+    ) -> gait_turn_runner::TurnRunOutcome {
+        use gait_core::proto::gait::log::v1::{RunResult, TurnResult};
+        gait_turn_runner::TurnRunOutcome {
+            completed: !opened,
+            opened,
+            text: None,
+            json: None,
+            exit_code: None,
+            run_result: Some(RunResult {
+                turns: vec![TurnResult {
+                    outcome: last,
+                    ..TurnResult::default()
+                }],
+                ..RunResult::default()
+            }),
+            failure: None,
+        }
+    }
+
+    /// A killed turn can come back with no exit code, as a normal finish does:
+    /// only a cancelled turn or one with no result is "not finished".
+    #[test]
+    fn a_cancelled_or_resultless_turn_did_not_finish_and_a_done_one_did() {
+        use gait_core::proto::gait::log::v1::turn_result::Outcome;
+        assert!(super::ended_without_finishing(&run_outcome(
+            false,
+            Some(Outcome::Cancelled(Default::default()))
+        )));
+        assert!(super::ended_without_finishing(&run_outcome(true, None)));
+        assert!(!super::ended_without_finishing(&run_outcome(
+            false,
+            Some(Outcome::Done(Default::default()))
+        )));
+        assert!(!super::ended_without_finishing(&run_outcome(
+            false,
+            Some(Outcome::Pause(Default::default()))
+        )));
     }
 
     fn turn_with_usage(input: u64) -> gait_core::proto::gait::log::v1::TurnResult {
