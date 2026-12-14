@@ -7,7 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gait_workflow::outcome::WorkflowOutcome;
+use gait_core::proto::gait::workflow::v1::{workflow_event, NodeErrorKind};
+use gait_workflow::run_log::WorkflowRunLog;
 use gait_workflow::script::{run_script, ScriptRunOpts};
 use gait_workflow::turn_exec::testing::ScriptedTurnExecutor;
 use tempfile::TempDir;
@@ -109,14 +110,64 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         .await
         .expect("the stopped shell step must end, not hang");
     stopper.await.unwrap();
-    assert!(
-        matches!(res, Ok(WorkflowOutcome::Completed)),
-        "the run continues past the stopped shell: {res:?}"
-    );
+    // A stopped step is not a finished one: the log must carry no result for it,
+    // neither a completion nor an `onFail: continue` error result, or
+    // `gait workflow continue` would replay the empty result forever.
+    let events = WorkflowRunLog::open(&tmp.path().join("workflow-runs"), "signal-stop-001")
+        .unwrap()
+        .read_events()
+        .unwrap();
+    let finished = events.iter().any(|e| match &e.kind {
+        Some(workflow_event::Kind::NodeComplete(nc)) => nc.node_id == "long",
+        Some(workflow_event::Kind::NodeError(ne)) => {
+            ne.node_id == "long" && ne.kind == NodeErrorKind::Continued as i32
+        }
+        _ => false,
+    });
+    assert!(!finished, "a stopped shell step must not be logged as finished: {res:?}");
+    let cancelled = events.iter().any(|e| match &e.kind {
+        Some(workflow_event::Kind::NodeError(ne)) => {
+            ne.node_id == "long" && ne.kind == NodeErrorKind::Cancelled as i32
+        }
+        _ => false,
+    });
+    assert!(cancelled, "a stopped shell step is logged as cancelled: {res:?}");
     let pid = read_pid().expect("pid recorded");
     assert!(
         wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
         "the stopped shell's background process (pid {pid}) must be gone"
+    );
+    // `workflow continue` of the same run re-runs the stopped step.
+    let again = serde_json::to_string("echo again").unwrap();
+    let source = format!(
+        r#"
+        await gait.wf.config({{ name: "t" }});
+        const r = await gait.wf.shell({{ id: "long", script: {again}, onFail: "continue" }});
+        if (r.output !== "again") throw new Error("the stopped step was replayed, not re-run: " + JSON.stringify(r));
+    "#
+    );
+    let script_path = tmp.path().join("wf.js");
+    std::fs::write(&script_path, source).unwrap();
+    let mut sink = gait_core::embed::CliSink::stdio(true);
+    let mut observer = gait_workflow::observer::NullObserver;
+    let resumed = run_script(
+        ScriptRunOpts {
+            script_path,
+            run_id: "signal-stop-001".into(),
+            gait_dir: tmp.path().to_path_buf(),
+            codebase: tmp.path().to_path_buf(),
+            args: vec![],
+            force_rerun_nodes: vec![],
+            force: false,
+            turns: Arc::new(ScriptedTurnExecutor::new()),
+        },
+        &mut sink,
+        &mut observer,
+    )
+    .await;
+    assert!(
+        matches!(resumed, Ok(gait_workflow::outcome::WorkflowOutcome::Completed)),
+        "continuing a stopped run re-runs the stopped step: {resumed:?}"
     );
     // The stop above set the latch; run its follow-up here, in the same test, so no
     // other test of this program registers a step while it is set.
