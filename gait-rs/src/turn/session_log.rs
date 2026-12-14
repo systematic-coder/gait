@@ -239,11 +239,15 @@ impl SessionLog {
                 &r.target
             }
             Some(event::Body::Redact(r)) => &r.target,
+            None => anyhow::bail!("a brain cannot relay an event with no body"),
             _ => return Ok(()),
         };
-        // The target is already in the log: its kind decides. An unknown target
-        // is a no-op for the transcript fold and stays allowed.
-        let events = self.events();
+        // The target is already in the log: its kind decides. A target that is
+        // not in the log stays allowed: spine event ids are random v4 UUIDs, so
+        // a brain cannot name a lifecycle event before the spine writes it, and
+        // the fold applies a mutation by target id whatever the order. A log
+        // that cannot be read refuses: the check must not fail open.
+        let events = self.read_events_or_fail()?;
         let aimed_at = events.iter().find(|e| &e.id == target);
         match aimed_at.and_then(crate::turn::event_kind) {
             Some(kind) => judge(Some(&kind), "a rewrite or redaction"),
@@ -360,6 +364,16 @@ impl SessionLog {
                 crate::session::log::read_events(log_path).unwrap_or_default()
             }
             Self::Ephemeral { events } => events.lock().unwrap().clone(),
+        }
+    }
+
+    /// The transcript, or the read error: for a check that must not treat an
+    /// unreadable log as an empty one.
+    fn read_events_or_fail(&self) -> anyhow::Result<Vec<Event>> {
+        match self {
+            Self::Persistent { log_path, .. } => crate::session::log::read_events(log_path)
+                .map_err(|error| anyhow::anyhow!("cannot read the session log to check a mutation: {error}")),
+            Self::Ephemeral { events } => Ok(events.lock().unwrap().clone()),
         }
     }
 
@@ -715,17 +729,13 @@ mod tests {
                 "a {name} body must be appended to the log"
             );
         }
-        // An envelope-only body (no `body` at all) relays too: it has no kind
-        // to judge. A regression that bails on `None` must fail here.
+        // An envelope with no body (an unknown body type from a newer brain) is
+        // refused: it has no kind to judge.
         let mut envelope_only = envelope_mint(body("discard"));
         envelope_only.body = None;
-        log.relay_event(&envelope_only)
-            .unwrap_or_else(|error| panic!("an envelope-only body must still relay: {error}"));
-        assert_eq!(
-            log.events().len(),
-            appended + 1,
-            "an envelope-only body must be appended to the log"
-        );
+        let err = log.relay_event(&envelope_only).unwrap_err();
+        assert!(format!("{err}").contains("no body"), "{err}");
+        assert_eq!(log.events().len(), appended, "a refused body is not appended");
     }
 
     #[test]
@@ -900,5 +910,24 @@ mod tests {
         assert!(format!("{err}").contains("RunComplete"), "{err}");
         assert_eq!(ephemeral_with_close.events().len(), 1, "nothing was appended");
         assert!(log.events().is_empty(), "nothing was appended");
+    }
+
+    /// A mutation is refused when the log cannot be read: the target check
+    /// must not take an unreadable log for an empty one.
+    #[test]
+    fn a_mutation_is_refused_when_the_log_cannot_be_read() {
+        use crate::proto::gait::log::v1::Redact;
+        let gait_dir = TempDir::new().unwrap();
+        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "ul1")).unwrap();
+        let log = SessionLog::open(gait_dir.path(), "ul1").unwrap();
+        log.relay_event(&envelope_mint(body("one"))).unwrap();
+        std::fs::write(
+            crate::session::live::log_path(gait_dir.path(), "ul1"),
+            b"\xff not an event\n",
+        )
+        .unwrap();
+        let redact = event::Body::Redact(Redact { target: "x".into(), reason: None });
+        let err = log.relay_event(&envelope_mint(redact)).unwrap_err();
+        assert!(format!("{err}").contains("cannot read the session log"), "{err}");
     }
 }
