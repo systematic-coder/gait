@@ -240,7 +240,6 @@ impl SessionLog {
             }
             Some(event::Body::Redact(r)) => &r.target,
             None => anyhow::bail!("a brain cannot relay an event with no body"),
-            _ => return Ok(()),
         };
         // The target is already in the log: its kind decides. A target that is
         // not in the log stays allowed: spine event ids are random v4 UUIDs, so

@@ -812,8 +812,7 @@ pub fn bulk_act(
                 continue;
             }
             Err(e) => {
-                let code = coded_error::facts_anyhow(&e).code;
-                skipped.push((id.clone(), format!("unreadable: {code}")));
+                skipped.push((id.clone(), unreadable_reason(&e)));
                 continue;
             }
         }
@@ -977,6 +976,12 @@ pub fn classify_one(gait_dir: &Path, id: &str) -> anyhow::Result<Verdict> {
     }
 }
 
+/// The skip reason for a session whose log could not be classified.
+fn unreadable_reason(e: &anyhow::Error) -> String {
+    let code = coded_error::facts_anyhow(e).code;
+    format!("unreadable: {code}")
+}
+
 /// The state-only half of [`classify_one`]: the verdict from the session dir
 /// and the log's folded `SessionState`, WITHOUT the live-lock check
 /// (`SessionLock::is_running`). A caller that already holds the session lock
@@ -1036,8 +1041,7 @@ fn classify_bulk_targets(gait_dir: &Path) -> anyhow::Result<BulkTargets> {
         let verdict = match classify_one(gait_dir, &id) {
             Ok(v) => v,
             Err(e) => {
-                let code = coded_error::facts_anyhow(&e).code;
-                skipped.push((id, format!("unreadable: {code}")));
+                skipped.push((id, unreadable_reason(&e)));
                 continue;
             }
         };
