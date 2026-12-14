@@ -1,20 +1,194 @@
 //! A call that takes the session lock must not run on an async runtime
 //! thread: `SessionLock::acquire` retries a busy lock with a blocking sleep.
-//! Inside an `async fn`, such a call must sit inside `in_blocking`,
-//! `spawn_blocking` or `undo_off_thread`. A source check, because a test of one
-//! site cannot notice that another site was reverted.
+//! Such a call, made from an `async fn` or an `async` block, must sit inside
+//! the arguments of `in_blocking(`, `spawn_blocking(`, `undo_off_thread(` or
+//! `block_in_place(`.
+//!
+//! A source check, because a test of one site cannot notice that another site
+//! was reverted. It follows braces and parentheses, not lines. It cannot
+//! follow a call through another function, so `LOCKING_CALLS` lists the
+//! functions that reach the lock; add a new one there when it is written.
 use std::fs;
 use std::path::{Path, PathBuf};
 
 const LOCKING_CALLS: &[&str] = &[
-    "reply_for_items(",
-    "reply_auto(",
-    "unlock_auto(",
-    "session::undo(",
-    "bulk_act(",
-    "SessionLock::acquire(",
+    "reply_for_items",
+    "reply_auto",
+    "unlock_auto",
+    "undo",
+    "bulk_act",
+    "act_on_one",
+    "SessionLock::acquire",
+    "close_session",
+    "delete_session",
+    "remove_then",
+    "finish_close",
+    "finish_delete",
 ];
-const OFF_THREAD: &[&str] = &["in_blocking(", "spawn_blocking(", "undo_off_thread("];
+const OFF_THREAD: &[&str] = &["in_blocking", "spawn_blocking", "undo_off_thread", "block_in_place"];
+
+/// `source` with comments, string and char literals blanked (same length, same
+/// newlines), so that a name in a comment or a string is not a call.
+fn blank_noise(source: &str) -> String {
+    let b = source.as_bytes();
+    let mut out = b.to_vec();
+    let mut i = 0;
+    while i < b.len() {
+        let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
+            for k in from..to {
+                if out[k] != b'\n' {
+                    out[k] = b' ';
+                }
+            }
+        };
+        if b[i] == b'/' && b.get(i + 1) == Some(&b'/') {
+            let end = source[i..].find('\n').map_or(b.len(), |n| i + n);
+            blank(&mut out, i, end);
+            i = end;
+        } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
+            let end = source[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            blank(&mut out, i, end);
+            i = end;
+        } else if b[i] == b'"' {
+            let mut j = i + 1;
+            while j < b.len() && b[j] != b'"' {
+                j += if b[j] == b'\\' { 2 } else { 1 };
+            }
+            let end = (j + 1).min(b.len());
+            blank(&mut out, i, end);
+            i = end;
+        } else if b[i] == b'\'' && b.get(i + 2) == Some(&b'\'') {
+            blank(&mut out, i, i + 3);
+            i += 3;
+        } else if b[i] == b'\'' && b.get(i + 1) == Some(&b'\\') && b.get(i + 3) == Some(&b'\'') {
+            blank(&mut out, i, i + 4);
+            i += 4;
+        } else {
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// `code` with every `#[cfg(test)] mod … { … }` blanked. Code after it stays.
+fn without_test_modules(code: &str) -> String {
+    let mut out = code.as_bytes().to_vec();
+    let mut from = 0;
+    while let Some(at) = code[from..].find("#[cfg(test)]") {
+        let start = from + at;
+        let rest = &code[start + "#[cfg(test)]".len()..];
+        let after_attr = rest.trim_start();
+        from = start + "#[cfg(test)]".len();
+        if !(after_attr.starts_with("mod ") || after_attr.starts_with("pub mod ")) {
+            continue;
+        }
+        let Some(open) = rest.find('{') else { break };
+        let mut depth = 0usize;
+        let mut end = code.len();
+        for (k, ch) in rest[open..].char_indices() {
+            match ch {
+                '{' => depth += 1,
+                '}' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = start + "#[cfg(test)]".len() + open + k + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        for byte in &mut out[start..end] {
+            if *byte != b'\n' {
+                *byte = b' ';
+            }
+        }
+        from = end;
+    }
+    String::from_utf8(out).unwrap()
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Block {
+    AsyncFn,
+    Fn,
+    AsyncBlock,
+    Other,
+}
+
+fn ident_before(code: &str, at: usize) -> &str {
+    let head = code[..at].trim_end();
+    let start = head
+        .rfind(|c: char| !(c.is_alphanumeric() || c == '_' || c == ':'))
+        .map_or(0, |n| n + 1);
+    &head[start..]
+}
+
+/// Locking calls made on a runtime thread: (1-based line, the call).
+fn violations(source: &str) -> Vec<(usize, String)> {
+    let code = without_test_modules(&blank_noise(source));
+    let mut found = Vec::new();
+    // (kind, position of its `{`) and (callee name, position of its `(`).
+    let mut blocks: Vec<(Block, usize)> = Vec::new();
+    let mut parens: Vec<(String, usize)> = Vec::new();
+    let mut header_start = 0;
+    for (i, ch) in code.char_indices() {
+        match ch {
+            '{' => {
+                let header = code[header_start..i].trim();
+                let kind = if header.contains("fn ") {
+                    if header.contains("async fn ") {
+                        Block::AsyncFn
+                    } else {
+                        Block::Fn
+                    }
+                } else if header.ends_with("async move") || header.ends_with("async") {
+                    Block::AsyncBlock
+                } else {
+                    Block::Other
+                };
+                blocks.push((kind, i));
+                header_start = i + 1;
+            }
+            '}' => {
+                blocks.pop();
+                header_start = i + 1;
+            }
+            ';' => header_start = i + 1,
+            '(' => parens.push((ident_before(&code, i).to_string(), i)),
+            ')' => {
+                parens.pop();
+            }
+            _ => {}
+        }
+        if ch != '(' {
+            continue;
+        }
+        let name = ident_before(&code, i);
+        let short = name.rsplit("::").next().unwrap_or(name);
+        let is_call = LOCKING_CALLS
+            .iter()
+            .any(|c| name == *c || name.ends_with(&format!("::{c}")) || short == *c);
+        let is_definition = code[..i - name.len()].trim_end().ends_with("fn");
+        if !is_call || is_definition {
+            continue;
+        }
+        let Some(&(kind, open)) = blocks.iter().rev().find(|(k, _)| *k != Block::Other) else {
+            continue;
+        };
+        if kind == Block::Fn {
+            continue;
+        }
+        let wrapped = parens
+            .iter()
+            .any(|(callee, at)| *at > open && OFF_THREAD.contains(&callee.as_str()));
+        if !wrapped {
+            let line = code[..i].matches('\n').count() + 1;
+            found.push((line, source.lines().nth(line - 1).unwrap_or("").trim().to_string()));
+        }
+    }
+    found
+}
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     let Ok(entries) = fs::read_dir(dir) else { return };
@@ -28,36 +202,8 @@ fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn is_fn_line(line: &str) -> bool {
-    let code = line.trim_start();
-    !code.starts_with("//") && (code.starts_with("fn ") || code.contains(" fn "))
-}
-
-/// The locking calls in `source` made from an `async fn` outside any
-/// off-thread wrapper: (1-based line, text).
-fn violations(source: &str) -> Vec<(usize, String)> {
-    // Test modules run on test runtimes and hold locks on purpose.
-    let production = source.split("#[cfg(test)]").next().unwrap_or("");
-    let lines: Vec<&str> = production.lines().collect();
-    let mut found = Vec::new();
-    for (i, line) in lines.iter().enumerate() {
-        let code = line.split("//").next().unwrap_or("");
-        if !LOCKING_CALLS.iter().any(|c| code.contains(c)) || is_fn_line(line) {
-            continue;
-        }
-        let Some(fn_at) = (0..i).rev().find(|&j| is_fn_line(lines[j])) else { continue };
-        let wrapped = lines[fn_at..=i]
-            .iter()
-            .any(|l| OFF_THREAD.iter().any(|w| l.contains(w)));
-        if lines[fn_at].contains("async fn") && !wrapped {
-            found.push((i + 1, line.trim().to_string()));
-        }
-    }
-    found
-}
-
 #[test]
-fn no_locking_call_runs_inside_an_async_fn_outside_the_blocking_pool() {
+fn no_locking_call_runs_on_a_runtime_thread() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
     for dir in [
@@ -88,4 +234,29 @@ fn the_check_flags_a_bare_call_and_accepts_a_wrapped_one() {
     assert!(violations(wrapped).is_empty());
     let sync = "fn f() {\n    gait_ops::session::undo(p);\n}\n";
     assert!(violations(sync).is_empty());
+}
+
+#[test]
+fn a_wrapper_elsewhere_in_the_function_does_not_hide_a_bare_call() {
+    let source = "async fn f() {\n    spawn_blocking(move || a());\n    bulk_act(x);\n}\n";
+    assert_eq!(violations(source), vec![(3, "bulk_act(x);".to_string())]);
+}
+
+#[test]
+fn an_async_block_in_a_sync_fn_is_on_the_runtime() {
+    let bare = "fn register() {\n    handler(async move { close_session(m, r) });\n}\n";
+    assert_eq!(violations(bare).len(), 1);
+    let wrapped = "fn register() {\n    handler(async move { spawn_blocking(move || close_session(m, r)).await });\n}\n";
+    assert!(violations(wrapped).is_empty());
+}
+
+#[test]
+fn code_after_a_test_module_is_still_scanned_and_noise_is_not() {
+    let source = "#[cfg(test)]\nmod tests {\n    async fn t() { bulk_act(x); }\n}\nasync fn f() {\n    // bulk_act(x)\n    let s = \"bulk_act(x)\";\n    bulk_act(y);\n}\n";
+    assert_eq!(violations(source), vec![(8, "bulk_act(y);".to_string())]);
+}
+
+#[test]
+fn a_definition_is_not_a_call() {
+    assert!(violations("async fn bulk_act(x: u8) {}\nfn undo(p: P) {}\n").is_empty());
 }
