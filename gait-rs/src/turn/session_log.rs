@@ -200,17 +200,14 @@ impl SessionLog {
     /// refused by name and never reaches the log. A brain must not end a run,
     /// open a turn, or answer a request on the human's behalf.
     ///
-    /// An event whose body carries no payload kind (a `Replace` rewrite, or a
-    /// `Redact`) has no kind to judge: it stays allowed, as before.
+    /// Every way a body can carry or touch a kind goes through the same door:
+    /// a payload with no kind (an unknown oneof a newer brain sent) is refused;
+    /// a `Replace` is judged by its replacement's kind, and a replacement with
+    /// no kind is refused; a `Replace` or `Redact` aimed at an event already in
+    /// the log whose kind the brain may not relay (a lifecycle event, a reply)
+    /// is refused, because rewriting or hiding it is the same as writing it.
     pub(crate) fn relay_event(&self, evt: &Event) -> anyhow::Result<Event> {
-        if let Some(kind) = crate::turn::event_kind(evt) {
-            if !brain_may_relay(&kind) {
-                anyhow::bail!(
-                    "a brain cannot relay a spine- or door-owned event: refused a {} event",
-                    kind_name(&kind)
-                );
-            }
-        }
+        self.refuse_unrelayable_body(evt)?;
         if let Some(body) = &evt.body {
             Self::refuse_repeated_item_ids(body)?;
         }
@@ -220,6 +217,37 @@ impl SessionLog {
                 events.lock().unwrap().push(evt.clone());
                 Ok(evt.clone())
             }
+        }
+    }
+
+    /// The relay door's judgement of one event's body. See [`Self::relay_event`].
+    fn refuse_unrelayable_body(&self, evt: &Event) -> anyhow::Result<()> {
+        fn judge(kind: Option<&payload::Kind>, what: &str) -> anyhow::Result<()> {
+            match kind {
+                None => anyhow::bail!("a brain cannot relay {what} with no payload kind"),
+                Some(kind) if !brain_may_relay(kind) => anyhow::bail!(
+                    "a brain cannot relay a spine- or door-owned event: refused {what} of a {} event",
+                    kind_name(kind)
+                ),
+                Some(_) => Ok(()),
+            }
+        }
+        let target = match &evt.body {
+            Some(event::Body::Payload(p)) => return judge(p.kind.as_ref(), "a payload"),
+            Some(event::Body::Replace(r)) => {
+                judge(r.replacement.as_ref().and_then(|p| p.kind.as_ref()), "a replacement")?;
+                &r.target
+            }
+            Some(event::Body::Redact(r)) => &r.target,
+            _ => return Ok(()),
+        };
+        // The target is already in the log: its kind decides. An unknown target
+        // is a no-op for the transcript fold and stays allowed.
+        let events = self.events();
+        let aimed_at = events.iter().find(|e| &e.id == target);
+        match aimed_at.and_then(crate::turn::event_kind) {
+            Some(kind) => judge(Some(&kind), "a rewrite or redaction"),
+            None => Ok(()),
         }
     }
 
@@ -662,22 +690,23 @@ mod tests {
                 "{name} must be appended to the log"
             );
         }
-        // A body with no payload kind — a `Replace` rewrite, an envelope-only
-        // body, or a `Redact` — has no kind to judge and still relays, as
-        // before. A regression that bails on `None` must fail here.
+        // A `Replace` of a kind a brain may relay, and a `Redact` of an event
+        // that is not in the log, still relay.
         use crate::proto::gait::log::v1::{Payload, Redact, Replace};
-        for (name, no_kind_body) in [
+        for (name, mutation) in [
             (
                 "Replace",
                 event::Body::Replace(Replace {
                     target: "orig-id".to_string(),
-                    replacement: Some(Payload::default()),
+                    replacement: Some(Payload {
+                        kind: Some(payload::Kind::UserText(Default::default())),
+                    }),
                     reason: None,
                 }),
             ),
             ("Redact", event::Body::Redact(Redact::default())),
         ] {
-            log.relay_event(&envelope_mint(no_kind_body))
+            log.relay_event(&envelope_mint(mutation))
                 .unwrap_or_else(|error| panic!("a {name} body must still relay: {error}"));
             appended += 1;
             assert_eq!(
@@ -816,5 +845,60 @@ mod tests {
         let err = log.relay_event(&evt).unwrap_err();
         assert!(format!("{err}").contains("repeat"), "{err}");
         assert!(log.events().is_empty(), "a refused request is never appended");
+    }
+
+    /// The door judges every body that can carry or touch a kind: a payload
+    /// with no kind, a replacement that is a refused kind or has no kind, and a
+    /// replace or redact aimed at a lifecycle event already in the log.
+    #[test]
+    fn a_brain_cannot_get_a_refused_kind_through_a_mutation_or_a_kindless_payload() {
+        use crate::proto::gait::log::v1::{Payload, Redact, Replace};
+        let log = SessionLog::ephemeral(vec![]);
+        let relayed = |body| log.relay_event(&envelope_mint(body));
+        let replace_with = |kind: Option<payload::Kind>, target: &str| {
+            event::Body::Replace(Replace {
+                target: target.to_string(),
+                replacement: Some(Payload { kind }),
+                reason: None,
+            })
+        };
+        // A payload with no kind (an unknown oneof prost dropped).
+        let err = relayed(event::Body::Payload(Payload { kind: None })).unwrap_err();
+        assert!(format!("{err}").contains("no payload kind"), "{err}");
+        // A replacement whose kind is refused, or has none.
+        for (name, body) in spine_or_door_owned_kinds() {
+            let event::Body::Payload(p) = body else { panic!("{name} is a payload") };
+            let err = relayed(replace_with(p.kind, "anything")).unwrap_err();
+            assert!(format!("{err}").contains(name), "a replacement of {name}: {err}");
+        }
+        assert!(relayed(replace_with(None, "anything")).is_err());
+        assert!(
+            relayed(event::Body::Replace(Replace {
+                target: "anything".into(),
+                replacement: None,
+                reason: None,
+            }))
+            .is_err(),
+            "a replace with no replacement has no kind"
+        );
+        // A rewrite or redaction of a lifecycle event already in the log.
+        let spine_event = envelope_mint(crate::proto::events::run_complete(
+            crate::proto::gait::log::v1::RunComplete::default(),
+        ));
+        let ephemeral_with_close = SessionLog::ephemeral(vec![spine_event.clone()]);
+        let hide = event::Body::Redact(Redact {
+            target: spine_event.id.clone(),
+            reason: None,
+        });
+        let err = ephemeral_with_close.relay_event(&envelope_mint(hide)).unwrap_err();
+        assert!(format!("{err}").contains("RunComplete"), "{err}");
+        let rewrite = replace_with(
+            Some(payload::Kind::UserText(Default::default())),
+            &spine_event.id,
+        );
+        let err = ephemeral_with_close.relay_event(&envelope_mint(rewrite)).unwrap_err();
+        assert!(format!("{err}").contains("RunComplete"), "{err}");
+        assert_eq!(ephemeral_with_close.events().len(), 1, "nothing was appended");
+        assert!(log.events().is_empty(), "nothing was appended");
     }
 }
