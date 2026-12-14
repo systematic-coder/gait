@@ -21,14 +21,131 @@ use crate::proto::gait::log::v1::{event, payload, Event};
 use crate::proto::wire;
 use crate::session::SessionLock;
 
-/// True for the three events that close a run.
-fn is_run_closing(evt: &Event) -> bool {
-    matches!(
-        crate::turn::event_kind(evt),
-        Some(payload::Kind::RunComplete(_))
-            | Some(payload::Kind::RunCancelled(_))
-            | Some(payload::Kind::RunFailed(_))
-    )
+/// True for the kinds a brain may relay through the door. One arm per
+/// `payload::Kind` variant, no wildcard: a new proto kind fails to compile
+/// until someone decides which side of the door it lives on.
+///
+/// Refused are the kinds the spine mints with `append_body` (the run/turn
+/// lifecycle) and the kinds an *answer door* owns (the replies a human or an
+/// answering client authors). Allowed is everything a brain really mints —
+/// tool traffic, assistant/thinking text, the three request kinds, errors,
+/// hooks, sandbox/classify records, LLM call records, summary, context status,
+/// cwd, toggle, inject, and the kinds no emit site pins to the spine
+/// (Agent, AgentUpdate, Inference, Mode, Registry, MessageAccept,
+/// IncomingMessage, the Process* trio, the two convergences, Raw, the sandbox
+/// whitelist/denial records and PermissionDenied) — an unknown owner is
+/// allowed, never guessed away.
+fn brain_may_relay(kind: &payload::Kind) -> bool {
+    use payload::Kind;
+    match kind {
+        // The spine's run/turn lifecycle door: `append_body` owns these.
+        Kind::SessionStart(_)
+        | Kind::RunStart(_)
+        | Kind::TurnStart(_)
+        | Kind::TurnResult(_)
+        | Kind::RunComplete(_)
+        | Kind::RunCancelled(_)
+        | Kind::RunFailed(_) => false,
+        // The answer doors: a reply is the replier's decision, not the brain's.
+        Kind::PermissionsReply(_)
+        | Kind::ClarifyReply(_)
+        | Kind::InformReply(_)
+        | Kind::SandboxUnlockReply(_) => false,
+        // Everything a brain mints.
+        Kind::Agent(_)
+        | Kind::UserText(_)
+        | Kind::AssistantText(_)
+        | Kind::ToolCall(_)
+        | Kind::ToolResult(_)
+        | Kind::Clarify(_)
+        | Kind::ClarifyConvergence(_)
+        | Kind::Inform(_)
+        | Kind::InformConvergence(_)
+        | Kind::Permissions(_)
+        | Kind::AgentUpdate(_)
+        | Kind::Summary(_)
+        | Kind::Error(_)
+        | Kind::Raw(_)
+        | Kind::SandboxApplied(_)
+        | Kind::HookRun(_)
+        | Kind::Cwd(_)
+        | Kind::Toggle(_)
+        | Kind::Inference(_)
+        | Kind::CancellationSignal(_)
+        | Kind::Inject(_)
+        | Kind::ContextStatus(_)
+        | Kind::ThinkingBlock(_)
+        | Kind::SandboxUnlock(_)
+        | Kind::ProcessStart(_)
+        | Kind::ProcessStop(_)
+        | Kind::ProcessUpdate(_)
+        | Kind::Registry(_)
+        | Kind::Mode(_)
+        | Kind::SandboxWhitelistMatch(_)
+        | Kind::SandboxDenied(_)
+        | Kind::PermissionDenied(_)
+        | Kind::LlmCallStarted(_)
+        | Kind::LlmCallCompleted(_)
+        | Kind::MessageAccept(_)
+        | Kind::ClassifyDecision(_)
+        | Kind::IncomingMessage(_) => true,
+    }
+}
+
+/// The proto variant name of a payload kind, for refusal messages. Also a
+/// wildcard-free match, so a new kind cannot slip in unnamed.
+fn kind_name(kind: &payload::Kind) -> &'static str {
+    use payload::Kind;
+    match kind {
+        Kind::SessionStart(_) => "SessionStart",
+        Kind::Agent(_) => "Agent",
+        Kind::UserText(_) => "UserText",
+        Kind::AssistantText(_) => "AssistantText",
+        Kind::ToolCall(_) => "ToolCall",
+        Kind::ToolResult(_) => "ToolResult",
+        Kind::Clarify(_) => "Clarify",
+        Kind::ClarifyReply(_) => "ClarifyReply",
+        Kind::ClarifyConvergence(_) => "ClarifyConvergence",
+        Kind::Inform(_) => "Inform",
+        Kind::InformReply(_) => "InformReply",
+        Kind::InformConvergence(_) => "InformConvergence",
+        Kind::Permissions(_) => "Permissions",
+        Kind::PermissionsReply(_) => "PermissionsReply",
+        Kind::AgentUpdate(_) => "AgentUpdate",
+        Kind::Summary(_) => "Summary",
+        Kind::Error(_) => "Error",
+        Kind::Raw(_) => "RawEvent",
+        Kind::SandboxApplied(_) => "SandboxApplied",
+        Kind::HookRun(_) => "HookRun",
+        Kind::Cwd(_) => "Cwd",
+        Kind::Toggle(_) => "Toggle",
+        Kind::Inference(_) => "Inference",
+        Kind::CancellationSignal(_) => "CancellationSignal",
+        Kind::Inject(_) => "Inject",
+        Kind::ContextStatus(_) => "ContextStatus",
+        Kind::ThinkingBlock(_) => "ThinkingBlock",
+        Kind::SandboxUnlock(_) => "SandboxUnlock",
+        Kind::SandboxUnlockReply(_) => "SandboxUnlockReply",
+        Kind::ProcessStart(_) => "ProcessStart",
+        Kind::ProcessStop(_) => "ProcessStop",
+        Kind::ProcessUpdate(_) => "ProcessUpdate",
+        Kind::Registry(_) => "Registry",
+        Kind::Mode(_) => "Mode",
+        Kind::SandboxWhitelistMatch(_) => "SandboxWhitelistMatch",
+        Kind::SandboxDenied(_) => "SandboxDenied",
+        Kind::PermissionDenied(_) => "PermissionDenied",
+        Kind::LlmCallStarted(_) => "LlmCallStarted",
+        Kind::LlmCallCompleted(_) => "LlmCallCompleted",
+        Kind::MessageAccept(_) => "MessageAccept",
+        Kind::RunStart(_) => "RunStart",
+        Kind::TurnStart(_) => "TurnStart",
+        Kind::TurnResult(_) => "TurnResult",
+        Kind::RunComplete(_) => "RunComplete",
+        Kind::RunCancelled(_) => "RunCancelled",
+        Kind::RunFailed(_) => "RunFailed",
+        Kind::ClassifyDecision(_) => "ClassifyDecision",
+        Kind::IncomingMessage(_) => "IncomingMessage",
+    }
 }
 
 pub(crate) enum SessionLog {
@@ -78,11 +195,21 @@ impl SessionLog {
     /// Append a brain-minted event, preserving its id (re-stamps seq/parents in the
     /// persistent case; pushes verbatim in memory).
     ///
-    /// A run-closing event (RunComplete, RunCancelled, RunFailed) is refused: only
-    /// the spine's close door writes those, and a brain must not end a run.
+    /// The door is an allow-list ([`brain_may_relay`]): a kind the spine or an
+    /// answer door owns — the run/turn lifecycle, the `*Reply` kinds — is
+    /// refused by name and never reaches the log. A brain must not end a run,
+    /// open a turn, or answer a request on the human's behalf.
+    ///
+    /// An event whose body carries no payload kind (a `Replace` rewrite, or a
+    /// `Redact`) has no kind to judge: it stays allowed, as before.
     pub(crate) fn relay_event(&self, evt: &Event) -> anyhow::Result<Event> {
-        if is_run_closing(evt) {
-            anyhow::bail!("a brain cannot close a run: refused a run-closing event");
+        if let Some(kind) = crate::turn::event_kind(evt) {
+            if !brain_may_relay(&kind) {
+                anyhow::bail!(
+                    "a brain cannot relay a spine- or door-owned event: refused a {} event",
+                    kind_name(&kind)
+                );
+            }
         }
         if let Some(body) = &evt.body {
             Self::refuse_repeated_item_ids(body)?;
@@ -294,29 +421,247 @@ mod tests {
         assert!(matches!(log, SessionLog::Ephemeral { .. }));
     }
 
-    #[test]
-    fn a_brain_cannot_relay_a_run_closing_event() {
+    /// The kinds the spine writes with `append_body` (run/turn lifecycle) and the
+    /// kinds an answering door writes (`*Reply`): a brain may not relay any of
+    /// them. Each pair is (variant name, a body of that kind).
+    fn spine_or_door_owned_kinds() -> Vec<(&'static str, event::Body)> {
         use crate::proto::gait::log::v1 as pb;
+        vec![
+            (
+                "SessionStart",
+                crate::proto::events::session_start("s1234567".into(), None, None, false),
+            ),
+            (
+                "RunStart",
+                crate::proto::events::run_start(pb::RunStart::default()),
+            ),
+            (
+                "TurnStart",
+                crate::proto::events::turn_start(pb::TurnStart::default()),
+            ),
+            (
+                "TurnResult",
+                crate::proto::events::turn_result(pb::TurnResult::default()),
+            ),
+            (
+                "RunComplete",
+                crate::proto::events::run_complete(pb::RunComplete::default()),
+            ),
+            (
+                "RunCancelled",
+                crate::proto::events::run_cancelled(pb::RunCancelled::default()),
+            ),
+            (
+                "RunFailed",
+                crate::proto::events::run_failed(pb::RunFailed::default()),
+            ),
+            (
+                "PermissionsReply",
+                crate::proto::events::permissions_reply(&[]),
+            ),
+            ("ClarifyReply", crate::proto::events::clarify_reply(&[])),
+            ("InformReply", crate::proto::events::inform_reply(&[])),
+            (
+                "SandboxUnlockReply",
+                crate::proto::events::sandbox_unlock_reply(&[]),
+            ),
+        ]
+    }
+
+    /// Every kind a brain mints and has the spine relay: (variant name, body).
+    fn brain_minted_kinds() -> Vec<(&'static str, event::Body)> {
+        use crate::proto::gait::log::v1 as pb;
+        let k = |kind| crate::proto::wire::body(kind);
+        vec![
+            ("Agent", k(payload::Kind::Agent(pb::Agent::default()))),
+            ("UserText", crate::proto::events::user_text("hi".into())),
+            (
+                "AssistantText",
+                crate::proto::events::assistant_text("hello".into()),
+            ),
+            (
+                "ToolCall",
+                crate::proto::events::tool_call(
+                    "c1".into(),
+                    "read".into(),
+                    &serde_json::json!({}),
+                ),
+            ),
+            (
+                "ToolResult",
+                crate::proto::events::tool_result("c1".into(), "ok".into(), None, None),
+            ),
+            ("Clarify", k(payload::Kind::Clarify(pb::Clarify::default()))),
+            (
+                "ClarifyConvergence",
+                k(payload::Kind::ClarifyConvergence(
+                    pb::ClarifyConvergence::default(),
+                )),
+            ),
+            ("Inform", k(payload::Kind::Inform(pb::Inform::default()))),
+            (
+                "InformConvergence",
+                k(payload::Kind::InformConvergence(
+                    pb::InformConvergence::default(),
+                )),
+            ),
+            (
+                "Permissions",
+                k(payload::Kind::Permissions(pb::Permissions::default())),
+            ),
+            (
+                "AgentUpdate",
+                k(payload::Kind::AgentUpdate(pb::AgentUpdate::default())),
+            ),
+            ("Summary", k(payload::Kind::Summary(pb::Summary::default()))),
+            (
+                "Error",
+                crate::proto::events::error("boom".into(), "llm"),
+            ),
+            ("Raw", k(payload::Kind::Raw(pb::RawEvent::default()))),
+            (
+                "SandboxApplied",
+                k(payload::Kind::SandboxApplied(pb::SandboxApplied::default())),
+            ),
+            (
+                "HookRun",
+                k(payload::Kind::HookRun(pb::HookRun::default())),
+            ),
+            ("Cwd", crate::proto::events::cwd("/code")),
+            (
+                "Toggle",
+                k(payload::Kind::Toggle(pb::Toggle::default())),
+            ),
+            (
+                "Inference",
+                k(payload::Kind::Inference(pb::Inference::default())),
+            ),
+            (
+                "CancellationSignal",
+                crate::proto::events::cancellation_signal(None),
+            ),
+            ("Inject", crate::proto::events::inject("user", "ctx".into())),
+            (
+                "ContextStatus",
+                k(payload::Kind::ContextStatus(pb::ContextStatus::default())),
+            ),
+            (
+                "ThinkingBlock",
+                crate::proto::events::thinking_block("hmm".into(), String::new()),
+            ),
+            (
+                "SandboxUnlock",
+                crate::proto::events::sandbox_unlock(&[]),
+            ),
+            (
+                "ProcessStart",
+                k(payload::Kind::ProcessStart(pb::ProcessStart::default())),
+            ),
+            (
+                "ProcessStop",
+                k(payload::Kind::ProcessStop(pb::ProcessStop::default())),
+            ),
+            (
+                "ProcessUpdate",
+                k(payload::Kind::ProcessUpdate(pb::ProcessUpdate::default())),
+            ),
+            (
+                "Registry",
+                k(payload::Kind::Registry(pb::Registry::default())),
+            ),
+            ("Mode", k(payload::Kind::Mode(pb::Mode::default()))),
+            (
+                "SandboxWhitelistMatch",
+                k(payload::Kind::SandboxWhitelistMatch(
+                    pb::SandboxWhitelistMatch::default(),
+                )),
+            ),
+            (
+                "SandboxDenied",
+                k(payload::Kind::SandboxDenied(pb::SandboxDenied::default())),
+            ),
+            (
+                "PermissionDenied",
+                k(payload::Kind::PermissionDenied(
+                    pb::PermissionDenied::default(),
+                )),
+            ),
+            (
+                "LlmCallStarted",
+                crate::proto::events::llm_call_started("m".into()),
+            ),
+            (
+                "LlmCallCompleted",
+                k(payload::Kind::LlmCallCompleted(
+                    pb::LlmCallCompleted::default(),
+                )),
+            ),
+            (
+                "MessageAccept",
+                k(payload::Kind::MessageAccept(pb::MessageAccept::default())),
+            ),
+            (
+                "ClassifyDecision",
+                k(payload::Kind::ClassifyDecision(
+                    pb::ClassifyDecision::default(),
+                )),
+            ),
+            (
+                "IncomingMessage",
+                crate::proto::events::incoming_message("from elsewhere".into()),
+            ),
+        ]
+    }
+
+    /// The relay door is an allow-list: every spine- or door-owned kind is
+    /// refused BY NAME and nothing reaches the log.
+    #[test]
+    fn a_brain_cannot_relay_a_spine_or_door_owned_kind() {
         let gait_dir = TempDir::new().unwrap();
         std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "rc1")).unwrap();
         let log = SessionLog::open(gait_dir.path(), "rc1").unwrap();
-        let bodies = [
-            crate::proto::events::run_complete(pb::RunComplete::default()),
-            crate::proto::events::run_cancelled(pb::RunCancelled::default()),
-            crate::proto::events::run_failed(pb::RunFailed::default()),
-        ];
-        for body in bodies {
+        for (name, body) in spine_or_door_owned_kinds() {
             let err = log.relay_event(&envelope_mint(body)).unwrap_err();
-            assert!(format!("{err}").contains("cannot close a run"), "{err}");
+            let text = format!("{err}");
+            assert!(text.contains(name), "the refusal must name {name}: {text}");
+            assert!(
+                log.events().is_empty(),
+                "a refused {name} is never appended"
+            );
         }
-        assert!(log.events().is_empty(), "a refused event is never appended");
+        // The ephemeral log holds the same door.
         let ephemeral = SessionLog::ephemeral(vec![]);
-        let body = crate::proto::events::run_complete(pb::RunComplete::default());
-        assert!(ephemeral.relay_event(&envelope_mint(body)).is_err());
-        assert!(ephemeral.events().is_empty());
+        for (name, body) in spine_or_door_owned_kinds() {
+            assert!(
+                ephemeral.relay_event(&envelope_mint(body)).is_err(),
+                "an ephemeral log refuses {name} too"
+            );
+            assert!(
+                ephemeral.events().is_empty(),
+                "a refused {name} is never appended in memory"
+            );
+        }
+        // Everything else still relays.
         log.relay_event(&envelope_mint(crate::proto::events::user_text("ok".into())))
             .unwrap();
         assert_eq!(log.events().len(), 1, "other events still relay");
+    }
+
+    /// Every kind the brain really mints passes the door and is appended.
+    #[test]
+    fn a_brain_can_relay_every_kind_it_mints() {
+        let log = SessionLog::ephemeral(vec![]);
+        let mut appended = 0;
+        for (name, body) in brain_minted_kinds() {
+            log.relay_event(&envelope_mint(body))
+                .unwrap_or_else(|error| panic!("{name} must relay: {error}"));
+            appended += 1;
+            assert_eq!(
+                log.events().len(),
+                appended,
+                "{name} must be appended to the log"
+            );
+        }
     }
 
     #[test]
