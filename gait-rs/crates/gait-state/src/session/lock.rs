@@ -130,6 +130,22 @@ mod tests {
     use super::{AlreadyRunning, SessionLock};
     use tempfile::TempDir;
 
+    /// True once nothing holds the lock. A lock this process just released can
+    /// still read as held for a moment: another test thread that forks a child
+    /// at that instant gives the child a copy of the open lock descriptor until
+    /// the child's `exec` closes it, and the kernel lock lives as long as any
+    /// copy. So a test that releases a lock waits on the condition, not on a
+    /// single look.
+    fn is_free_soon(dir: &std::path::Path) -> bool {
+        for _ in 0..200 {
+            if !SessionLock::is_running(dir) {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
     #[test]
     fn is_running_false_when_no_lock() {
         let dir = TempDir::new().unwrap();
@@ -163,7 +179,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let first = SessionLock::acquire(dir.path()).unwrap();
         drop(first);
-        assert!(!SessionLock::is_running(dir.path()));
+        assert!(is_free_soon(dir.path()));
         assert!(dir.path().join("lock").exists(), "the file is never deleted");
         assert!(SessionLock::acquire(dir.path()).is_ok());
     }
@@ -222,7 +238,7 @@ mod tests {
         drop(proof);
         assert!(SessionLock::is_running(dir.path()));
         drop(owner);
-        assert!(!SessionLock::is_running(dir.path()));
+        assert!(is_free_soon(dir.path()));
         assert!(SessionLock::assume_held(dir.path()).is_err());
     }
 }
