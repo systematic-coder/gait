@@ -58,8 +58,9 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
     init_git_repo(tmp.path());
     let pid_file = tmp.path().join("SIGNAL_GRANDCHILD_PID");
     let script = serde_json::to_string(&format!(
-        "sleep 600 & echo $! > '{}'; wait",
-        pid_file.display()
+        "if [ -e '{done}' ]; then echo again; exit 0; fi; sleep 600 & echo $! > '{pid}'; wait",
+        done = tmp.path().join("RERUN_OK").display(),
+        pid = pid_file.display()
     ))
     .unwrap();
     let source = format!(
@@ -138,16 +139,8 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         "the stopped shell's background process (pid {pid}) must be gone"
     );
     // `workflow continue` of the same run re-runs the stopped step.
-    let again = serde_json::to_string("echo again").unwrap();
-    let source = format!(
-        r#"
-        await gait.wf.config({{ name: "t" }});
-        const r = await gait.wf.shell({{ id: "long", script: {again}, onFail: "continue" }});
-        if (r.output !== "again") throw new Error("the stopped step was replayed, not re-run: " + JSON.stringify(r));
-    "#
-    );
+    std::fs::write(tmp.path().join("RERUN_OK"), "").unwrap();
     let script_path = tmp.path().join("wf.js");
-    std::fs::write(&script_path, source).unwrap();
     let mut sink = gait_core::embed::CliSink::stdio(true);
     let mut observer = gait_workflow::observer::NullObserver;
     let resumed = run_script(
@@ -168,6 +161,17 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
     assert!(
         matches!(resumed, Ok(gait_workflow::outcome::WorkflowOutcome::Completed)),
         "continuing a stopped run re-runs the stopped step: {resumed:?}"
+    );
+    let events = WorkflowRunLog::open(&tmp.path().join("workflow-runs"), "signal-stop-001")
+        .unwrap()
+        .read_events()
+        .unwrap();
+    assert!(
+        events.iter().any(|e| matches!(
+            &e.kind,
+            Some(workflow_event::Kind::NodeComplete(nc)) if nc.node_id == "long" && nc.output == "again"
+        )),
+        "the re-run of the stopped step is what the log now holds"
     );
     // The stop above set the latch; run its follow-up here, in the same test, so no
     // other test of this program registers a step while it is set.
