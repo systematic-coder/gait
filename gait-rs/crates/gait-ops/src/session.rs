@@ -976,6 +976,56 @@ pub fn classify_one(gait_dir: &Path, id: &str) -> anyhow::Result<Verdict> {
     }
 }
 
+/// What acting on one named session came to. A caller must say what it does
+/// with a refusal: success is only `Done`.
+#[must_use]
+#[derive(Debug, PartialEq, Eq)]
+pub enum OneOutcome {
+    /// The session was persisted or discarded (a session with nothing on disk
+    /// counts: there was nothing to do).
+    Done,
+    /// Nothing was done, and why: the session is awaiting an answer, running,
+    /// unreadable, or the act itself failed.
+    Refused(String),
+}
+
+/// Persist or discard exactly one session, and report whether it happened.
+/// The single door for `session/close` and `session/delete`: it classifies the
+/// session, acts under the lock (which re-checks the state), and turns the
+/// bulk outcome into `Done` or `Refused` so that no caller can report success
+/// for a session that was skipped or failed under the lock.
+pub fn act_on_one(gait_dir: &Path, id: &str, verb: BulkVerb) -> anyhow::Result<OneOutcome> {
+    match classify_one(gait_dir, id)? {
+        Verdict::Skipped(why) => Ok(OneOutcome::Refused(why)),
+        Verdict::Eligible => {
+            let plan = BulkPlan {
+                verb,
+                eligible: vec![id.to_string()],
+                skipped: Vec::new(),
+            };
+            // One session: not a bulk operation, so `force` is not needed.
+            let outcome = bulk_act(gait_dir, &plan, /* confirmed */ true, /* force */ true)?;
+            Ok(refusal_of(&outcome))
+        }
+    }
+}
+
+/// `Done` if the act loop acted on a session; otherwise the first reason it
+/// did not (a failure before a skip), or a plain statement that nothing was
+/// done.
+fn refusal_of(outcome: &BulkOutcome) -> OneOutcome {
+    if !outcome.acted.is_empty() {
+        return OneOutcome::Done;
+    }
+    let why = outcome
+        .failed
+        .first()
+        .or_else(|| outcome.skipped.first())
+        .map(|(_, why)| why.clone())
+        .unwrap_or_else(|| "nothing was done".to_string());
+    OneOutcome::Refused(why)
+}
+
 /// The skip reason for a session whose log could not be classified.
 fn unreadable_reason(e: &anyhow::Error) -> String {
     let code = coded_error::facts_anyhow(e).code;
@@ -1673,6 +1723,76 @@ mod tests {
             !gait_state::session::live::worktree_dir(ws.path(), "srecheck3").exists(),
             "an idle session is still discarded"
         );
+    }
+
+    fn outcome_of(
+        acted: &[&str],
+        skipped: &[(&str, &str)],
+        failed: &[(&str, &str)],
+    ) -> BulkOutcome {
+        let own = |pairs: &[(&str, &str)]| {
+            pairs
+                .iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>()
+        };
+        BulkOutcome {
+            verb: BulkVerb::Persist,
+            eligible: vec!["s1".to_string()],
+            skipped: own(skipped),
+            acted: acted.iter().map(|a| a.to_string()).collect(),
+            failed: own(failed),
+            warnings: vec![],
+        }
+    }
+
+    #[test]
+    fn an_outcome_that_acted_on_nothing_is_a_refusal_with_its_reason() {
+        assert_eq!(refusal_of(&outcome_of(&["s1"], &[], &[])), OneOutcome::Done);
+        assert_eq!(
+            refusal_of(&outcome_of(&[], &[("s1", "awaiting-permission")], &[])),
+            OneOutcome::Refused("awaiting-permission".to_string())
+        );
+        assert_eq!(
+            refusal_of(&outcome_of(&[], &[], &[("s1", "started running")])),
+            OneOutcome::Refused("started running".to_string())
+        );
+        assert_eq!(
+            refusal_of(&outcome_of(&[], &[], &[])),
+            OneOutcome::Refused("nothing was done".to_string())
+        );
+    }
+
+    #[test]
+    fn act_on_one_refuses_a_session_awaiting_permission_and_acts_on_an_idle_one() {
+        for verb in [BulkVerb::Discard, BulkVerb::Persist] {
+            let ws = ws_with_session("sone1");
+            write_empty_log(ws.path(), "sone1");
+            Repos::production()
+                .traces
+                .create_session_worktree(ws.path(), "sone2")
+                .unwrap();
+            write_empty_log(ws.path(), "sone2");
+            gait_state::proto::wire::append(
+                &gait_state::session::live::log_path(ws.path(), "sone1"),
+                gait_state::proto::events::permissions(&[
+                    gait_state::proto::gait::log::v1::PermissionItem {
+                        id: "p1".into(),
+                        cmd: "ls".into(),
+                        ..Default::default()
+                    },
+                ]),
+            )
+            .unwrap();
+            assert_eq!(
+                act_on_one(ws.path(), "sone1", verb).unwrap(),
+                OneOutcome::Refused("awaiting-permission".to_string()),
+                "verb {verb:?}"
+            );
+            assert!(gait_state::session::live::worktree_dir(ws.path(), "sone1").exists());
+            assert_eq!(act_on_one(ws.path(), "sone2", verb).unwrap(), OneOutcome::Done);
+            assert!(!gait_state::session::live::worktree_dir(ws.path(), "sone2").exists());
+        }
     }
 
     #[test]

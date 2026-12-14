@@ -23,26 +23,6 @@ use crate::error::{self, PromptError};
 use crate::session_map::{SessionMap, discover_gait_dir_for_cwd};
 use crate::turn_io::replay_updates;
 
-/// Classify a single session for `verb` via
-/// `gait_ops::session::classify_one`: `Ok(plan)` when `sid` is eligible,
-/// `Err(reason)` (the skip reason) when it is not. Shared by `close_session`
-/// (Persist) and `delete_session` (Discard) so the eligibility logic lives in
-/// one place.
-fn plan_for_one(
-    gait_dir: &Path,
-    sid: &str,
-    verb: BulkVerb,
-) -> anyhow::Result<Result<gait_ops::session::BulkPlan, String>> {
-    match gait_ops::session::classify_one(gait_dir, sid)? {
-        gait_ops::session::Verdict::Eligible => Ok(Ok(gait_ops::session::BulkPlan {
-            verb,
-            eligible: vec![sid.to_string()],
-            skipped: Vec::new(),
-        })),
-        gait_ops::session::Verdict::Skipped(why) => Ok(Err(why)),
-    }
-}
-
 /// Resolve a persisted session against the request's claimed workspace.
 ///
 /// Unlike lifecycle operations carrying only an id, load/resume must prove the
@@ -313,44 +293,15 @@ pub fn close_session(
 }
 
 fn finish_close(gait_dir: &Path, sid: &str) -> anyhow::Result<()> {
-    let plan = plan_for_one(gait_dir, sid, BulkVerb::Persist)?;
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(why) => {
-            return Err(coded_error::into_anyhow(PromptError::CannotClose {
+    match gait_ops::session::act_on_one(gait_dir, sid, BulkVerb::Persist)? {
+        gait_ops::session::OneOutcome::Done => Ok(()),
+        gait_ops::session::OneOutcome::Refused(why) => {
+            Err(coded_error::into_anyhow(PromptError::CannotClose {
                 sid: sid.to_owned(),
                 why,
-            }));
+            }))
         }
-    };
-    let outcome = gait_ops::session::bulk_act(
-        gait_dir, &plan, /* confirmed */ true, /* force */ true,
-    )?;
-    match nothing_done_reason(&outcome) {
-        None => Ok(()),
-        Some(why) => Err(coded_error::into_anyhow(PromptError::CannotClose {
-            sid: sid.to_owned(),
-            why,
-        })),
     }
-}
-
-/// Why a single-session bulk act did nothing, or `None` if it acted. The plan
-/// is a snapshot: under the lock the session may have entered an awaiting
-/// state (it lands in `skipped`) or started running (it lands in `failed`),
-/// and `bulk_act` still returns `Ok`. A caller that reports success without
-/// reading the outcome reports a close or delete that never happened.
-fn nothing_done_reason(outcome: &gait_ops::session::BulkOutcome) -> Option<String> {
-    if !outcome.acted.is_empty() {
-        return None;
-    }
-    let why = outcome
-        .failed
-        .first()
-        .or_else(|| outcome.skipped.first())
-        .map(|(_, why)| why.clone())
-        .unwrap_or_else(|| "nothing was done".to_string());
-    Some(why)
 }
 
 /// `session/delete` — discard (drop `session/<id>` branch, no merge),
@@ -394,28 +345,14 @@ pub fn delete_session(
 }
 
 fn finish_delete(gait_dir: &Path, sid: &str) -> anyhow::Result<()> {
-    let plan = plan_for_one(gait_dir, sid, BulkVerb::Discard)?;
-    let plan = match plan {
-        Ok(plan) => plan,
-        Err(why) => {
-            return Err(coded_error::into_anyhow(PromptError::CannotDelete {
+    match gait_ops::session::act_on_one(gait_dir, sid, BulkVerb::Discard)? {
+        gait_ops::session::OneOutcome::Done => Ok(()),
+        gait_ops::session::OneOutcome::Refused(why) => {
+            Err(coded_error::into_anyhow(PromptError::CannotDelete {
                 sid: sid.to_owned(),
                 why,
-            }));
+            }))
         }
-    };
-    // Single-session discard (this is `session/delete` for one session,
-    // never a bulk operation) — not gated on force, same as bulk_act's
-    // eligible.len() <= 1 exemption.
-    let outcome = gait_ops::session::bulk_act(
-        gait_dir, &plan, /* confirmed */ true, /* force */ true,
-    )?;
-    match nothing_done_reason(&outcome) {
-        None => Ok(()),
-        Some(why) => Err(coded_error::into_anyhow(PromptError::CannotDelete {
-            sid: sid.to_owned(),
-            why,
-        })),
     }
 }
 
@@ -542,44 +479,6 @@ mod tests {
             repo.find_branch("session/sess-lock", git2::BranchType::Local)
                 .is_ok(),
             "the session/<id> branch must survive a refusal"
-        );
-    }
-
-    fn outcome(
-        acted: &[&str],
-        skipped: &[(&str, &str)],
-        failed: &[(&str, &str)],
-    ) -> gait_ops::session::BulkOutcome {
-        let own = |pairs: &[(&str, &str)]| {
-            pairs
-                .iter()
-                .map(|(a, b)| (a.to_string(), b.to_string()))
-                .collect::<Vec<_>>()
-        };
-        gait_ops::session::BulkOutcome {
-            verb: gait_ops::session::BulkVerb::Persist,
-            eligible: vec!["s1".to_string()],
-            skipped: own(skipped),
-            acted: acted.iter().map(|a| a.to_string()).collect(),
-            failed: own(failed),
-            warnings: vec![],
-        }
-    }
-
-    #[test]
-    fn a_close_that_acted_on_nothing_is_refused_with_the_reason() {
-        assert_eq!(nothing_done_reason(&outcome(&["s1"], &[], &[])), None);
-        assert_eq!(
-            nothing_done_reason(&outcome(&[], &[("s1", "awaiting-permission")], &[])),
-            Some("awaiting-permission".to_string())
-        );
-        assert_eq!(
-            nothing_done_reason(&outcome(&[], &[], &[("s1", "started running")])),
-            Some("started running".to_string())
-        );
-        assert_eq!(
-            nothing_done_reason(&outcome(&[], &[], &[])),
-            Some("nothing was done".to_string())
         );
     }
 }
