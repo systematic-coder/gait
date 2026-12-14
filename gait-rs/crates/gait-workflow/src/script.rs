@@ -243,7 +243,14 @@ pub async fn run_script(
     };
     std::fs::create_dir_all(&run_dir)?;
     // The run lock is held until run_script returns (dropped at function end).
-    let _run_lock = gait_core::session::SessionLock::acquire(&run_dir)?;
+    // Acquiring it retries a busy lock with a blocking sleep, so it runs on the
+    // blocking pool rather than a runtime thread; the guard is `Send`.
+    let lock_dir = run_dir.clone();
+    let _run_lock = tokio::task::spawn_blocking(move || {
+        gait_core::session::SessionLock::acquire(&lock_dir)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
     let (run_log, script, args, journal, workflow_complete) = if run_dir.join("log.jsonl").exists()
     {
         let run_log = WorkflowRunLog::open(&workflow_runs_dir, &run_id)?;

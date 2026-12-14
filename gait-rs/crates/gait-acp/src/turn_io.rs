@@ -705,6 +705,20 @@ impl AcpTurnSource {
 
 /// A transport failure while waiting for the client's answer: the turn is
 /// abandoned, and the failure is recorded with its code.
+/// Runs a blocking op (one that may take the session lock, which retries a
+/// busy lock with a blocking sleep) on the blocking pool instead of a runtime
+/// thread, and awaits its result.
+async fn in_blocking<T, F>(f: F) -> anyhow::Result<T>
+where
+    T: Send + 'static,
+    F: FnOnce() -> anyhow::Result<T> + Send + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(result) => result,
+        Err(e) => Err(anyhow::Error::from(e)),
+    }
+}
+
 /// Awaits an outbound request to the client under `span` (a child of the
 /// running `acp.prompt`), recording the transport failure's code on it.
 async fn client_request<T>(
@@ -882,21 +896,29 @@ impl TurnSource for AcpTurnSource {
                     return None;
                 }
                 let session_dir = gait_state::session::live::worktree_dir(&self.gait_dir, &self.sid);
-                let answered = match gait_state::session::SessionLock::assume_held(&session_dir) {
-                    Ok(lock) => gait_ops::permission::reply_for_items_locked_by_caller(
-                        &self.gait_dir,
-                        &self.sid,
-                        &lock,
-                        items,
-                        choices,
-                    ),
-                    Err(_) => gait_ops::permission::reply_for_items(
-                        &self.gait_dir,
-                        &self.sid,
-                        items,
-                        choices,
-                    ),
-                };
+                let answered =
+                    match gait_state::session::SessionLock::assume_held(&session_dir) {
+                        Ok(lock) => gait_ops::permission::reply_for_items_locked_by_caller(
+                            &self.gait_dir,
+                            &self.sid,
+                            &lock,
+                            items,
+                            choices,
+                        ),
+                        // No live turn of this process holds the lock: the
+                        // locking door may sleep on a busy lock, so it runs
+                        // off the runtime thread.
+                        Err(_) => {
+                            let gait_dir = self.gait_dir.clone();
+                            let sid = self.sid.clone();
+                            in_blocking(move || {
+                                gait_ops::permission::reply_for_items(
+                                    &gait_dir, &sid, items, choices,
+                                )
+                            })
+                            .await
+                        }
+                    };
                 match answered {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -919,7 +941,11 @@ impl TurnSource for AcpTurnSource {
                 // A parked turn holds the session lock in this process, so
                 // route via `reply_auto` to the lock-proofed body instead of
                 // the locking door (which would self-conflict).
-                match gait_ops::interaction::reply_auto(&self.gait_dir, &self.sid, answer) {
+                let gait_dir = self.gait_dir.clone();
+                let sid = self.sid.clone();
+                match in_blocking(move || gait_ops::interaction::reply_auto(&gait_dir, &sid, answer))
+                    .await
+                {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }
@@ -939,7 +965,11 @@ impl TurnSource for AcpTurnSource {
                     return None;
                 };
                 // Same parked-turn lock as the clarify arm above.
-                match gait_ops::interaction::reply_auto(&self.gait_dir, &self.sid, answer) {
+                let gait_dir = self.gait_dir.clone();
+                let sid = self.sid.clone();
+                match in_blocking(move || gait_ops::interaction::reply_auto(&gait_dir, &sid, answer))
+                    .await
+                {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }
@@ -958,13 +988,14 @@ impl TurnSource for AcpTurnSource {
                 // only); a single item decodes to the chosen listed resource.
                 let choices = unlock_choice.map(|c| vec![c]).unwrap_or_default();
                 // Same parked-turn lock: route via `unlock_auto`.
-                match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
+                let params = gait_ops::permission::UnlockParams {
                     gait_dir: self.gait_dir.clone(),
                     session_id: self.sid.clone(),
                     scope,
                     agent: None,
                     choices,
-                }) {
+                };
+                match in_blocking(move || gait_ops::permission::unlock_auto(params)).await {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
                 }
