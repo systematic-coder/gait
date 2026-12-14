@@ -2,7 +2,7 @@
 //! thread: `SessionLock::acquire` retries a busy lock with a blocking sleep.
 //! Such a call, made from an `async fn` or an `async` block, must sit inside
 //! the arguments of `in_blocking(`, `spawn_blocking(`, `undo_off_thread(` or
-//! `block_in_place(`.
+//! `block_in_place(`, or in the closure of `thread::spawn(`.
 //!
 //! A source check, because a test of one site cannot notice that another site
 //! was reverted. It follows braces and parentheses, not lines. It cannot
@@ -155,7 +155,7 @@ fn violations(source: &str) -> Vec<(usize, String)> {
     let mut found = Vec::new();
     // (kind, position of its `{`) and (callee name, position of its `(`).
     let mut blocks: Vec<(Block, usize)> = Vec::new();
-    let mut parens: Vec<(String, usize)> = Vec::new();
+    let mut parens: Vec<(String, String, usize)> = Vec::new();
     let mut header_start = 0;
     let mut brackets = 0usize;
     for (i, ch) in code.char_indices() {
@@ -186,7 +186,7 @@ fn violations(source: &str) -> Vec<(usize, String)> {
             // that were opened after the innermost block (`[u8; 4]`, a call's arguments).
             ';' if brackets == 0
                 && match (parens.last(), blocks.last()) {
-                    (Some((_, paren_at)), Some((_, block_at))) => block_at > paren_at,
+                    (Some((_, _, paren_at)), Some((_, block_at))) => block_at > paren_at,
                     (Some(_), None) => false,
                     (None, _) => true,
                 } =>
@@ -195,7 +195,11 @@ fn violations(source: &str) -> Vec<(usize, String)> {
             }
             '(' => {
                 let callee = ident_before(&code, i);
-                parens.push((callee.rsplit("::").next().unwrap_or(callee).to_string(), i));
+                parens.push((
+                    callee.rsplit("::").next().unwrap_or(callee).to_string(),
+                    callee.to_string(),
+                    i,
+                ));
             }
             ')' => {
                 parens.pop();
@@ -220,9 +224,10 @@ fn violations(source: &str) -> Vec<(usize, String)> {
         if kind == Block::Fn {
             continue;
         }
-        let wrapped = parens
-            .iter()
-            .any(|(callee, at)| *at > open && OFF_THREAD.contains(&callee.as_str()));
+        // `thread::spawn(` starts an OS thread: not a runtime thread either.
+        let wrapped = parens.iter().any(|(short, full, at)| {
+            *at > open && (OFF_THREAD.contains(&short.as_str()) || full.ends_with("thread::spawn"))
+        });
         if !wrapped {
             let line = code[..i].matches('\n').count() + 1;
             found.push((line, source.lines().nth(line - 1).unwrap_or("").trim().to_string()));
@@ -314,4 +319,10 @@ fn a_call_with_generic_arguments_is_still_a_call() {
     assert_eq!(violations(bare).len(), 1);
     let wrapped = "async fn f() {\n    spawn_blocking::<_, u8>(move || bulk_act(x));\n}\n";
     assert!(violations(wrapped).is_empty());
+}
+
+#[test]
+fn a_call_in_an_os_thread_closure_is_not_on_the_runtime() {
+    let source = "async fn f() {\n    let join = std::thread::spawn(move || {\n        bulk_act(x);\n    });\n}\n";
+    assert!(violations(source).is_empty());
 }
