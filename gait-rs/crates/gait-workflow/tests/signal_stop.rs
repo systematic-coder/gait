@@ -139,6 +139,8 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         "the stopped shell's background process (pid {pid}) must be gone"
     );
     // `workflow continue` of the same run re-runs the stopped step.
+    // (A new process starts with no stop under way; the test reuses this one.)
+    gait_workflow::live_stop::reset();
     std::fs::write(tmp.path().join("RERUN_OK"), "").unwrap();
     let script_path = tmp.path().join("wf.js");
     let mut sink = gait_core::embed::CliSink::stdio(true);
