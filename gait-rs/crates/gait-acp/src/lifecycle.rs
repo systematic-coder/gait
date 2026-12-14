@@ -472,4 +472,50 @@ mod tests {
         let map = SessionMap::new();
         assert_eq!(gait_dir_for_session(&map, "nope"), None);
     }
+
+    /// `finish_close` (Persist) and `finish_delete` (Discard) both refuse a
+    /// session whose lock another holder owns, and neither touches the session
+    /// folder, its log, or its `session/<id>` branch.
+    #[test]
+    fn finish_close_and_finish_delete_refuse_a_lock_held_elsewhere() {
+        let t = tempfile::TempDir::new().unwrap();
+        let repo = git2::Repository::init(t.path()).unwrap();
+        let mut cfg = repo.config().unwrap();
+        cfg.set_str("user.name", "t").unwrap();
+        cfg.set_str("user.email", "t@t.com").unwrap();
+        let sig = git2::Signature::now("t", "t@t.com").unwrap();
+        let tree_id = repo.index().unwrap().write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+            .unwrap();
+        drop(tree);
+        gait_state::git::Repos::production()
+            .traces
+            .create_session_worktree(t.path(), "sess-lock")
+            .unwrap();
+        let log_path = gait_state::session::live::log_path(t.path(), "sess-lock");
+        std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
+        std::fs::write(&log_path, "").unwrap();
+
+        let worktree = gait_state::session::live::worktree_dir(t.path(), "sess-lock");
+        let _held = gait_state::session::SessionLock::acquire(&worktree).unwrap();
+
+        let close = finish_close(t.path(), "sess-lock").unwrap_err();
+        assert!(
+            close.to_string().contains("running"),
+            "close must refuse a held lock; got: {close}"
+        );
+        let delete = finish_delete(t.path(), "sess-lock").unwrap_err();
+        assert!(
+            delete.to_string().contains("running"),
+            "delete must refuse a held lock; got: {delete}"
+        );
+        assert!(worktree.exists(), "the session folder must survive a refusal");
+        assert!(log_path.exists(), "the session log must survive a refusal");
+        assert!(
+            repo.find_branch("session/sess-lock", git2::BranchType::Local)
+                .is_ok(),
+            "the session/<id> branch must survive a refusal"
+        );
+    }
 }

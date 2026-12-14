@@ -1,16 +1,23 @@
-//! Per-session RAII PID-file lock.
+//! Per-session RAII flock lock.
 //!
 //! A pure path-based file lock: no git handle, no `Repos`. Both the state layer
 //! (session log, completion) and the turn engine reach it here — defining it in
 //! `session/` keeps the dependency direction state←engine.
+//!
+//! The lock is a kernel `flock` on the lock file; the kernel releases it when
+//! the holder dies, so there is no stale-lock detection. The pid written inside
+//! the file is for display only. `flock` is not shared across a host-to-
+//! container bind mount, so a session directory must be locked and used from
+//! one kernel (host or container, never both).
 
 use std::path::{Path, PathBuf};
 
-// ── Session lock (RAII PID file) ─────────────────────────────────────────────
+// ── Session lock (RAII flock on the lock file) ───────────────────────────────
 
 /// Another process holds the session's lock. [`SessionLock::acquire`] returns it
 /// inside its `anyhow::Error`; a caller that treats "busy" differently from an
-/// I/O failure checks for it with `downcast_ref`.
+/// I/O failure checks for it with `downcast_ref`. The `pid` is read from the
+/// lock file for display only — the lock itself is the kernel's `flock`.
 #[derive(Debug, thiserror::Error)]
 #[error("session {dir} is already running (PID {pid})")]
 pub struct AlreadyRunning {

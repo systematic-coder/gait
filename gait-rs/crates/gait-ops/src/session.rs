@@ -673,7 +673,9 @@ pub struct BulkOutcome {
     pub verb: BulkVerb,
     /// The eligible set (snapshot of the plan).
     pub eligible: Vec<String>,
-    /// The skipped set (snapshot of the plan).
+    /// The skipped set: the plan's skipped ids plus any eligible id that the
+    /// post-lock state re-check found no longer idle (e.g. it entered an
+    /// awaiting-* state between the plan and the lock being taken).
     pub skipped: Vec<(String, String)>,
     /// Ids the act loop successfully completed.
     pub acted: Vec<String>,
@@ -782,6 +784,7 @@ pub fn bulk_act(
     let mut acted: Vec<String> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
     let mut warnings: Vec<(String, String)> = Vec::new();
+    let mut skipped: Vec<(String, String)> = plan.skipped.clone();
     for id in &plan.eligible {
         if require_session(gait_dir, id).is_err() {
             // Nothing on disk (a mint-only ACP id): no worktree dir, no log,
@@ -798,6 +801,22 @@ pub fn bulk_act(
                 continue;
             }
         };
+        // The plan's verdict is a snapshot: the session may have entered an
+        // awaiting-* state between `classify_*` and the lock being taken.
+        // Re-check the log state now that we hold the lock — and use the
+        // state-only check, because `is_running` would see our own lock.
+        match classify_state_one(gait_dir, id) {
+            Ok(Verdict::Eligible) => {}
+            Ok(Verdict::Skipped(reason)) => {
+                skipped.push((id.clone(), reason));
+                continue;
+            }
+            Err(e) => {
+                let code = coded_error::facts_anyhow(&e).code;
+                skipped.push((id.clone(), format!("unreadable: {code}")));
+                continue;
+            }
+        }
         let result = match plan.verb {
             BulkVerb::Persist => persist_one(gait_dir, id),
             BulkVerb::Discard => discard_one(gait_dir, id),
@@ -819,7 +838,7 @@ pub fn bulk_act(
     Ok(BulkOutcome {
         verb: plan.verb,
         eligible: plan.eligible.clone(),
-        skipped: plan.skipped.clone(),
+        skipped,
         acted,
         failed,
         warnings,
@@ -945,6 +964,25 @@ pub enum Verdict {
 /// session whose lock is held is `Skipped("running")`, and awaiting-* log
 /// states map to their own skip reasons.
 pub fn classify_one(gait_dir: &Path, id: &str) -> anyhow::Result<Verdict> {
+    match classify_state_one(gait_dir, id)? {
+        Verdict::Eligible => {
+            let path = gait_state::session::live::worktree_dir(gait_dir, id);
+            if path.exists() && gait_state::session::SessionLock::is_running(&path) {
+                Ok(Verdict::Skipped("running".to_string()))
+            } else {
+                Ok(Verdict::Eligible)
+            }
+        }
+        skipped => Ok(skipped),
+    }
+}
+
+/// The state-only half of [`classify_one`]: the verdict from the session dir
+/// and the log's folded `SessionState`, WITHOUT the live-lock check
+/// (`SessionLock::is_running`). A caller that already holds the session lock
+/// must use this, because `is_running` would report the caller's own lock as
+/// busy.
+fn classify_state_one(gait_dir: &Path, id: &str) -> anyhow::Result<Verdict> {
     use gait_state::session::log::{session_state, SessionState};
 
     let path = gait_state::session::live::worktree_dir(gait_dir, id);
@@ -962,13 +1000,7 @@ pub fn classify_one(gait_dir: &Path, id: &str) -> anyhow::Result<Verdict> {
         SessionState::Idle
     };
     Ok(match state {
-        SessionState::Idle => {
-            if gait_state::session::SessionLock::is_running(&path) {
-                Verdict::Skipped("running".to_string())
-            } else {
-                Verdict::Eligible
-            }
-        }
+        SessionState::Idle => Verdict::Eligible,
         SessionState::AwaitingPermission { .. } => {
             Verdict::Skipped("awaiting-permission".to_string())
         }
@@ -1553,6 +1585,90 @@ mod tests {
                 "the untouched session's dir must still exist"
             );
         }
+    }
+
+    /// The plan is a snapshot: a session that was idle when classified but
+    /// received a pending permission request before `bulk_act` took the lock
+    /// must be skipped (with the same skip reason as classification), not
+    /// discarded, and its folder must be left untouched. An idle session in
+    /// the same plan is still acted on.
+    #[test]
+    fn bulk_act_rechecks_state_under_the_lock_and_skips_a_session_awaiting_permission() {
+        for verb in [BulkVerb::Discard, BulkVerb::Persist] {
+            let ws = ws_with_session("srecheck1");
+            write_empty_log(ws.path(), "srecheck1");
+            Repos::production()
+                .traces
+                .create_session_worktree(ws.path(), "srecheck2")
+                .unwrap();
+            write_empty_log(ws.path(), "srecheck2");
+
+            let plan = classify_bulk(ws.path(), verb).unwrap();
+            assert!(
+                plan.eligible.iter().any(|id| id == "srecheck1")
+                    && plan.eligible.iter().any(|id| id == "srecheck2"),
+                "fixture must classify both sessions as eligible"
+            );
+            // Between the plan and the act: a pending permission request
+            // arrives for srecheck1.
+            let log_path = gait_state::session::live::log_path(ws.path(), "srecheck1");
+            gait_state::proto::wire::append(
+                &log_path,
+                gait_state::proto::events::permissions(&[
+                    gait_state::proto::gait::log::v1::PermissionItem {
+                        id: "p1".into(),
+                        cmd: "rm -rf /".into(),
+                        ..Default::default()
+                    },
+                ]),
+            )
+            .unwrap();
+
+            let outcome = bulk_act(ws.path(), &plan, true, true).unwrap();
+            assert_eq!(
+                outcome.acted,
+                vec!["srecheck2".to_string()],
+                "verb {:?}: only the still-idle session is acted on",
+                verb
+            );
+            assert!(outcome.failed.is_empty(), "verb {:?}", verb);
+            assert!(
+                outcome
+                    .skipped
+                    .iter()
+                    .any(|(id, why)| id == "srecheck1" && why == "awaiting-permission"),
+                "verb {:?}: expected skipped awaiting-permission, got {:?}",
+                verb,
+                outcome.skipped
+            );
+            assert!(
+                gait_state::session::live::worktree_dir(ws.path(), "srecheck1").exists(),
+                "verb {:?}: the session folder must be untouched",
+                verb
+            );
+            assert!(session_branch_exists(ws.path(), "srecheck1"));
+            assert!(
+                !gait_state::session::live::worktree_dir(ws.path(), "srecheck2").exists(),
+                "verb {:?}: the idle session was acted on",
+                verb
+            );
+        }
+    }
+
+    /// The post-lock state re-check must not treat the caller's own lock as
+    /// "running": an idle session is still acted on.
+    #[test]
+    fn bulk_act_acts_on_a_session_still_idle_under_the_lock() {
+        let ws = ws_with_session("srecheck3");
+        write_empty_log(ws.path(), "srecheck3");
+        let plan = classify_bulk(ws.path(), BulkVerb::Discard).unwrap();
+        let outcome = bulk_act(ws.path(), &plan, true, true).unwrap();
+        assert_eq!(outcome.acted, vec!["srecheck3".to_string()]);
+        assert!(outcome.failed.is_empty());
+        assert!(
+            !gait_state::session::live::worktree_dir(ws.path(), "srecheck3").exists(),
+            "an idle session is still discarded"
+        );
     }
 
     #[test]

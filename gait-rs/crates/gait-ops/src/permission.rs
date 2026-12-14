@@ -12,11 +12,15 @@ use crate::OpError;
 use coded_error::ResultExt;
 use std::path::{Path, PathBuf};
 
-/// Acquire the session's door lock: the same pid-file lock a live brain turn
+/// Acquire the session's door lock: the same flock lock a live brain turn
 /// holds (`SessionLog::open`), so a door entry point refuses while another
 /// turn or reply is using the session instead of interleaving log appends.
-/// A held lock is a coded `OpError::Conflict`; the caller must not wait or
-/// retry.
+/// The lock is a kernel `flock` on the lock file; the kernel releases it when
+/// the holder dies; the pid written inside the file is for display only.
+/// `flock` is not shared across a host-to-container bind mount, so a session
+/// directory must be locked and used from one kernel (host or container,
+/// never both). A held lock is a coded `OpError::Conflict`; the caller must
+/// not wait or retry.
 pub(crate) fn lock_session(
     gait_dir: &Path,
     session_id: &str,
@@ -30,7 +34,7 @@ pub(crate) fn lock_session(
             "no such session {session_id}"
         ))));
     }
-    // A brand-new session has no worktree yet; the pid file needs its parent.
+    // A brand-new session has no worktree yet; the lock file needs its parent.
     std::fs::create_dir_all(&session_dir)?;
     let session_in_use = || {
         coded_error::into_anyhow(OpError::Conflict(format!(
