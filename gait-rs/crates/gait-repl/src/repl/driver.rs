@@ -1097,14 +1097,16 @@ impl TurnSource for ReplSource {
                     };
                     let arg = arg.to_owned();
                     if arg.is_empty() {
-                        match gait_ops::session::undo(gait_ops::session::UndoParams {
+                        match undo_off_thread(gait_ops::session::UndoParams {
                             gait_dir: self.gait_dir.clone(),
                             session_id: self.session_id.clone(),
                             turn: None,
                             code: false,
                             transcript: false,
                             list: true,
-                        }) {
+                        })
+                        .await
+                        {
                             Ok(outcome) => {
                                 let mut out = String::new();
                                 for t in &outcome.turns {
@@ -1125,14 +1127,16 @@ impl TurnSource for ReplSource {
                         }
                         continue;
                     } else if let Ok(n) = arg.parse::<u32>() {
-                        match gait_ops::session::undo(gait_ops::session::UndoParams {
+                        match undo_off_thread(gait_ops::session::UndoParams {
                             gait_dir: self.gait_dir.clone(),
                             session_id: self.session_id.clone(),
                             turn: Some(n),
                             code,
                             transcript,
                             list: false,
-                        }) {
+                        })
+                        .await
+                        {
                             Ok(_outcome) => {}
                             Err(e) => {
                                 self.shared
@@ -1339,6 +1343,18 @@ fn parse_skill_toggle(line: &str) -> Option<(String, bool)> {
     };
 
     Some((name.to_string(), enabled))
+}
+
+/// `gait_ops::session::undo` takes the session lock, whose `acquire` retries a
+/// busy lock with a blocking sleep: run it on the blocking pool so the REPL's
+/// runtime thread keeps moving.
+async fn undo_off_thread(
+    params: gait_ops::session::UndoParams,
+) -> anyhow::Result<gait_ops::session::UndoOutcome> {
+    match tokio::task::spawn_blocking(move || gait_ops::session::undo(params)).await {
+        Ok(result) => result,
+        Err(e) => Err(anyhow::Error::from(e)),
+    }
 }
 
 /// Drive the `/sh <desc>` one-off: resolve the configured inference snapshot,

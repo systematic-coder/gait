@@ -717,8 +717,6 @@ where
     }
 }
 
-/// A transport failure while waiting for the client's answer: the turn is
-/// abandoned, and the failure is recorded with its code.
 /// Awaits an outbound request to the client under `span` (a child of the
 /// running `acp.prompt`), recording the transport failure's code on it.
 async fn client_request<T>(
