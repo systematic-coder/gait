@@ -101,6 +101,12 @@ impl Tool for StructuredDoneTool {
         &self.parameters
     }
 
+    /// With a caller schema, `result` is that schema as written: gait validates it
+    /// itself, so a provider must not close or loosen it.
+    fn allows_strict_schema(&self) -> bool {
+        self.result_schema.is_none()
+    }
+
     fn permission(&self, _args: &serde_json::Value) -> ToolPermission {
         ToolPermission::Passthrough
     }
@@ -237,5 +243,12 @@ mod tests {
     fn without_a_caller_schema_result_stays_untyped() {
         let tool = StructuredDoneTool::new();
         assert!(tool.parameters()["properties"]["result"].get("type").is_none());
+    }
+
+    #[test]
+    fn a_caller_schema_is_never_rewritten_for_strict_tool_calls() {
+        let open_object = serde_json::json!({ "type": "object" });
+        assert!(!StructuredDoneTool::with_schema(open_object).allows_strict_schema());
+        assert!(StructuredDoneTool::new().allows_strict_schema());
     }
 }

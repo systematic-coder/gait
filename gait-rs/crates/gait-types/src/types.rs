@@ -526,6 +526,15 @@ pub trait Tool: Send + Sync {
         _rec: &dyn Rec,
     ) -> Result<serde_json::Value, ToolError>;
 
+    /// Whether a provider may rewrite this tool's parameter schema for strict
+    /// (constrained) tool calling. A tool whose schema is checked by gait against
+    /// a caller-declared schema says no: strict rewriting closes open objects and
+    /// makes optional fields nullable, so the model would send what the caller's
+    /// own check then refuses.
+    fn allows_strict_schema(&self) -> bool {
+        true
+    }
+
     /// What this tool needs from the sandbox. Drives routing (brain vs hand) and,
     /// in later phases, the per-call seal. Default: brain-side (no world access).
     fn access(&self) -> ToolAccess {

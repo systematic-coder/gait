@@ -372,7 +372,7 @@ impl Provider for OpenAIProvider {
             .iter()
             .map(|t| {
                 let base = t.parameters().clone();
-                let (parameters, strict) = if want_strict {
+                let (parameters, strict) = if want_strict && t.allows_strict_schema() {
                     match crate::strict::to_strict_schema(
                         &base,
                         crate::strict::StrictDialect::OpenAi,

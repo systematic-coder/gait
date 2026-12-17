@@ -179,7 +179,10 @@ impl Provider for AnthropicProvider {
             .map(|t| {
                 let base = t.parameters().clone();
                 let (schema, strict) =
-                    if want_strict && strict_tool_count < MAX_ANTHROPIC_STRICT_TOOLS {
+                    if want_strict
+                        && t.allows_strict_schema()
+                        && strict_tool_count < MAX_ANTHROPIC_STRICT_TOOLS
+                    {
                         match crate::strict::to_strict_schema(
                             &base,
                             crate::strict::StrictDialect::Anthropic,
