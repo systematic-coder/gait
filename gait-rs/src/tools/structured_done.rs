@@ -30,11 +30,24 @@ struct OutputParamsWithResult {
 /// The tool's parameters with `result` typed as the caller's schema, so a model
 /// is told the type it must send. With `result` untyped, some models (DeepSeek)
 /// send an object as a JSON-encoded string, and the retry repeats the string.
-/// `$schema`, `$id` and `title` describe the schema document, not the property,
-/// so they are dropped; `$defs`/`definitions` move to the root so `#/$defs/..`
-/// references in the nested schema still resolve.
-fn parameters_with_result_schema(schema: &Value) -> Value {
-    let mut parameters = crate::tools::make_schema::<OutputParamsWithResult>();
+fn parameters_with_result_schema(schema: &Value) -> anyhow::Result<Value> {
+    nest_result_schema(crate::tools::make_schema::<OutputParamsWithResult>(), schema)
+}
+
+/// Nest `schema` as `properties.result` of `parameters`. `$schema`, `$id` and
+/// `title` describe the schema document, not the property, so they are dropped;
+/// `$defs`/`definitions` move to the root so `#/$defs/..` references still
+/// resolve. A reference to the schema's own root (`#`, `#/properties/..`) would
+/// now resolve against the tool's parameters, and a definitions key the tool
+/// already has would be overwritten, so both are refused.
+fn nest_result_schema(mut parameters: Value, schema: &Value) -> anyhow::Result<Value> {
+    if let Some(reference) = root_reference(schema) {
+        anyhow::bail!(
+            "the result schema has \"$ref\": \"{reference}\", which points into the schema itself; \
+             structured_done nests the schema under `result`, so only `#/$defs/..` and \
+             `#/definitions/..` references are supported"
+        );
+    }
     let mut result = schema.clone();
     let mut defs = serde_json::Map::new();
     if let Some(object) = result.as_object_mut() {
@@ -48,12 +61,34 @@ fn parameters_with_result_schema(schema: &Value) -> Value {
         }
     }
     if let Some(root) = parameters.as_object_mut() {
+        if let Some(key) = defs.keys().find(|key| root.contains_key(*key)) {
+            anyhow::bail!("the result schema has `{key}`, which structured_done's own parameters already use");
+        }
         root.extend(defs);
         if let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) {
             properties.insert("result".to_string(), result);
         }
     }
-    parameters
+    Ok(parameters)
+}
+
+/// The first `"$ref"` string that is local to the schema but not into its
+/// definitions. Only string values count: a property named `$ref` is an object.
+fn root_reference(value: &Value) -> Option<&str> {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(reference)) = map.get("$ref") {
+                let local = reference.starts_with('#');
+                let into_defs = reference.starts_with("#/$defs/") || reference.starts_with("#/definitions/");
+                if local && !into_defs {
+                    return Some(reference);
+                }
+            }
+            map.values().find_map(root_reference)
+        }
+        Value::Array(items) => items.iter().find_map(root_reference),
+        _ => None,
+    }
 }
 
 pub struct StructuredDoneTool {
@@ -76,12 +111,13 @@ impl StructuredDoneTool {
         }
     }
 
-    pub fn with_schema(schema: Value) -> Self {
-        let parameters = parameters_with_result_schema(&schema);
-        Self {
+    /// Refuses a schema that cannot be nested under `result` (see `nest_result_schema`).
+    pub fn with_schema(schema: Value) -> anyhow::Result<Self> {
+        let parameters = parameters_with_result_schema(&schema)?;
+        Ok(Self {
             parameters,
             result_schema: Some(schema),
-        }
+        })
     }
 }
 
@@ -214,7 +250,7 @@ mod tests {
             "properties": { "clean": { "type": "boolean" } },
             "required": ["clean"]
         });
-        let tool = StructuredDoneTool::with_schema(caller);
+        let tool = StructuredDoneTool::with_schema(caller).unwrap();
         let result = &tool.parameters()["properties"]["result"];
         assert_eq!(result["type"], "object");
         assert_eq!(result["properties"]["clean"]["type"], "boolean");
@@ -229,7 +265,7 @@ mod tests {
             "properties": { "item": { "$ref": "#/$defs/item" } },
             "$defs": { "item": { "type": "string" } }
         });
-        let tool = StructuredDoneTool::with_schema(caller);
+        let tool = StructuredDoneTool::with_schema(caller).unwrap();
         let parameters = tool.parameters();
         assert_eq!(parameters["$defs"]["item"]["type"], "string");
         assert!(parameters["properties"]["result"].get("$defs").is_none());
@@ -248,7 +284,56 @@ mod tests {
     #[test]
     fn a_caller_schema_is_never_rewritten_for_strict_tool_calls() {
         let open_object = serde_json::json!({ "type": "object" });
-        assert!(!StructuredDoneTool::with_schema(open_object).allows_strict_schema());
+        assert!(!StructuredDoneTool::with_schema(open_object).unwrap().allows_strict_schema());
         assert!(StructuredDoneTool::new().allows_strict_schema());
+    }
+
+    #[test]
+    fn a_reference_to_the_schema_root_is_refused() {
+        for reference in ["#", "#/properties/item", "#/items"] {
+            let caller = serde_json::json!({
+                "type": "object",
+                "properties": { "next": { "$ref": reference } }
+            });
+            let error = StructuredDoneTool::with_schema(caller).err().unwrap().to_string();
+            assert!(error.contains(reference), "{error}");
+        }
+    }
+
+    #[test]
+    fn a_reference_nested_deep_in_the_schema_is_refused() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": { "list": { "type": "array", "items": { "anyOf": [{ "$ref": "#" }] } } }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_err());
+    }
+
+    #[test]
+    fn references_into_definitions_are_still_accepted() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": { "a": { "$ref": "#/$defs/a" }, "b": { "$ref": "#/definitions/b" } },
+            "$defs": { "a": { "type": "string" } },
+            "definitions": { "b": { "type": "string" } }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_ok());
+    }
+
+    #[test]
+    fn a_property_named_ref_is_not_a_reference() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": { "$ref": { "type": "string" } }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_ok());
+    }
+
+    #[test]
+    fn a_definitions_key_the_tool_already_has_is_not_overwritten() {
+        let tool_own = serde_json::json!({ "properties": {}, "$defs": { "own": { "type": "string" } } });
+        let caller = serde_json::json!({ "type": "object", "$defs": { "x": { "type": "string" } } });
+        let error = super::nest_result_schema(tool_own, &caller).err().unwrap().to_string();
+        assert!(error.contains("$defs"), "{error}");
     }
 }

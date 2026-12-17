@@ -6,7 +6,9 @@ use gait_provider::providers::install_user_providers;
 use gait_provider::factory::load_provider_with_credential_and_params;
 use gait_types::config::{LlmParamsConfig, OpenAILlmParamsConfig};
 use gait_types::config::ProviderConfig;
-use gait_types::types::{Message, MessageContent};
+use gait_types::types::{Message, MessageContent, Rec, Tool, ToolDef, ToolError, ToolPermission};
+use serde_json::{json, Value};
+use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -45,6 +47,13 @@ async fn capture_one_request(listener: TcpListener) -> (String, String) {
 }
 
 async fn request(params: LlmParamsConfig) -> (String, serde_json::Value) {
+    request_with_tools(params, &[]).await
+}
+
+async fn request_with_tools(
+    params: LlmParamsConfig,
+    tools: &[Arc<dyn Tool>],
+) -> (String, serde_json::Value) {
     static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let fake = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let id = format!("fake-{fake}");
@@ -65,7 +74,7 @@ async fn request(params: LlmParamsConfig) -> (String, serde_json::Value) {
         id: "m1".into(),
         attribution: Vec::new(),
     }];
-    let _ = provider.stream("sys", &msgs, &[], &params, None).await;
+    let _ = provider.stream("sys", &msgs, tools, &params, None).await;
     let (head, body) = tokio::time::timeout(std::time::Duration::from_secs(10), server)
         .await
         .expect("fake server got a request")
@@ -100,4 +109,62 @@ async fn a_chat_request_carries_openai_params_and_omits_them_when_unset() {
     for key in ["reasoning_effort", "max_completion_tokens", "temperature"] {
         assert!(body.get(key).is_none(), "{key} must be absent: {body}");
     }
+}
+
+/// A tool whose schema is checked by its owner, so it is never sent strict.
+struct OptedOut(ToolDef);
+
+#[async_trait::async_trait]
+impl Tool for OptedOut {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    fn parameters(&self) -> &Value {
+        self.0.parameters()
+    }
+    fn allows_strict_schema(&self) -> bool {
+        false
+    }
+    async fn execute(&self, args: Value, rec: &dyn Rec) -> Result<Value, ToolError> {
+        self.0.execute(args, rec).await
+    }
+    fn permission(&self, args: &Value) -> ToolPermission {
+        self.0.permission(args)
+    }
+}
+
+/// An open object: strict rewriting would close it (`additionalProperties`).
+fn open_tool(name: &str) -> ToolDef {
+    ToolDef {
+        name: name.into(),
+        description: "Open schema.".into(),
+        parameters: json!({"type": "object", "properties": {"word": {"type": "string"}}}),
+        execute: Box::new(|_| Box::pin(async { Ok(json!({})) })),
+        permission: None,
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
+    let params = LlmParamsConfig {
+        openai: Some(OpenAILlmParamsConfig {
+            strict_tools: Some(true),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(OptedOut(open_tool("opted_out"))),
+        Arc::new(open_tool("control")),
+    ];
+    let body = request_with_tools(params, &tools).await.1;
+    let opted_out = &body["tools"][0]["function"];
+    assert!(opted_out.get("strict").is_none(), "opted out: {opted_out}");
+    assert_eq!(opted_out["parameters"], open_tool("x").parameters, "schema unchanged");
+    // The control proves strict is on for the same request, so the absence above means the opt-out.
+    let control = &body["tools"][1]["function"];
+    assert_eq!(control["strict"], true, "control: {control}");
 }

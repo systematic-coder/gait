@@ -450,7 +450,7 @@ impl Profile {
                 .unwrap_or_else(|| serde_json::json!({ "type": "object" }));
             vec![Arc::new(crate::tools::StructuredDoneTool::with_schema(
                 schema,
-            ))]
+            )?)]
         } else {
             let mut tools = crate::tools::builtin_tools(
                 tool_ctx,
@@ -469,7 +469,7 @@ impl Profile {
                 if let Some(pos) = tools.iter().position(|t| t.name() == "structured_done") {
                     tools[pos] = Arc::new(crate::tools::StructuredDoneTool::with_schema(
                         schema.clone(),
-                    ));
+                    )?);
                 }
             }
             tools

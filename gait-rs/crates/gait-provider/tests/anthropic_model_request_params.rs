@@ -8,7 +8,7 @@ use gait_provider::anthropic::AnthropicProvider;
 use gait_provider::provider::Provider;
 use gait_provider::transport::ProviderTransport;
 use gait_types::config::{AnthropicLlmParamsConfig, AnthropicThinkingConfig, LlmParamsConfig};
-use gait_types::types::{Message, MessageContent, Tool, ToolDef};
+use gait_types::types::{Message, MessageContent, Rec, Tool, ToolDef, ToolError, ToolPermission};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
@@ -32,6 +32,10 @@ fn lookup_tool() -> Arc<dyn Tool> {
 
 /// The request body the server receives for one `stream` call with one tool.
 async fn sent_body(model: &str, params: &LlmParamsConfig) -> Value {
+    sent_body_with(model, params, &[lookup_tool()]).await
+}
+
+async fn sent_body_with(model: &str, params: &LlmParamsConfig, tools: &[Arc<dyn Tool>]) -> Value {
     let server = ScriptedServer::start(vec![Script::Sse {
         body: "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n".into(),
         hold_open: Duration::ZERO,
@@ -50,7 +54,7 @@ async fn sent_body(model: &str, params: &LlmParamsConfig) -> Value {
         attribution: Vec::new(),
     }];
     let mut stream = provider
-        .stream("system prompt", &messages, &[lookup_tool()], params, None)
+        .stream("system prompt", &messages, tools, params, None)
         .await
         .expect("fake server accepts the request");
     while let Some(chunk) = stream.next().await {
@@ -64,7 +68,7 @@ async fn sent_body(model: &str, params: &LlmParamsConfig) -> Value {
         .expect("request has a header end");
     let body: Value = serde_json::from_str(body).expect("request body is JSON");
     assert_eq!(body["model"], model);
-    assert_eq!(body["tools"][0]["name"], TOOL_NAME, "the tool was sent");
+    assert_eq!(body["tools"][0]["name"], tools[0].name(), "the tool was sent");
     body
 }
 
@@ -208,4 +212,59 @@ async fn sonnet_5_5_still_sends_configured_effort() {
     });
     let body = sent_body("claude-sonnet-5-5", &params).await;
     assert_eq!(body["output_config"], json!({"effort": "low"}));
+}
+
+/// A tool whose schema is checked by its owner, so it is never sent strict.
+struct OptedOut(ToolDef);
+
+#[async_trait::async_trait]
+impl Tool for OptedOut {
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+    fn description(&self) -> &str {
+        self.0.description()
+    }
+    fn parameters(&self) -> &Value {
+        self.0.parameters()
+    }
+    fn allows_strict_schema(&self) -> bool {
+        false
+    }
+    async fn execute(&self, args: Value, rec: &dyn Rec) -> Result<Value, ToolError> {
+        self.0.execute(args, rec).await
+    }
+    fn permission(&self, args: &Value) -> ToolPermission {
+        self.0.permission(args)
+    }
+}
+
+/// An open object: strict rewriting would close it (`additionalProperties`).
+fn open_tool(name: &str) -> ToolDef {
+    ToolDef {
+        name: name.into(),
+        description: "Open schema.".into(),
+        parameters: json!({"type": "object", "properties": {"word": {"type": "string"}}}),
+        execute: Box::new(|_| Box::pin(async { Ok(json!({})) })),
+        permission: None,
+    }
+}
+
+#[tokio::test]
+async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
+    let params = anthropic_params(AnthropicLlmParamsConfig {
+        strict_tools: Some(true),
+        ..Default::default()
+    });
+    let tools: Vec<Arc<dyn Tool>> = vec![
+        Arc::new(OptedOut(open_tool("opted_out"))),
+        lookup_tool(), // closed object: Anthropic strict refuses open ones
+    ];
+    let body = sent_body_with("claude-sonnet-4-5", &params, &tools).await;
+    let opted_out = &body["tools"][0];
+    assert!(opted_out.get("strict").is_none(), "opted out: {opted_out}");
+    assert_eq!(opted_out["input_schema"], open_tool("x").parameters, "schema unchanged");
+    // The control proves strict is on for the same request, so the absence above means the opt-out.
+    let control = &body["tools"][1];
+    assert_eq!(control["strict"], true, "control: {control}");
 }
