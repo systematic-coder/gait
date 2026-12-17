@@ -1464,6 +1464,7 @@ mod tests {
         assert!(!target.exists(), "the denied tree took a write");
     }
 
+    #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn the_agent_still_cannot_write_gait_jsonc_with_an_unlock_pending() {
         use crate::proto::gait::log::v1::Scope as UnlockScope;

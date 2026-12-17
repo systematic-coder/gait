@@ -332,14 +332,11 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
 
     let mut execute_failed = false;
     let mut script_error: Option<String> = None;
-    let mut result_json = if proactive_denial.is_some() {
+    let mut result_json = if let Some(denial) = &proactive_denial {
         // Do NOT call tool.execute() — the whole point of check-before-serve is
         // that a denied path's content never reaches gait's own code, let alone
         // the model. No disk I/O happens for this call at all.
-        serde_json::Value::String(
-            "error: denied by sandbox deny policy (matches a configured secrets pattern)"
-                .to_string(),
-        )
+        serde_json::Value::String(denial_message(denial))
     } else {
         match crate::trace::within(span.clone(), tool.execute(args_json, &rec)).await {
             Ok(v) => v,
@@ -752,6 +749,16 @@ fn settle_seal(
         }),
         _ => Ok(status),
     }
+}
+
+/// What the model is told when a file tool is refused: the path and the deny
+/// entry it matched, so a wrong deny is found from the message alone.
+fn denial_message(denial: &ProactiveDenial) -> String {
+    format!(
+        "error: denied by sandbox deny policy: {} is under the deny entry {}",
+        denial.target.display(),
+        denial.pattern
+    )
 }
 
 /// One proactive deny-policy match: which dimension (read/write) matched, the
@@ -1194,6 +1201,18 @@ mod tests {
             classify_denial_by_path(&identity, &deny, &[allow]).is_some(),
             "the allow path must not exempt a deny subpath it doesn't lie inside"
         );
+    }
+
+    #[test]
+    fn the_refusal_names_the_path_and_the_deny_entry() {
+        let denial = ProactiveDenial {
+            dimension: "write",
+            target: PathBuf::from("/lane/codebase/src/job.rs"),
+            pattern: "/lane".to_string(),
+        };
+        let message = denial_message(&denial);
+        assert!(message.contains("/lane/codebase/src/job.rs"), "{message}");
+        assert!(message.ends_with("deny entry /lane"), "{message}");
     }
 
     #[test]

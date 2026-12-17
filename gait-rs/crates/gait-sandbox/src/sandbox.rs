@@ -90,9 +90,11 @@ impl DenyPaths {
         self.paths.iter().map(|p| resolved_entry(p)).collect()
     }
 
-    /// The deny entry that covers `target`, if any. A target is covered when it
-    /// lies under an entry as written or under the entry's resolved form, so a
-    /// symlink into a denied directory is denied through its real path. An
+    /// The deny entry that covers `target`, if any. A target is covered when
+    /// where it resolves lies under where the entry resolves, as the kernel sees
+    /// it: a symlink into a denied directory is denied through its real path, and
+    /// a link inside a denied directory that points outside it is not covered
+    /// (its real file is outside the deny). An
     /// entry is exempt for a target inside one of `allow_in_deny` when that
     /// allow path lies inside the entry (compared in resolved form on both
     /// sides, so a link that merely sits inside the allowed directory but points
@@ -104,7 +106,7 @@ impl DenyPaths {
         };
         for entry in &self.paths {
             let entry_resolved = resolved_entry(entry);
-            if !(target.starts_with(entry) || resolved.starts_with(&entry_resolved)) {
+            if !resolved.starts_with(&entry_resolved) {
                 continue;
             }
             let exempt = allow_in_deny.iter().any(|allow| {
@@ -480,6 +482,54 @@ mod tests {
     #[cfg(unix)]
     fn canonical(dir: &std::path::Path) -> std::path::PathBuf {
         dir.canonicalize().unwrap()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_inside_a_denied_dir_that_points_outside_is_not_covered() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let denied = tmp.path().join("denied");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&denied).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, denied.join("codebase")).unwrap();
+        let deny = DenyPaths { paths: vec![denied.clone()] };
+
+        // The kernel resolves the link first, so the real file is outside the deny.
+        let through_link = denied.join("codebase/new_file.rs");
+        assert_eq!(deny.covering(&through_link, &[]), None);
+        // A file that really is under the deny stays covered.
+        assert_eq!(
+            deny.covering(&denied.join("gait.jsonc"), &[]),
+            Some(DenyHit::Path(denied.as_path()))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_outside_that_points_into_a_denied_dir_is_covered() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let denied = tmp.path().join("denied");
+        std::fs::create_dir_all(&denied).unwrap();
+        std::os::unix::fs::symlink(&denied, tmp.path().join("shortcut")).unwrap();
+        let deny = DenyPaths { paths: vec![denied.clone()] };
+
+        let hit = deny.covering(&tmp.path().join("shortcut/secret"), &[]);
+        assert_eq!(hit, Some(DenyHit::Path(denied.as_path())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_denied_entry_that_is_itself_a_link_covers_its_real_directory() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let real = tmp.path().join("real");
+        std::fs::create_dir_all(&real).unwrap();
+        let entry = tmp.path().join("entry");
+        std::os::unix::fs::symlink(&real, &entry).unwrap();
+        let deny = DenyPaths { paths: vec![entry.clone()] };
+
+        assert!(deny.covering(&real.join("k"), &[]).is_some());
+        assert!(deny.covering(&entry.join("k"), &[]).is_some());
     }
 
     #[cfg(unix)]
