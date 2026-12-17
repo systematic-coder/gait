@@ -27,6 +27,35 @@ struct OutputParamsWithResult {
     result: Value,
 }
 
+/// The tool's parameters with `result` typed as the caller's schema, so a model
+/// is told the type it must send. With `result` untyped, some models (DeepSeek)
+/// send an object as a JSON-encoded string, and the retry repeats the string.
+/// `$schema`, `$id` and `title` describe the schema document, not the property,
+/// so they are dropped; `$defs`/`definitions` move to the root so `#/$defs/..`
+/// references in the nested schema still resolve.
+fn parameters_with_result_schema(schema: &Value) -> Value {
+    let mut parameters = crate::tools::make_schema::<OutputParamsWithResult>();
+    let mut result = schema.clone();
+    let mut defs = serde_json::Map::new();
+    if let Some(object) = result.as_object_mut() {
+        for key in ["$schema", "$id", "title"] {
+            object.remove(key);
+        }
+        for key in ["$defs", "definitions"] {
+            if let Some(found) = object.remove(key) {
+                defs.insert(key.to_string(), found);
+            }
+        }
+    }
+    if let Some(root) = parameters.as_object_mut() {
+        root.extend(defs);
+        if let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) {
+            properties.insert("result".to_string(), result);
+        }
+    }
+    parameters
+}
+
 pub struct StructuredDoneTool {
     parameters: Value,
     result_schema: Option<Value>,
@@ -48,7 +77,7 @@ impl StructuredDoneTool {
     }
 
     pub fn with_schema(schema: Value) -> Self {
-        let parameters = crate::tools::make_schema::<OutputParamsWithResult>();
+        let parameters = parameters_with_result_schema(&schema);
         Self {
             parameters,
             result_schema: Some(schema),
@@ -168,5 +197,45 @@ mod tests {
             Some(1),
             "message field must have minLength:1 in schema, got: {schema}"
         );
+    }
+
+    #[test]
+    fn result_is_typed_as_the_callers_schema() {
+        let caller = serde_json::json!({
+            "$schema": "http://json-schema.org/draft-07/schema#",
+            "title": "findings",
+            "type": "object",
+            "properties": { "clean": { "type": "boolean" } },
+            "required": ["clean"]
+        });
+        let tool = StructuredDoneTool::with_schema(caller);
+        let result = &tool.parameters()["properties"]["result"];
+        assert_eq!(result["type"], "object");
+        assert_eq!(result["properties"]["clean"]["type"], "boolean");
+        assert!(result.get("$schema").is_none() && result.get("title").is_none());
+        assert_eq!(tool.parameters()["required"], serde_json::json!(["message", "result"]));
+    }
+
+    #[test]
+    fn caller_definitions_move_to_the_root_so_references_resolve() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": { "item": { "$ref": "#/$defs/item" } },
+            "$defs": { "item": { "type": "string" } }
+        });
+        let tool = StructuredDoneTool::with_schema(caller);
+        let parameters = tool.parameters();
+        assert_eq!(parameters["$defs"]["item"]["type"], "string");
+        assert!(parameters["properties"]["result"].get("$defs").is_none());
+        assert_eq!(
+            parameters["properties"]["result"]["properties"]["item"]["$ref"],
+            "#/$defs/item"
+        );
+    }
+
+    #[test]
+    fn without_a_caller_schema_result_stays_untyped() {
+        let tool = StructuredDoneTool::new();
+        assert!(tool.parameters()["properties"]["result"].get("type").is_none());
     }
 }
