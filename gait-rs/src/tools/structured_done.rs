@@ -43,7 +43,7 @@ fn parameters_with_result_schema(schema: &Value) -> anyhow::Result<Value> {
 fn nest_result_schema(mut parameters: Value, schema: &Value) -> anyhow::Result<Value> {
     if let Some(reference) = root_reference(schema) {
         anyhow::bail!(
-            "the result schema has \"$ref\": \"{reference}\", which points into the schema itself; \
+            "the result schema has the reference \"{reference}\", which points into the schema itself; \
              structured_done nests the schema under `result`, so only `#/$defs/..` and \
              `#/definitions/..` references are supported"
         );
@@ -72,23 +72,93 @@ fn nest_result_schema(mut parameters: Value, schema: &Value) -> anyhow::Result<V
     Ok(parameters)
 }
 
-/// The first `"$ref"` string that is local to the schema but not into its
-/// definitions. Only string values count: a property named `$ref` is an object.
-fn root_reference(value: &Value) -> Option<&str> {
-    match value {
-        Value::Object(map) => {
-            if let Some(Value::String(reference)) = map.get("$ref") {
-                let local = reference.starts_with('#');
-                let into_defs = reference.starts_with("#/$defs/") || reference.starts_with("#/definitions/");
-                if local && !into_defs {
-                    return Some(reference);
-                }
+/// Keywords whose value is one subschema, a list of them, or a map of them.
+const SUBSCHEMA: [&str; 12] = [
+    "items", "additionalProperties", "additionalItems", "contains", "propertyNames", "not",
+    "if", "then", "else", "unevaluatedItems", "unevaluatedProperties", "contentSchema",
+];
+const SUBSCHEMA_LIST: [&str; 4] = ["allOf", "anyOf", "oneOf", "prefixItems"];
+const SUBSCHEMA_MAP: [&str; 6] = [
+    "properties", "patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions",
+];
+
+/// The first reference in `schema` that points into the schema's own root. Only
+/// schema positions are walked: `default`, `enum`, `examples` and `const` hold
+/// data, and a property *named* `$ref` is a property.
+fn root_reference(schema: &Value) -> Option<String> {
+    let id = schema.get("$id").and_then(Value::as_str).filter(|id| !id.is_empty());
+    find_root_reference(schema, id)
+}
+
+fn find_root_reference(schema: &Value, id: Option<&str>) -> Option<String> {
+    let object = schema.as_object()?;
+    for keyword in ["$ref", "$dynamicRef", "$recursiveRef"] {
+        if let Some(Value::String(reference)) = object.get(keyword) {
+            if is_root_reference(reference, id) {
+                return Some(reference.clone());
             }
-            map.values().find_map(root_reference)
         }
-        Value::Array(items) => items.iter().find_map(root_reference),
-        _ => None,
     }
+    for keyword in SUBSCHEMA {
+        if let Some(found) = object.get(keyword).and_then(|v| match v {
+            Value::Array(list) => list.iter().find_map(|s| find_root_reference(s, id)),
+            other => find_root_reference(other, id),
+        }) {
+            return Some(found);
+        }
+    }
+    for keyword in SUBSCHEMA_LIST {
+        if let Some(Value::Array(list)) = object.get(keyword) {
+            if let Some(found) = list.iter().find_map(|s| find_root_reference(s, id)) {
+                return Some(found);
+            }
+        }
+    }
+    for keyword in SUBSCHEMA_MAP {
+        if let Some(Value::Object(map)) = object.get(keyword) {
+            if let Some(found) = map.values().find_map(|s| find_root_reference(s, id)) {
+                return Some(found);
+            }
+        }
+    }
+    None
+}
+
+/// A reference that would resolve against the tool's root once nested: `#`,
+/// `#/<pointer>` outside `$defs`/`definitions` (compared percent-decoded), or one
+/// relative to the schema's own `$id`, which nesting drops. `#anchor` names
+/// still resolve after nesting and external references are not ours.
+fn is_root_reference(reference: &str, id: Option<&str>) -> bool {
+    if id.is_some_and(|id| reference.starts_with(id)) {
+        return true;
+    }
+    if reference == "#" {
+        return true;
+    }
+    let Some(pointer) = reference.strip_prefix("#/") else {
+        return false;
+    };
+    let first = pointer.split('/').next().unwrap_or("");
+    !matches!(percent_decode(first).as_str(), "$defs" | "definitions")
+}
+
+fn percent_decode(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(high), Some(low)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((high * 16 + low) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 pub struct StructuredDoneTool {
@@ -335,5 +405,55 @@ mod tests {
         let caller = serde_json::json!({ "type": "object", "$defs": { "x": { "type": "string" } } });
         let error = super::nest_result_schema(tool_own, &caller).err().unwrap().to_string();
         assert!(error.contains("$defs"), "{error}");
+    }
+
+    #[test]
+    fn dynamic_and_recursive_references_to_the_root_are_refused() {
+        for keyword in ["$dynamicRef", "$recursiveRef"] {
+            let caller = serde_json::json!({
+                "type": "object",
+                "properties": { "next": { keyword: "#" } }
+            });
+            assert!(StructuredDoneTool::with_schema(caller).is_err(), "{keyword}");
+        }
+    }
+
+    #[test]
+    fn a_reference_relative_to_the_schemas_own_id_is_refused() {
+        let caller = serde_json::json!({
+            "$id": "https://example.test/result.json",
+            "type": "object",
+            "properties": { "a": { "type": "string" }, "b": { "$ref": "https://example.test/result.json#/properties/a" } }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_err());
+    }
+
+    #[test]
+    fn data_keywords_are_not_walked_for_references() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "a": { "default": { "$ref": "#" }, "enum": [{ "$ref": "#" }], "examples": [{ "$ref": "#" }], "const": { "$ref": "#" } }
+            }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_ok());
+    }
+
+    #[test]
+    fn an_encoded_definitions_pointer_and_an_anchor_are_accepted() {
+        let caller = serde_json::json!({
+            "type": "object",
+            "properties": { "a": { "$ref": "#/%24defs/a" }, "b": { "$ref": "#named" } },
+            "$defs": { "a": { "type": "string" } }
+        });
+        assert!(StructuredDoneTool::with_schema(caller).is_ok());
+    }
+
+    #[test]
+    fn a_reference_inside_a_combinator_or_definition_is_found() {
+        let in_all_of = serde_json::json!({ "allOf": [{ "$ref": "#/properties/x" }] });
+        assert!(StructuredDoneTool::with_schema(in_all_of).is_err());
+        let in_defs = serde_json::json!({ "$defs": { "a": { "$ref": "#" } } });
+        assert!(StructuredDoneTool::with_schema(in_defs).is_err());
     }
 }

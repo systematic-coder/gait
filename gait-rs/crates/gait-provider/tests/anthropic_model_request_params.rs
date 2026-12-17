@@ -239,12 +239,18 @@ impl Tool for OptedOut {
     }
 }
 
-/// An open object: strict rewriting would close it (`additionalProperties`).
-fn open_tool(name: &str) -> ToolDef {
+/// A closed object, which Anthropic strict accepts: with the opt-out check
+/// removed this tool would be sent `strict:true`, so the test can fail.
+fn closed_tool(name: &str) -> ToolDef {
     ToolDef {
         name: name.into(),
-        description: "Open schema.".into(),
-        parameters: json!({"type": "object", "properties": {"word": {"type": "string"}}}),
+        description: "Closed schema.".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {"word": {"type": "string"}},
+            "required": ["word"],
+            "additionalProperties": false
+        }),
         execute: Box::new(|_| Box::pin(async { Ok(json!({})) })),
         permission: None,
     }
@@ -257,13 +263,13 @@ async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
         ..Default::default()
     });
     let tools: Vec<Arc<dyn Tool>> = vec![
-        Arc::new(OptedOut(open_tool("opted_out"))),
-        lookup_tool(), // closed object: Anthropic strict refuses open ones
+        Arc::new(OptedOut(closed_tool("opted_out"))),
+        Arc::new(closed_tool("control")),
     ];
     let body = sent_body_with("claude-sonnet-4-5", &params, &tools).await;
     let opted_out = &body["tools"][0];
     assert!(opted_out.get("strict").is_none(), "opted out: {opted_out}");
-    assert_eq!(opted_out["input_schema"], open_tool("x").parameters, "schema unchanged");
+    assert_eq!(opted_out["input_schema"], closed_tool("x").parameters, "schema unchanged");
     // The control proves strict is on for the same request, so the absence above means the opt-out.
     let control = &body["tools"][1];
     assert_eq!(control["strict"], true, "control: {control}");
