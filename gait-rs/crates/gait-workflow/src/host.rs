@@ -2260,6 +2260,39 @@ mod tests {
         );
     }
 
+    /// A retried turn reports only its last attempt's failure: the earlier
+    /// attempt's message is not kept alongside it.
+    #[tokio::test]
+    async fn a_retry_does_not_keep_the_previous_attempts_result() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct FailingTwice(AtomicUsize);
+        #[async_trait::async_trait(?Send)]
+        impl TurnExecutor for FailingTwice {
+            async fn run_turn(&self, _req: TurnRequest) -> anyhow::Result<TurnOutcome> {
+                let n = self.0.fetch_add(1, Ordering::SeqCst) + 1;
+                Err(anyhow::anyhow!("attempt {n} failed"))
+            }
+        }
+
+        let (_dir, engine) = make_engine_with_executor(Arc::new(FailingTwice(AtomicUsize::new(0))));
+        engine
+            .handle("config", json!({ "name": "test-wf" }))
+            .await
+            .unwrap();
+
+        let err = engine
+            .handle(
+                "turn",
+                json!({ "id": "t", "prompt": "hi",
+                        "retry": { "times": 1, "delay": 0 } }),
+            )
+            .await
+            .expect_err("both attempts fail");
+        assert!(err.contains("attempt 2 failed"), "{err}");
+        assert!(!err.contains("attempt 1 failed"), "{err}");
+    }
+
     /// A live gate writes a NodeStart with node_type gate, sets a Gate pause,
     /// and never resolves (the call is driven under a short timeout).
     #[tokio::test]
