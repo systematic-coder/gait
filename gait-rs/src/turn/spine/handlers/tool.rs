@@ -163,15 +163,10 @@ fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> She
             pattern: entry.pattern.clone(),
         });
     }
-    // `sockets` lifts a root-equivalent deny, so it applies only to one exact
-    // command. A pattern ending in `*` also matches `allowed.sh $(docker ps)`,
-    // a backtick or `<(..)` substitution, or a newline plus a second command,
-    // all of which run in the same shell with the deny lifted. A pipeline
-    // matches on its first segment (`allowed.sh | docker ps`), and the brain
-    // writes the later segments, so more than one segment never qualifies.
-    let unix_connect = entry.grants.iter().any(|g| g == "sockets")
-        && !entry.pattern.contains('*')
-        && crate::permissions::matching::split_commands(cmd).len() == 1;
+    // `sockets` lifts a root-equivalent deny. `whitelist_match` only matches a
+    // single simple command, so the grant can't reach a chained or substituted
+    // second command.
+    let unix_connect = entry.grants.iter().any(|g| g == "sockets");
     if unix_connect {
         access.unix_connect = true;
         items.push(crate::proto::gait::log::v1::SandboxWhitelistMatchItem {
@@ -1253,45 +1248,55 @@ mod tests {
         );
     }
 
+    /// Every grant dimension on a `run-tests.sh *` entry must stay off for a
+    /// pipeline or substitution, while the plain command still gets them.
     #[test]
-    fn a_sockets_grant_applies_only_to_one_exact_command() {
+    fn no_grant_reaches_a_pipeline_or_substitution() {
         use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
 
-        let with = |pattern: &str| {
-            let mut cfg = SandboxConfig::default();
-            cfg.shell_whitelist.push(SandboxWhitelistEntry {
-                pattern: pattern.into(),
-                grants: vec!["sockets".into()],
-            });
-            cfg
-        };
-        let exact = with("run-tests.sh");
-        assert!(shell_access_and_whitelist_hit("run-tests.sh", &exact).unix_connect);
+        let mut cfg = SandboxConfig::default();
+        cfg.shell_whitelist.push(SandboxWhitelistEntry {
+            pattern: "run-tests.sh *".into(),
+            grants: vec![
+                "network".into(),
+                "bind".into(),
+                "unsandbox".into(),
+                "sockets".into(),
+            ],
+        });
 
         let smuggled = [
             "run-tests.sh | docker ps",
             "run-tests.sh || docker ps",
             "run-tests.sh && docker ps",
             "run-tests.sh; docker ps",
+            "run-tests.sh a;",
             "run-tests.sh & docker ps",
-            "run-tests.sh a $(docker ps)",
-            "run-tests.sh a `docker ps`",
-            "run-tests.sh a <(docker ps)",
+            "run-tests.sh a &",
+            "run-tests.sh a ||",
+            "run-tests.sh $(docker ps)",
+            "run-tests.sh `docker ps`",
+            "run-tests.sh <(docker ps)",
+            "run-tests.sh >(docker ps)",
             "run-tests.sh a\ndocker ps",
+            "run-tests.sh a\r\ndocker ps",
+            "run-tests.sh \"$(docker ps)\"",
+            "run-tests.sh $((1))",
         ];
-        let prefix = with("run-tests.sh *");
         for cmd in smuggled {
-            for cfg in [&exact, &prefix] {
-                let grants = shell_access_and_whitelist_hit(cmd, cfg);
-                assert!(!grants.unix_connect, "{cmd:?}: sockets must not apply");
-                assert!(
-                    !grants.access.unix_connect,
-                    "{cmd:?}: access must not widen"
-                );
-            }
+            let grants = shell_access_and_whitelist_hit(cmd, &cfg);
+            assert!(!grants.sandbox_free, "{cmd:?}: unsandbox must not apply");
+            assert!(!grants.unix_connect, "{cmd:?}: sockets must not apply");
+            assert!(!grants.access.network, "{cmd:?}: network must not apply");
+            assert!(!grants.access.local_bind, "{cmd:?}: bind must not apply");
+            assert!(grants.items.is_none(), "{cmd:?}: no whitelist items");
         }
-        // A prefix pattern never carries `sockets`, even for a plain command.
-        assert!(!shell_access_and_whitelist_hit("run-tests.sh a", &prefix).unix_connect);
+
+        let plain = shell_access_and_whitelist_hit("run-tests.sh a", &cfg);
+        assert!(plain.sandbox_free);
+        assert!(plain.unix_connect);
+        assert!(plain.access.network);
+        assert!(plain.access.local_bind);
     }
 
     #[test]
