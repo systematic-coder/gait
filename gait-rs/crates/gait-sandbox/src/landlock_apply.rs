@@ -81,12 +81,15 @@ enum SealError {
         abi: i32,
         source: landlock::RulesetError,
     },
+    #[error("connect deny not enforced: Landlock ABI {0}, needs 9")]
+    ConnectDenyUnsupported(i32),
 }
 
 /// Limits of the applied enforcement, for the status reason. Pure.
 pub(crate) fn status_notes(
     network: &crate::sandbox::NetworkPolicy,
     net: &crate::landlock_plan::NetPlan,
+    connect: &[crate::landlock_plan::PathRule],
     found: i32,
 ) -> Vec<String> {
     use crate::sandbox::NetworkPolicy;
@@ -128,11 +131,22 @@ pub(crate) fn status_notes(
             "abstract unix socket scoping not enforced (Landlock ABI {found}; needs 6)"
         ));
     }
-    if found >= 9 {
-        notes.push(
-            "pathname unix socket connect (ResolveUnix) not restricted (not handled by this build)"
-                .into(),
-        );
+    if connect.is_empty() {
+        if found >= 9 {
+            notes.push(
+                "pathname unix socket connect (ResolveUnix) not restricted (not handled by this build)"
+                    .into(),
+            );
+        }
+    } else if found >= 9 {
+        notes.push(format!(
+            "unix socket connect (ResolveUnix) restricted for {} listed paths",
+            connect.len()
+        ));
+    } else {
+        notes.push(format!(
+            "connect deny not enforced: Landlock ABI {found}, needs 9"
+        ));
     }
     notes
 }
@@ -143,12 +157,19 @@ fn unavailable(why: SealError) -> anyhow::Result<SandboxStatus> {
     })
 }
 
-/// The fs rights this build actually handles: `Execute` stays unhandled
-/// (deny does not affect execute) and `ResolveUnix` stays unhandled (denying
-/// it would break connect() to pathname unix sockets like /run/nscd).
-fn handled_fs(abi: landlock::ABI) -> landlock::BitFlags<landlock::AccessFs> {
+/// The fs rights this build actually handles: `Execute` stays unhandled (deny
+/// does not affect execute). `ResolveUnix` is handled only on ABI >= 9 when
+/// the scope denies pathname-socket connect: then the deny-list carve on `/`
+/// keeps every socket not listed connectable. Without a connect deny,
+/// `ResolveUnix` stays unhandled so a sealed process can still reach pathname
+/// unix sockets like /run/nscd.
+fn handled_fs(abi: landlock::ABI, with_connect: bool) -> landlock::BitFlags<landlock::AccessFs> {
     use landlock::{Access, AccessFs};
-    AccessFs::from_all(abi) & !AccessFs::Execute & !AccessFs::ResolveUnix
+    let mut handled = AccessFs::from_all(abi) & !AccessFs::Execute;
+    if !with_connect {
+        handled &= !AccessFs::ResolveUnix;
+    }
+    handled
 }
 
 /// Apply `scope` to the calling thread using `probe` for the ABI.
@@ -174,10 +195,6 @@ pub(crate) fn apply_with_probe(
         return unavailable(SealError::AbiTooOld(found));
     }
 
-    let abi = ABI::from(found.min(MAX_ABI));
-    let handled = handled_fs(abi);
-    let read_rights = AccessFs::from_read(abi) & !AccessFs::Execute;
-
     let mut eff = scope.clone();
     if !eff.read_all {
         eff.readable.extend(
@@ -189,6 +206,19 @@ pub(crate) fn apply_with_probe(
     eff.writable.push("/dev/null".into());
     eff.writable.push("/dev/tty".into());
     let plan = crate::landlock_plan::plan(&eff);
+
+    // ResolveUnix is handled only when the plan carries a connect carve and
+    // the ABI supports it; the carve keeps non-denied sockets connectable.
+    // Below ABI 9 the deny cannot be enforced at all, so the seal fails
+    // closed (`sandbox.require` then rejects the tool call) instead of
+    // running with a socket deny it would silently drop.
+    if !plan.connect.is_empty() && found < 9 {
+        return unavailable(SealError::ConnectDenyUnsupported(found));
+    }
+    let with_connect = !plan.connect.is_empty();
+    let abi = ABI::from(found.min(MAX_ABI));
+    let handled = handled_fs(abi, with_connect);
+    let read_rights = AccessFs::from_read(abi) & !AccessFs::Execute;
 
     let mut net_handled = landlock::BitFlags::<AccessNet>::empty();
     if found >= 4 {
@@ -221,7 +251,7 @@ pub(crate) fn apply_with_probe(
     for rule in plan.read.iter().chain(plan.write.iter()) {
         let mut access = match rule.rights {
             crate::landlock_plan::Rights::Read => read_rights,
-            crate::landlock_plan::Rights::ReadWrite => handled,
+            crate::landlock_plan::Rights::ReadWrite => handled & !AccessFs::ResolveUnix,
             // List-only for a carved directory: ReadDir only. It is always a
             // directory, so the `from_file` mask below is a no-op.
             crate::landlock_plan::Rights::List => {
@@ -254,6 +284,33 @@ pub(crate) fn apply_with_probe(
         };
     }
 
+    if with_connect {
+        for rule in &plan.connect {
+            // Connect-only grant: `ResolveUnix` on a pathname (a unix socket
+            // or a directory of them). No file read/write right comes with
+            // it. For a non-directory the file mask keeps ResolveUnix
+            // (landlock-0.4.x fs.rs), so a sibling socket in the same carved
+            // directory keeps its own connect right.
+            let mut access = landlock::BitFlags::from(AccessFs::ResolveUnix);
+            if !rule.is_dir {
+                access &= AccessFs::from_file(abi);
+            }
+            // A path that vanished since planning is simply not granted.
+            let Ok(fd) = PathFd::new(&rule.path) else {
+                continue;
+            };
+            ruleset = match ruleset.add_rule(PathBeneath::new(fd, access)) {
+                Ok(r) => r,
+                Err(source) => {
+                    return unavailable(SealError::PathRule {
+                        path: rule.path.clone(),
+                        source,
+                    })
+                }
+            };
+        }
+    }
+
     if net_handled.contains(AccessNet::ConnectTcp) {
         for port in &plan.net.connect_ports {
             ruleset = match ruleset.add_rule(NetPort::new(*port, AccessNet::ConnectTcp)) {
@@ -280,7 +337,7 @@ pub(crate) fn apply_with_probe(
             unavailable(SealError::NotEnforced(found))
         }
         Ok(_) => {
-            let notes = status_notes(&scope.network, &plan.net, found);
+            let notes = status_notes(&scope.network, &plan.net, &plan.connect, found);
             Ok(if notes.is_empty() {
                 SandboxStatus::Active
             } else {
@@ -334,10 +391,10 @@ mod tests {
     #[test]
     fn below_abi_four_says_network_not_enforced() {
         use crate::sandbox::NetworkPolicy::*;
-        let n = joined(status_notes(&Deny, &net(true, true, &[]), 3));
+        let n = joined(status_notes(&Deny, &net(true, true, &[]), &[], 3));
         assert!(n.contains("network not enforced"), "{n}");
         // Nothing to enforce under All with local_bind: no network note.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 3));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 3));
         assert!(!n.contains("network not enforced"), "{n}");
     }
 
@@ -346,6 +403,7 @@ mod tests {
         let n = joined(status_notes(
             &crate::sandbox::NetworkPolicy::Hosts(vec!["example.com".into()]),
             &net(true, true, &[80, 443]),
+            &[],
             4,
         ));
         assert!(n.contains("host filtering is not enforced"), "{n}");
@@ -356,16 +414,16 @@ mod tests {
     #[test]
     fn deny_mentions_udp_and_a_fully_covered_scope_has_no_notes() {
         use crate::sandbox::NetworkPolicy::*;
-        let n = joined(status_notes(&Deny, &net(true, true, &[]), 4));
+        let n = joined(status_notes(&Deny, &net(true, true, &[]), &[], 4));
         assert!(n.contains("UDP"), "{n}");
         assert!(!n.contains("network not enforced"), "{n}");
-        assert!(status_notes(&All, &net(false, false, &[]), 6).is_empty());
-        let n = joined(status_notes(&All, &net(false, false, &[]), MAX_ABI));
+        assert!(status_notes(&All, &net(false, false, &[]), &[], 6).is_empty());
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], MAX_ABI));
         assert!(n.contains("ResolveUnix"), "{n}");
         assert!(!n.contains("ioctl"), "{n}");
         assert!(!n.contains("signal"), "{n}");
         assert!(!n.contains("abstract unix socket"), "{n}");
-        let n = joined(status_notes(&All, &net(false, false, &[]), 4));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 4));
         assert!(!n.is_empty(), "{n}");
         assert!(n.contains("not enforced"), "{n}");
     }
@@ -373,7 +431,12 @@ mod tests {
     #[test]
     fn abi_newer_than_handled_names_the_unhandled_rights() {
         use crate::sandbox::NetworkPolicy::*;
-        let n = joined(status_notes(&All, &net(false, false, &[]), MAX_ABI + 2));
+        let n = joined(status_notes(
+            &All,
+            &net(false, false, &[]),
+            &[],
+            MAX_ABI + 2,
+        ));
         assert!(n.contains(&format!("ABI {}", MAX_ABI + 2)), "{n}");
         assert!(n.contains("not restricted"), "{n}");
     }
@@ -382,42 +445,53 @@ mod tests {
     fn older_kernel_notes_name_the_unenforced_scoping() {
         use crate::sandbox::NetworkPolicy::*;
         // ABI 4: none of the newer scoping is handled yet.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 4));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 4));
         assert!(n.contains("ioctl"), "{n}");
         assert!(n.contains("signal"), "{n}");
         assert!(n.contains("abstract unix socket"), "{n}");
         assert!(n.contains("not enforced"), "{n}");
         // ABI 5: ioctl on devices is handled, the ABI-6 scoping is not.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 5));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 5));
         assert!(n.contains("signal"), "{n}");
         assert!(n.contains("abstract unix socket"), "{n}");
         assert!(!n.contains("ioctl"), "{n}");
         assert!(n.contains("not enforced"), "{n}");
         // ABI 6: everything handled, nothing to note.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 6));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 6));
         assert!(!n.contains("ioctl"), "{n}");
         assert!(!n.contains("signal"), "{n}");
         assert!(!n.contains("abstract unix socket"), "{n}");
         assert!(n.is_empty(), "expected no notes at ABI 6: {n}");
         // ABI 9 (= MAX_ABI): the only note is the unhandled ResolveUnix.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 9));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 9));
         assert!(n.contains("ResolveUnix"), "{n}");
         assert!(!n.contains("ioctl"), "{n}");
         assert!(!n.contains("signal"), "{n}");
         assert!(!n.contains("abstract unix socket"), "{n}");
         // Newer than the crate knows: named as newer.
-        let n = joined(status_notes(&All, &net(false, false, &[]), 10));
+        let n = joined(status_notes(&All, &net(false, false, &[]), &[], 10));
         assert!(n.contains("newer"), "{n}");
         assert!(n.contains("ABI 10"), "{n}");
     }
 
     #[test]
-    fn resolve_unix_is_not_handled() {
-        let handled = handled_fs(landlock::ABI::V9);
+    fn resolve_unix_stays_unhandled_without_a_connect_deny() {
+        let handled = handled_fs(landlock::ABI::V9, false);
         assert!(
             !handled.contains(landlock::AccessFs::ResolveUnix),
             "ResolveUnix must not be handled: {handled:?}"
         );
+    }
+
+    #[test]
+    fn resolve_unix_is_handled_when_a_connect_deny_exists() {
+        let handled = handled_fs(landlock::ABI::V9, true);
+        assert!(
+            handled.contains(landlock::AccessFs::ResolveUnix),
+            "ResolveUnix must be handled with a connect deny: {handled:?}"
+        );
+        // Lower ABIs cannot handle it at all.
+        assert!(!handled_fs(landlock::ABI::V8, true).contains(landlock::AccessFs::ResolveUnix));
     }
 
     #[test]
