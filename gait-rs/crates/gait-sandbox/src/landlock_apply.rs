@@ -227,6 +227,14 @@ pub(crate) fn apply_with_probe(
             crate::landlock_plan::Rights::List => {
                 landlock::BitFlags::from(landlock::AccessFs::ReadDir)
             }
+            // Connect-only grant: `ResolveUnix` on a pathname (a unix socket
+            // or a directory of them). No file read/write right comes with
+            // it. For a non-directory the file mask keeps ResolveUnix
+            // (landlock-0.4.x fs.rs), so a sibling socket in the same carved
+            // directory keeps its own connect right.
+            crate::landlock_plan::Rights::Connect => {
+                landlock::BitFlags::from(landlock::AccessFs::ResolveUnix)
+            }
         };
         if !rule.is_dir {
             access &= AccessFs::from_file(abi);

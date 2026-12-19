@@ -386,6 +386,7 @@ async fn cwd_outside_scope_errors_without_emitting_cwd_event() {
         local_bind: false,
         read_deny: Default::default(),
         write_deny: Default::default(),
+        connect_deny: Default::default(),
         write_allow_in_deny: Vec::new(),
     };
     let tool = ShellTool::new(
@@ -458,6 +459,7 @@ async fn cwd_inside_scope_still_succeeds_and_emits_cwd_event() {
         local_bind: false,
         read_deny: Default::default(),
         write_deny: Default::default(),
+        connect_deny: Default::default(),
         write_allow_in_deny: Vec::new(),
     };
     let tool = ShellTool::new(

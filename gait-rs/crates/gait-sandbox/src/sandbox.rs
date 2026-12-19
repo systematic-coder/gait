@@ -141,6 +141,11 @@ pub struct SandboxScope {
     pub read_deny: DenyPaths,
     /// Deny paths applied to the write scope — see [`DenyPaths`] doc comment.
     pub write_deny: DenyPaths,
+    /// Socket paths this process may not `connect()` to (unix sockets, the
+    /// pathname sockets Landlock's `ResolveUnix` right covers on Linux).
+    /// Same hard floor as read/write deny: sourced from the hand's own local
+    /// config, never from the wire.
+    pub connect_deny: DenyPaths,
     /// Paths that stay writable although a `write_deny` path contains them. Set only by the hand from its own layout, never from the wire.
     pub write_allow_in_deny: Vec<PathBuf>,
 }
@@ -309,6 +314,7 @@ pub fn brain_scope() -> SandboxScope {
         local_bind: false,
         read_deny: DenyPaths::default(),
         write_deny: DenyPaths::default(),
+        connect_deny: DenyPaths::default(),
         write_allow_in_deny: Vec::new(),
     }
 }
@@ -720,6 +726,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -749,6 +756,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -774,6 +782,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -798,6 +807,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
@@ -817,6 +827,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let sbpl = build_sbpl(&scope);
@@ -840,6 +851,7 @@ mod tests {
             local_bind: true,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -859,6 +871,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -882,6 +895,7 @@ mod tests {
             write_deny: DenyPaths {
                 paths: vec![PathBuf::from("/repo/.git")],
             },
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -978,6 +992,7 @@ mod tests {
                 paths: vec![secret.clone()],
             },
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let profile = build_sbpl(&scope);
@@ -1012,6 +1027,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -1047,6 +1063,7 @@ mod tests {
             local_bind: false,
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         };
         let p = build_sbpl(&scope);
@@ -2249,6 +2266,7 @@ pub mod ceiling {
             // Deny policy wiring lands in Task 7 (path-var expansion of cfg.deny).
             read_deny: DenyPaths::default(),
             write_deny: DenyPaths::default(),
+            connect_deny: DenyPaths::default(),
             write_allow_in_deny: Vec::new(),
         }
     }

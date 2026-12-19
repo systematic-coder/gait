@@ -231,6 +231,13 @@ pub struct DenyConfig {
     /// Exact files/directories denied within the write scope.
     #[serde(default = "crate::config::defaults::default_deny_paths")]
     pub write: Vec<String>,
+    /// Exact socket paths a sealed process may not `connect()` to. Unlike
+    /// `read`/`write` this list has NO built-in default: absent or empty means
+    /// nothing is denied, so no existing config changes behaviour. Same path
+    /// forms as the other deny lists (literal absolute / `~` / `$CODEBASE`
+    /// paths; no wildcards, no relative entries).
+    #[serde(default)]
+    pub connect: Vec<String>,
 }
 
 impl Default for DenyConfig {
@@ -238,6 +245,7 @@ impl Default for DenyConfig {
         Self {
             read: crate::config::defaults::default_deny_paths(),
             write: crate::config::defaults::default_deny_paths(),
+            connect: Vec::new(),
         }
     }
 }
@@ -715,6 +723,7 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                 for (field, entries) in [
                     ("sandbox.deny.read", &config.sandbox.deny.read),
                     ("sandbox.deny.write", &config.sandbox.deny.write),
+                    ("sandbox.deny.connect", &config.sandbox.deny.connect),
                 ] {
                     for entry in entries {
                         if let Some(problem) = sandbox_deny_entry_problem(field, entry) {

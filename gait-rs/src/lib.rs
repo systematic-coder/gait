@@ -257,6 +257,7 @@ pub async fn __dispatch_role(argv: &[String]) {
                 tool: a.tool,
                 output_spool: a.output_spool,
                 seal: a.seal != "false",
+                unix_connect: false,
             };
             run_hand(config).await;
         }

@@ -326,6 +326,30 @@ fn deny_defaults_to_empty() {
 }
 
 #[test]
+fn deny_connect_defaults_to_empty() {
+    // `sandbox.deny.connect` is a socket-deny list; unlike read/write it has
+    // NO built-in default — absent means empty, so no config that works
+    // today changes behaviour.
+    let cfg = GaitConfig::default();
+    assert!(cfg.sandbox.deny.connect.is_empty());
+    let dir = TempDir::new().unwrap();
+    std::fs::write(dir.path().join("gait.jsonc"), r#"{"model":"m"}"#).unwrap();
+    let cfg = load_config(dir.path());
+    assert!(cfg.sandbox.deny.connect.is_empty());
+}
+
+#[test]
+fn deny_connect_round_trips() {
+    let json = r#"{"model":"m","sandbox":{"deny":{"connect":["/run/user/1000/docker.sock"]}}}"#;
+    let cfg: GaitConfig = serde_json::from_str(json).unwrap();
+    assert_eq!(cfg.sandbox.deny.connect, vec!["/run/user/1000/docker.sock"]);
+    let encoded = serde_json::to_string(&cfg).unwrap();
+    assert!(encoded.contains("docker.sock"), "{encoded}");
+    let decoded: GaitConfig = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded.sandbox.deny.connect, cfg.sandbox.deny.connect);
+}
+
+#[test]
 
 fn output_schema_retries_defaults_to_3() {
     let cfg = GaitConfig::default();

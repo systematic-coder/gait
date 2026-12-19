@@ -30,6 +30,9 @@ pub(crate) enum Rights {
     /// List-only: `ReadDir` for a carved directory that has a deny beneath
     /// it. Carries no read or write of file contents.
     List,
+    /// Connect-only: a Landlock `ResolveUnix` grant on a pathname (a unix
+    /// socket file, or a directory of them). Carries no file read/write right.
+    Connect,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,6 +55,9 @@ pub(crate) struct NetPlan {
 pub(crate) struct LandlockPlan {
     pub read: Vec<PathRule>,
     pub write: Vec<PathRule>,
+    /// Connect grants on `/` carved around `scope.connect_deny`, when the
+    /// scope carries a connect deny; empty otherwise.
+    pub connect: Vec<PathRule>,
     pub net: NetPlan,
 }
 
@@ -190,7 +196,65 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
         connect_ports,
     };
 
-    LandlockPlan { read, write, net }
+    let connect = if scope.connect_deny.paths.is_empty() {
+        Vec::new()
+    } else {
+        let denies = scope.connect_deny.resolved();
+        // Carve `/` so every pathname socket not denied stays connectable,
+        // then walk each deny's ancestors directly: a sibling of the denied
+        // path at every level (including a sibling socket in the denied
+        // socket's own directory) gets its own Connect rule. This local walk
+        // also lands when `/` itself cannot be listed (a process already
+        // under an outer seal), where the root carve yields nothing.
+        let mut rules = carve_roots(&[PathBuf::from("/")], &denies, Rights::Connect);
+        rules.retain(|r| r.rights != Rights::List);
+        let deny_set = deny_set(&denies);
+        for d in &denies {
+            let mut cur = d.parent();
+            while let Some(dir) = cur {
+                if let Ok(rd) = std::fs::read_dir(dir) {
+                    let mut children: Vec<PathBuf> =
+                        rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+                    children.sort();
+                    for child in children {
+                        // The denied path itself, its ancestors, and anything
+                        // beneath a deny gets no rule — a directory Connect
+                        // rule would re-grant the denied socket through it.
+                        // Links are skipped like in `carve`.
+                        if is_denied(&child, &deny_set)
+                            || has_deny_beneath(&child, &deny_set)
+                            || std::fs::symlink_metadata(&child)
+                                .is_ok_and(|m| m.file_type().is_symlink())
+                        {
+                            continue;
+                        }
+                        let meta = match std::fs::metadata(&child) {
+                            Ok(m) => m,
+                            Err(_) => continue,
+                        };
+                        rules.push(PathRule {
+                            path: child,
+                            rights: Rights::Connect,
+                            is_dir: meta.is_dir(),
+                        });
+                    }
+                }
+                if dir == Path::new("/") {
+                    break;
+                }
+                cur = dir.parent();
+            }
+        }
+        rules.dedup_by(|a, b| a.path == b.path && a.rights == b.rights);
+        rules
+    };
+
+    LandlockPlan {
+        read,
+        write,
+        connect,
+        net,
+    }
 }
 
 #[cfg(test)]
@@ -745,5 +809,62 @@ mod tests {
         let wa = p.write.iter().find(|x| x.path == r.join("w/a")).unwrap();
         assert_eq!(wa.rights, Rights::List);
         assert!(paths(&p.write).contains(&r.join("w/a/keep")));
+    }
+
+    // ── connect deny carve ────────────────────────────────────────────────────
+
+    #[test]
+    fn a_connect_deny_leaves_other_directories_connectable_and_the_path_itself_not() {
+        let (_d, r) = tmp();
+        mk(&r.join("sockets/agent.sock"), true);
+        mk(&r.join("other/data"), true);
+        let scope = SandboxScope {
+            connect_deny: deny(&r.join("sockets/agent.sock")),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        // Other directories keep a full Connect rule; the denied path has none.
+        assert!(p
+            .connect
+            .iter()
+            .any(|x| x.path == r.join("other") && x.rights == Rights::Connect));
+        // Ancestor ReadDir rules are dropped: they mean nothing for connect.
+        assert!(!p.connect.iter().any(|x| x.rights == Rights::List));
+        assert!(!covered(&p.connect, &r.join("sockets/agent.sock")));
+    }
+
+    #[test]
+    fn no_connect_deny_makes_no_connect_rules() {
+        let (_d, r) = tmp();
+        mk(&r.join("sockets/agent.sock"), true);
+        let scope = SandboxScope::default();
+        let _ = r;
+        let p = plan(&scope);
+        assert!(p.connect.is_empty());
+    }
+
+    #[test]
+    fn a_socket_beside_the_denied_one_stays_connectable() {
+        // Same directory: the sibling socket gets its own Connect file rule,
+        // the denied path gets none.
+        let (_d, r) = tmp();
+        mk(&r.join("sockets/agent.sock"), true);
+        mk(&r.join("sockets/other.sock"), true);
+        let scope = SandboxScope {
+            connect_deny: deny(&r.join("sockets/agent.sock")),
+            ..Default::default()
+        };
+        let p = plan(&scope);
+        let sibling = p
+            .connect
+            .iter()
+            .find(|x| x.path == r.join("sockets/other.sock"))
+            .expect("sibling socket must have a rule");
+        assert_eq!(sibling.rights, Rights::Connect);
+        assert!(!sibling.is_dir);
+        assert!(!p
+            .connect
+            .iter()
+            .any(|x| x.path == r.join("sockets/agent.sock")));
     }
 }

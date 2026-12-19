@@ -108,6 +108,10 @@ pub struct HandConfig {
     /// When false, skip platform_sandbox().apply() and use NoopSandbox instead.
     /// Set by the spine based on the per-turn sandbox engagement flag.
     pub seal: bool,
+    /// When true, the hand's connect deny is dropped for this call only (the
+    /// `sockets` whitelist grant, read by the spine off the raw grant strings).
+    /// Never comes from the wire's scope.
+    pub unix_connect: bool,
 }
 
 // ── run_hand ──────────────────────────────────────────────────────────────────
@@ -215,6 +219,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         &config.gait_dir,
         &config.codebase,
         &config.session,
+        config.unix_connect,
     ) {
         Ok(scope) => scope,
         Err(e) => return err_outcome(deny_home_unresolved_message(&e)),
@@ -616,6 +621,16 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
 
 // ── build_scope_from_impulse ──────────────────────────────────────────────────
 
+/// The hard-floored deny policy the hand sources from its own local config:
+/// read/write for file tools, connect for unix-socket connects. Never from
+/// the wire.
+#[derive(Debug)]
+struct LocalDenyPolicy {
+    read: crate::sandbox::DenyPaths,
+    write: crate::sandbox::DenyPaths,
+    connect: crate::sandbox::DenyPaths,
+}
+
 /// Hard floor: read_deny/write_deny are ALWAYS sourced from the hand's own
 /// locally-loaded SandboxConfig, never from `impulse.requested` — a brain
 /// (sealed, network-facing, distrusted) must not be able to supply or widen
@@ -625,10 +640,7 @@ fn local_deny_policy(
     cfg: &gait_types::config::GaitConfig,
     gait_dir: &Path,
     codebase: &Path,
-) -> Result<
-    (crate::sandbox::DenyPaths, crate::sandbox::DenyPaths),
-    gait_sandbox::sandbox::ceiling::DenyHomeUnresolved,
-> {
+) -> Result<LocalDenyPolicy, gait_sandbox::sandbox::ceiling::DenyHomeUnresolved> {
     local_deny_policy_with(
         cfg,
         gait_dir,
@@ -647,27 +659,27 @@ fn local_deny_policy_with(
     codebase: &Path,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     native_home: impl Fn() -> Option<PathBuf>,
-) -> Result<
-    (crate::sandbox::DenyPaths, crate::sandbox::DenyPaths),
-    gait_sandbox::sandbox::ceiling::DenyHomeUnresolved,
-> {
+) -> Result<LocalDenyPolicy, gait_sandbox::sandbox::ceiling::DenyHomeUnresolved> {
     let home = var("HOME")
         .and_then(|v| v.into_string().ok())
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(native_home);
-    let (mut read, mut write) = (
-        gait_sandbox::sandbox::ceiling::deny_paths_with_home(
-            &cfg.sandbox.deny.read,
-            home.as_deref(),
-            codebase,
-        )?,
-        gait_sandbox::sandbox::ceiling::deny_paths_with_home(
-            &cfg.sandbox.deny.write,
-            home.as_deref(),
-            codebase,
-        )?,
-    );
+    let mut read = gait_sandbox::sandbox::ceiling::deny_paths_with_home(
+        &cfg.sandbox.deny.read,
+        home.as_deref(),
+        codebase,
+    )?;
+    let mut write = gait_sandbox::sandbox::ceiling::deny_paths_with_home(
+        &cfg.sandbox.deny.write,
+        home.as_deref(),
+        codebase,
+    )?;
+    let connect = gait_sandbox::sandbox::ceiling::deny_paths_with_home(
+        &cfg.sandbox.deny.connect,
+        home.as_deref(),
+        codebase,
+    )?;
     // The gait dir's own identity folders are read-denied here; their writes
     // are covered by the whole-gait-dir write deny below.
     read.paths.push(gait_dir.join("identity"));
@@ -693,7 +705,11 @@ fn local_deny_policy_with(
     // control and audit files. The session's outputs and process logs are
     // carved back in by `gait_dir_write_allow`.
     write.paths.push(gait_dir.to_path_buf());
-    Ok((read, write))
+    Ok(LocalDenyPolicy {
+        read,
+        write,
+        connect,
+    })
 }
 
 /// Create the write allows inside the gait dir before the seal is applied. The
@@ -863,13 +879,19 @@ pub fn build_scope_from_impulse(
     gait_dir: &Path,
     codebase: &Path,
     session: &str,
+    unix_connect: bool,
 ) -> Result<SandboxScope, gait_sandbox::sandbox::ceiling::DenyHomeUnresolved> {
-    let (read_deny, write_deny) = local_deny_policy(local_config, gait_dir, codebase)?;
+    let policy = local_deny_policy(local_config, gait_dir, codebase)?;
 
     let Some(s) = impulse.requested.as_ref() else {
         return Ok(SandboxScope {
-            read_deny,
-            write_deny,
+            read_deny: policy.read,
+            write_deny: policy.write,
+            connect_deny: if unix_connect {
+                crate::sandbox::DenyPaths::default()
+            } else {
+                policy.connect
+            },
             write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
             ..SandboxScope::default()
         });
@@ -895,8 +917,13 @@ pub fn build_scope_from_impulse(
         read_all,
         network,
         local_bind: s.local_bind,
-        read_deny,
-        write_deny,
+        read_deny: policy.read,
+        write_deny: policy.write,
+        connect_deny: if unix_connect {
+            crate::sandbox::DenyPaths::default()
+        } else {
+            policy.connect
+        },
         write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
     })
 }
@@ -1013,6 +1040,7 @@ mod tests {
             other.path(),
             other.path(),
             "s1",
+            false,
         )
         .unwrap();
         assert!(!loaded(other.path()).sandbox.require);
@@ -1444,6 +1472,7 @@ mod tests {
             dir.path(),
             Path::new("/codebase"),
             "s1",
+            false,
         )
         .unwrap();
 
@@ -1471,32 +1500,88 @@ mod tests {
     }
 
     #[test]
+    fn build_scope_ignores_wire_supplied_connect_deny_and_honours_unix_connect() {
+        use gait_proto::gait::sandbox::v1::Impulse;
+
+        // The connect deny comes from the hand's own local config, never from
+        // the wire (the Scope proto has no connect field at all — that is the
+        // point). `unix_connect` (the `sockets` whitelist grant) drops it for
+        // that hand only.
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::write(
+            dir.path().join("gait.jsonc"),
+            r#"{"sandbox":{"deny":{"connect":["/run/agent.sock"]}}}"#,
+        )
+        .unwrap();
+        let socket = PathBuf::from("/run/agent.sock");
+
+        let scope = build_scope_from_impulse(
+            &Impulse::default(),
+            &loaded(dir.path()),
+            dir.path(),
+            Path::new("/codebase"),
+            "s1",
+            false,
+        )
+        .unwrap();
+        assert_eq!(scope.connect_deny.paths, vec![socket.clone()]);
+
+        let scope = build_scope_from_impulse(
+            &Impulse::default(),
+            &loaded(dir.path()),
+            dir.path(),
+            Path::new("/codebase"),
+            "s1",
+            true,
+        )
+        .unwrap();
+        assert!(
+            scope.connect_deny.paths.is_empty(),
+            "unix_connect must drop the connect deny: {:?}",
+            scope.connect_deny.paths
+        );
+        // The read/write floor is untouched by the sockets grant.
+        assert!(
+            !scope.read_deny.paths.is_empty(),
+            "read_deny must still be the local floor"
+        );
+    }
+
+    #[test]
     fn identity_folders_are_denied_to_read_and_write() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let (read, write) =
+        let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let key = dir.path().join("identity").join("device.jwk.json");
-        assert!(classify_denial_by_path(&key, &read, &[]).is_some());
-        assert!(classify_denial_by_path(&key, &write, &[]).is_some());
+        assert!(classify_denial_by_path(&key, &policy.read, &[]).is_some());
+        assert!(classify_denial_by_path(&key, &policy.write, &[]).is_some());
         let root = dir.path().join("identity-root").join("root.jwk.json");
-        assert!(classify_denial_by_path(&root, &read, &[]).is_some());
-        assert!(classify_denial_by_path(&dir.path().join("notes.txt"), &read, &[]).is_none());
+        assert!(classify_denial_by_path(&root, &policy.read, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&dir.path().join("notes.txt"), &policy.read, &[]).is_none()
+        );
     }
 
     #[test]
     fn the_sealed_hand_cannot_write_the_gait_dir_gait_jsonc() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let (_read, write) =
+        let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
-        assert!(classify_denial_by_path(&dir.path().join("gait.jsonc"), &write, &[]).is_some());
+        assert!(
+            classify_denial_by_path(&dir.path().join("gait.jsonc"), &policy.write, &[]).is_some()
+        );
         // The whole gait dir is denied, not only its config file.
         assert!(
-            classify_denial_by_path(&dir.path().join("processes.jsonl"), &write, &[]).is_some()
+            classify_denial_by_path(&dir.path().join("processes.jsonl"), &policy.write, &[])
+                .is_some()
         );
         let outside = tempfile::TempDir::new().unwrap();
-        assert!(classify_denial_by_path(&outside.path().join("notes.txt"), &write, &[]).is_none());
+        assert!(
+            classify_denial_by_path(&outside.path().join("notes.txt"), &policy.write, &[])
+                .is_none()
+        );
     }
 
     #[test]
@@ -1514,6 +1599,7 @@ mod tests {
             dir.path(),
             Path::new("/codebase"),
             "s1",
+            false,
         )
         .unwrap();
         assert_eq!(no_request.write_allow_in_deny, expected);
@@ -1535,6 +1621,7 @@ mod tests {
             dir.path(),
             Path::new("/codebase"),
             "s1",
+            false,
         )
         .unwrap();
         assert_eq!(with_request.write_allow_in_deny, expected);
@@ -1554,7 +1641,7 @@ mod tests {
     fn the_sealed_hand_cannot_write_control_or_audit_paths_in_the_gait_dir() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let (_read, write) =
+        let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(dir.path(), "s1");
         let g = dir.path();
@@ -1571,7 +1658,7 @@ mod tests {
             g.join(".active/other/outputs/x"),
         ] {
             assert!(
-                classify_denial_by_path(&p, &write, &allow).is_some(),
+                classify_denial_by_path(&p, &policy.write, &allow).is_some(),
                 "{} must be write-denied",
                 p.display()
             );
@@ -1582,7 +1669,7 @@ mod tests {
     fn the_sealed_hand_may_write_its_own_outputs_and_process_logs() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let (_read, write) =
+        let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(dir.path(), "s1");
         let g = dir.path();
@@ -1592,7 +1679,7 @@ mod tests {
         ];
         for p in &own {
             assert!(
-                classify_denial_by_path(p, &write, &allow).is_none(),
+                classify_denial_by_path(p, &policy.write, &allow).is_none(),
                 "{} must stay writable",
                 p.display()
             );
@@ -1600,7 +1687,7 @@ mod tests {
         let others = [g.join("processes/s2/n.log"), g.join(".active/s2/outputs/x")];
         for p in &others {
             assert!(
-                classify_denial_by_path(p, &write, &allow).is_some(),
+                classify_denial_by_path(p, &policy.write, &allow).is_some(),
                 "{} must be write-denied",
                 p.display()
             );
@@ -1611,13 +1698,15 @@ mod tests {
     fn a_new_top_level_entry_in_the_gait_dir_is_denied_by_default() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let (_read, write) =
+        let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(dir.path(), "s1");
-        assert!(
-            classify_denial_by_path(&dir.path().join("brand-new-thing/x"), &write, &allow)
-                .is_some()
-        );
+        assert!(classify_denial_by_path(
+            &dir.path().join("brand-new-thing/x"),
+            &policy.write,
+            &allow
+        )
+        .is_some());
     }
 
     #[test]
@@ -1627,13 +1716,12 @@ mod tests {
         let elsewhere = tempfile::TempDir::new().unwrap();
         let link = elsewhere.path().join("gd-link");
         std::os::unix::fs::symlink(real.path(), &link).unwrap();
-        let (_read, write) =
-            local_deny_policy(&loaded(&link), &link, Path::new("/codebase")).unwrap();
+        let policy = local_deny_policy(&loaded(&link), &link, Path::new("/codebase")).unwrap();
         for spelling in [real.path().to_path_buf(), link.clone()] {
             let allow = gait_dir_write_allow(&spelling, "s1");
             for p in [spelling.join("gait.jsonc"), spelling.join("agents/x")] {
                 assert!(
-                    classify_denial_by_path(&p, &write, &allow).is_some(),
+                    classify_denial_by_path(&p, &policy.write, &allow).is_some(),
                     "{} must be write-denied",
                     p.display()
                 );
@@ -1643,7 +1731,7 @@ mod tests {
                 spelling.join("processes/s1/n.log"),
             ] {
                 assert!(
-                    classify_denial_by_path(&p, &write, &allow).is_none(),
+                    classify_denial_by_path(&p, &policy.write, &allow).is_none(),
                     "{} must stay writable",
                     p.display()
                 );
@@ -1663,13 +1751,13 @@ mod tests {
         );
         std::fs::create_dir_all(gait_state::session::live::outputs_dir(g, "s1")).unwrap();
         std::fs::create_dir_all(g.join("processes/s1")).unwrap();
-        let (_read, write) = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
+        let policy = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(g, "s1");
         for name in top_level_names(g) {
             let entry = g.join(&name);
             let ancestor = allow.iter().any(|a| a.starts_with(&entry));
             assert!(
-                ancestor || classify_denial_by_path(&entry, &write, &allow).is_some(),
+                ancestor || classify_denial_by_path(&entry, &policy.write, &allow).is_some(),
                 "top-level entry {name} is neither write-denied nor an ancestor of an allow path: add it to the hand's allow set or leave it denied on purpose"
             );
         }
@@ -1680,12 +1768,16 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
         let g = dir.path();
-        let (read, _write) = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
-        assert!(read.paths.contains(&g.join("identity")));
-        assert!(read.paths.contains(&g.join("identity-root")));
-        assert!(classify_denial_by_path(&g.join("identity/device.jwk.json"), &read, &[]).is_some());
+        let policy = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
+        assert!(policy.read.paths.contains(&g.join("identity")));
+        assert!(policy.read.paths.contains(&g.join("identity-root")));
         assert!(
-            classify_denial_by_path(&g.join("identity-root/root.jwk.json"), &read, &[]).is_some()
+            classify_denial_by_path(&g.join("identity/device.jwk.json"), &policy.read, &[])
+                .is_some()
+        );
+        assert!(
+            classify_denial_by_path(&g.join("identity-root/root.jwk.json"), &policy.read, &[])
+                .is_some()
         );
     }
 
@@ -1698,7 +1790,7 @@ mod tests {
         let var = move |k: &str| {
             (k == "MACHINE_IDENTITY_DIR").then(|| machine_path.clone().into_os_string())
         };
-        let (read, write) = local_deny_policy_with(
+        let policy = local_deny_policy_with(
             &loaded(dir.path()),
             dir.path(),
             Path::new("/codebase"),
@@ -1708,16 +1800,19 @@ mod tests {
         .unwrap();
         let key = machine.path().join("services").join("some.jwk.json");
         assert!(
-            classify_denial_by_path(&key, &read, &[]).is_some(),
+            classify_denial_by_path(&key, &policy.read, &[]).is_some(),
             "read of machine dir must be denied"
         );
         assert!(
-            classify_denial_by_path(&key, &write, &[]).is_some(),
+            classify_denial_by_path(&key, &policy.write, &[]).is_some(),
             "write of machine dir must be denied"
         );
-        assert!(
-            classify_denial_by_path(&machine.path().join("enrolments.json"), &read, &[]).is_some()
-        );
+        assert!(classify_denial_by_path(
+            &machine.path().join("enrolments.json"),
+            &policy.read,
+            &[]
+        )
+        .is_some());
     }
 
     #[tokio::test]
@@ -1729,17 +1824,17 @@ mod tests {
         let ws = tempfile::TempDir::new().unwrap();
         let home_path = home.path().to_path_buf();
         let var = move |k: &str| (k == "HOME").then(|| home_path.clone().into_os_string());
-        let (read_deny, write_deny) =
+        let policy =
             local_deny_policy_with(&loaded(gait.path()), gait.path(), ws.path(), var, || {
                 gait_sandbox::sandbox::ceiling::native_home().ok()
             })
             .unwrap();
         let machine = home.path().join(".local/share/machine-identity");
         assert!(!machine.exists());
-        assert!(read_deny.paths.contains(&machine));
+        assert!(policy.read.paths.contains(&machine));
         let scope = SandboxScope {
-            read_deny,
-            write_deny,
+            read_deny: policy.read,
+            write_deny: policy.write,
             write_allow_in_deny: Vec::new(),
             read_all: true,
             ..SandboxScope::default()
@@ -1769,7 +1864,7 @@ mod tests {
         gait_ops::workspace::run_init(dir.path()).unwrap();
         let var =
             |k: &str| (k == gait_identity::DENY_PATHS_ENV).then(|| "/spine/a:/spine/m".into());
-        let (read, _) = local_deny_policy_with(
+        let policy = local_deny_policy_with(
             &loaded(dir.path()),
             dir.path(),
             Path::new("/codebase"),
@@ -1777,7 +1872,7 @@ mod tests {
             || gait_sandbox::sandbox::ceiling::native_home().ok(),
         )
         .unwrap();
-        assert!(classify_denial_by_path(Path::new("/spine/m/x"), &read, &[]).is_some());
+        assert!(classify_denial_by_path(Path::new("/spine/m/x"), &policy.read, &[]).is_some());
     }
 
     #[test]
@@ -1787,7 +1882,7 @@ mod tests {
         let home = tempfile::TempDir::new().unwrap();
         let home_path = home.path().to_path_buf();
         let var = move |k: &str| (k == "HOME").then(|| home_path.clone().into_os_string());
-        let (read, write) = local_deny_policy_with(
+        let policy = local_deny_policy_with(
             &loaded(gait.path()),
             gait.path(),
             Path::new("/codebase"),
@@ -1802,24 +1897,24 @@ mod tests {
         ];
         for p in &denied {
             assert!(
-                classify_denial_by_path(p, &read, &[]).is_some(),
+                classify_denial_by_path(p, &policy.read, &[]).is_some(),
                 "read of {} must be denied by default tilde-deny patterns",
                 p.display()
             );
             assert!(
-                classify_denial_by_path(p, &write, &[]).is_some(),
+                classify_denial_by_path(p, &policy.write, &[]).is_some(),
                 "write of {} must be denied by default tilde-deny patterns",
                 p.display()
             );
         }
         let plain = home.path().join("notes/plain.txt");
         assert!(
-            classify_denial_by_path(&plain, &read, &[]).is_none(),
+            classify_denial_by_path(&plain, &policy.read, &[]).is_none(),
             "read of {} must not be denied",
             plain.display()
         );
         assert!(
-            classify_denial_by_path(&plain, &write, &[]).is_none(),
+            classify_denial_by_path(&plain, &policy.write, &[]).is_none(),
             "write of {} must not be denied",
             plain.display()
         );
@@ -1866,7 +1961,7 @@ mod tests {
             r#"{ "sandbox": { "deny": { "read": ["$CODEBASE/secret", "/abs/x"], "write": [] } } }"#,
         )
         .unwrap();
-        let (read, write) = local_deny_policy_with(
+        let policy = local_deny_policy_with(
             &loaded(dir.path()),
             dir.path(),
             Path::new("/codebase"),
@@ -1874,10 +1969,12 @@ mod tests {
             || None,
         )
         .unwrap();
-        assert!(classify_denial_by_path(Path::new("/codebase/secret/k"), &read, &[]).is_some());
-        assert!(classify_denial_by_path(Path::new("/codebase/other"), &read, &[]).is_none());
         assert!(
-            classify_denial_by_path(Path::new("/codebase/secret/k"), &write, &[]).is_none(),
+            classify_denial_by_path(Path::new("/codebase/secret/k"), &policy.read, &[]).is_some()
+        );
+        assert!(classify_denial_by_path(Path::new("/codebase/other"), &policy.read, &[]).is_none());
+        assert!(
+            classify_denial_by_path(Path::new("/codebase/secret/k"), &policy.write, &[]).is_none(),
             "write deny list is empty, nothing must be denied for write"
         );
     }
