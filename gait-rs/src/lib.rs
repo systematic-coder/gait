@@ -234,6 +234,11 @@ pub async fn __dispatch_role(argv: &[String]) {
                 output_spool: Option<std::path::PathBuf>,
                 #[arg(long, default_value = "true")]
                 seal: String,
+                /// Set by the spine when the matched whitelist entry carries
+                /// the `sockets` grant: the hand drops its connect deny for
+                /// this call only. Missing = false.
+                #[arg(long, default_value = "false")]
+                unix_connect: String,
                 /// Passed by the spine on Linux (`Containment::configure_enrolled`)
                 /// so this hand joins the brain's cascade group before it runs.
                 #[arg(long = "cascade-group", hide = true)]
@@ -257,7 +262,7 @@ pub async fn __dispatch_role(argv: &[String]) {
                 tool: a.tool,
                 output_spool: a.output_spool,
                 seal: a.seal != "false",
-                unix_connect: false,
+                unix_connect: a.unix_connect != "false",
             };
             run_hand(config).await;
         }

@@ -90,21 +90,31 @@ fn hand_identity_deny_env(
         .join(":"))
 }
 
-fn shell_access_and_whitelist_hit(
-    cmd: &str,
-    sandbox_cfg: &SandboxConfig,
-) -> (
-    crate::types::ToolAccess,
-    Option<Vec<crate::proto::gait::log::v1::SandboxWhitelistMatchItem>>,
-    bool,
-) {
+/// What a shell command's whitelist match grants: the widened tool access,
+/// the log items naming each granted dimension, whether the hand runs
+/// unsealed (`unsandbox`) and whether the hand's connect deny is dropped
+/// for this call (`sockets`).
+struct ShellGrants {
+    access: crate::types::ToolAccess,
+    items: Option<Vec<crate::proto::gait::log::v1::SandboxWhitelistMatchItem>>,
+    sandbox_free: bool,
+    unix_connect: bool,
+}
+
+fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> ShellGrants {
     use crate::sandbox_grant::SandboxGrant;
 
     let mut access = crate::sandbox::ceiling::access_for_tool("shell", sandbox_cfg);
+    let none = || ShellGrants {
+        access,
+        items: None,
+        sandbox_free: false,
+        unix_connect: false,
+    };
     let Some((entry, grants)) =
         crate::permissions::matching::whitelist_match(cmd, &sandbox_cfg.shell_whitelist)
     else {
-        return (access, None, false);
+        return none();
     };
     let mut items = Vec::with_capacity(grants.len());
     for grant in grants {
@@ -153,7 +163,22 @@ fn shell_access_and_whitelist_hit(
             pattern: entry.pattern.clone(),
         });
     }
-    (access, Some(items), sandbox_free)
+    let unix_connect = entry.grants.iter().any(|g| g == "sockets");
+    if unix_connect {
+        access.unix_connect = true;
+        items.push(crate::proto::gait::log::v1::SandboxWhitelistMatchItem {
+            tool_name: "shell".into(),
+            resource: cmd.into(),
+            dimension: "sockets".into(),
+            pattern: entry.pattern.clone(),
+        });
+    }
+    ShellGrants {
+        access,
+        items: Some(items),
+        sandbox_free,
+        unix_connect,
+    }
 }
 
 fn detached_shell_scope(
@@ -178,6 +203,7 @@ fn detached_shell_scope(
                 network: true,
                 spawns: true,
                 local_bind: true,
+                unix_connect: false,
             },
             true,
         ),
@@ -311,6 +337,7 @@ pub async fn run_tool_as_spine(
 
     let diag = crate::turn::DiagnosticSink::new(gait_dir, session_id);
     let mut sandbox_free = false;
+    let mut unix_connect = false;
     let output_capture_mode = match ProtoOutputCaptureMode::try_from(impulse.output_capture_mode) {
         Ok(ProtoOutputCaptureMode::Returned) => OutputCaptureMode::Returned,
         Ok(ProtoOutputCaptureMode::Spool) => OutputCaptureMode::Spool,
@@ -361,10 +388,11 @@ pub async fn run_tool_as_spine(
                 _ => None,
             })
             .unwrap_or("");
-        let (access, hit, matched_sandbox_free) = shell_access_and_whitelist_hit(cmd, sandbox_cfg);
-        whitelist_hit = hit;
-        sandbox_free = matched_sandbox_free;
-        crate::sandbox::ceiling::compute_scope(access, sandbox_cfg, codebase, &jail)
+        let grants = shell_access_and_whitelist_hit(cmd, sandbox_cfg);
+        whitelist_hit = grants.items;
+        sandbox_free = grants.sandbox_free;
+        unix_connect = grants.unix_connect;
+        crate::sandbox::ceiling::compute_scope(grants.access, sandbox_cfg, codebase, &jail)
     } else {
         crate::sandbox::ceiling::bound_request(&impulse.tool, sandbox_cfg, codebase, &jail)
     };
@@ -604,6 +632,8 @@ pub async fn run_tool_as_spine(
             } else {
                 "false"
             })
+            .arg("--unix-connect")
+            .arg(if unix_connect { "true" } else { "false" })
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1132,8 +1162,8 @@ mod tests {
             grants: vec!["network".into(), "bind".into()],
         });
 
-        let (access, items, sandbox_free) =
-            shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
+        let grants = shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
+        let (access, items, sandbox_free) = (grants.access, grants.items, grants.sandbox_free);
         assert!(access.network, "network grant must still apply");
         assert!(access.local_bind, "bind grant must set local_bind");
         assert!(
@@ -1157,8 +1187,8 @@ mod tests {
             grants: vec!["network".into()],
         });
 
-        let (access, _items, sandbox_free) =
-            shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
+        let grants = shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
+        let (access, _items, sandbox_free) = (grants.access, grants.items, grants.sandbox_free);
         assert!(
             !access.local_bind,
             "no bind grant means local_bind stays false"
@@ -1176,15 +1206,75 @@ mod tests {
             grants: vec!["unsandbox".into()],
         });
 
-        let (_, items, matched) = shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
-        assert!(matched);
-        assert!(items
+        let grants = shell_access_and_whitelist_hit("flutter test foo.dart", &cfg);
+        assert!(grants.sandbox_free);
+        assert!(grants
+            .items
             .unwrap()
             .iter()
             .any(|item| item.dimension == "unsandbox"));
 
-        let (_, _, unmatched) = shell_access_and_whitelist_hit("dart test foo.dart", &cfg);
-        assert!(!unmatched);
+        let unmatched = shell_access_and_whitelist_hit("dart test foo.dart", &cfg);
+        assert!(!unmatched.sandbox_free);
+    }
+
+    #[test]
+    fn a_sockets_grant_sets_unix_connect_and_keeps_the_seal() {
+        use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
+
+        let mut cfg = SandboxConfig::default();
+        cfg.shell_whitelist.push(SandboxWhitelistEntry {
+            pattern: "docker *".into(),
+            grants: vec!["sockets".into()],
+        });
+
+        let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
+        assert!(
+            grants.unix_connect,
+            "a sockets grant must set unix_connect"
+        );
+        assert!(
+            grants.access.unix_connect,
+            "a sockets grant must widen the tool access"
+        );
+        assert!(
+            !grants.sandbox_free,
+            "a sockets grant does not disable the sandbox"
+        );
+        let items = grants.items.expect("whitelist matched");
+        assert!(
+            items.iter().any(|i| i.dimension == "sockets"),
+            "expected a sockets dimension in whitelist match items: {items:?}"
+        );
+    }
+
+    #[test]
+    fn unsandbox_still_sets_sandbox_free() {
+        use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
+
+        let mut cfg = SandboxConfig::default();
+        cfg.shell_whitelist.push(SandboxWhitelistEntry {
+            pattern: "docker *".into(),
+            grants: vec!["unsandbox".into()],
+        });
+
+        let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
+        assert!(grants.sandbox_free);
+        assert!(
+            !grants.unix_connect,
+            "unsandbox does not grant sockets"
+        );
+        assert!(!grants.access.unix_connect);
+    }
+
+    #[test]
+    fn no_grant_keeps_both_false() {
+        use gait_types::config::SandboxConfig;
+
+        let grants = shell_access_and_whitelist_hit("docker ps", &SandboxConfig::default());
+        assert!(!grants.sandbox_free);
+        assert!(!grants.unix_connect);
+        assert!(grants.items.is_none());
     }
 
     #[test]

@@ -425,6 +425,12 @@ pub struct ToolAccess {
     /// binding a loopback socket grants no reach beyond the local machine, so
     /// it is gated independently rather than folded into the network tier.
     pub local_bind: bool,
+    /// Whether the sandboxed process may `connect()` to unix sockets listed in
+    /// `sandbox.deny.connect` (the `sockets` whitelist grant). Distinct from
+    /// `local_bind` (which gates `bind()`), and never settable by a per-tool
+    /// override: it is granted only by an explicit whitelist match, read by
+    /// the spine off the raw grant strings.
+    pub unix_connect: bool,
 }
 
 impl ToolAccess {
@@ -1143,6 +1149,7 @@ mod tests {
                 network: false,
                 spawns: false,
                 local_bind: false,
+                unix_connect: false,
             }
         );
         assert!(!a.touches_world());

@@ -25,6 +25,7 @@ mod retired_event_kind;
 mod run_tool_hand;
 mod sessions_and_log;
 mod signin_stop;
+mod socket_deny_hand;
 mod stop_run;
 mod subagent_run;
 mod turn_fallback;
