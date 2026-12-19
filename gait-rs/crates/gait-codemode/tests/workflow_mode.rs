@@ -124,8 +124,6 @@ async fn workflow_mode_does_not_count_host_wait_time() {
     assert_eq!(report.value, json!(1));
 }
 
-/// Pure JavaScript spin must trip the workflow CPU budget and be reported
-/// as a timeout, promptly.
 #[tokio::test]
 async fn a_workflow_node_host_result_over_the_cap_is_refused() {
     let bytes = 40 * 1024 * 1024;
@@ -152,6 +150,8 @@ async fn a_workflow_node_host_result_over_the_cap_is_refused() {
     }
 }
 
+/// Pure JavaScript spin must trip the workflow CPU budget and be reported
+/// as a timeout, promptly.
 #[tokio::test]
 async fn workflow_mode_cpu_budget_trips_on_busy_loop() {
     let host = FakeHost::new();
