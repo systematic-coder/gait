@@ -358,7 +358,7 @@ impl Default for TransportConfig {
             connect_timeout: Duration::from_secs(10),
             ttfb_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(120),
-            stall_timeout: Duration::from_secs(100),
+            stall_timeout: Duration::from_secs(gait_types::config::default_provider_stall_timeout_secs()),
             absolute_cap: Duration::from_secs(600),
             json_timeout: Duration::from_secs(30),
             max_attempts: 3,
@@ -439,8 +439,17 @@ where
     yield Err(ProviderError::Timeout { phase: TimeoutPhase::Absolute });
     return;
     }
+    r = tokio::time::timeout(cfg.idle_timeout, next) => match r {
+    Err(_)         => { yield Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }); return; }
+    Ok(None)       => { gait_types::diagnostic::set_phase(gait_types::diagnostic::Phase::StreamEnd); return; }
+    Ok(Some(item)) => match item {
+    Ok(event) => { if match probe { Some(p) => p(&event.data), None => true } { last_output = tokio::time::Instant::now(); } yield Ok(event); }
+    Err(e) => { yield Err(sse_failure(e)); return; }
+    },
+    },
+    // After the event arm so a ready event is delivered before a stall fires.
     _ = async {
-        if let Some(_probe) = probe {
+        if probe.is_some() {
             tokio::time::sleep_until(last_output + cfg.stall_timeout).await;
         } else {
             std::future::pending::<()>().await;
@@ -449,14 +458,6 @@ where
     yield Err(ProviderError::Timeout { phase: TimeoutPhase::Stall });
     return;
     }
-    r = tokio::time::timeout(cfg.idle_timeout, next) => match r {
-    Err(_)         => { yield Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }); return; }
-    Ok(None)       => { gait_types::diagnostic::set_phase(gait_types::diagnostic::Phase::StreamEnd); return; }
-    Ok(Some(item)) => match item {
-    Ok(event) => { if probe.map_or(true, |p| p(&event.data)) { last_output = tokio::time::Instant::now(); } yield Ok(event); }
-    Err(e) => { yield Err(sse_failure(e)); return; }
-    },
-    },
     }
     }
     }
@@ -939,7 +940,7 @@ mod tests {
         }
     }
 
-    // A1: with an output probe installed, only events the probe calls output
+    // with an output probe installed, only events the probe calls output
     // reset the stall clock. A stream that emits non-output events every 10 ms
     // (e.g. keepalives) but never model output must cut off with
     // Timeout{Stall} at the stall timeout — not run to the idle timeout.
@@ -982,7 +983,7 @@ mod tests {
         }
     }
 
-    // A1: output events reset the stall clock, so a stream producing output
+    // output events reset the stall clock, so a stream producing output
     // well past the stall timeout stays alive.
     #[tokio::test(start_paused = true)]
     async fn output_events_keep_a_stream_alive_past_the_stall_timeout() {
@@ -1050,7 +1051,7 @@ mod tests {
         }
     }
 
-    // A1: without a probe the stall arm is compiled out of the guard — a
+    // without a probe the stall arm is compiled out of the guard — a
     // silent stream still ends in the pre-existing Timeout{Idle} at
     // idle_timeout, never Stall, so every non-OpenAI wire keeps today's
     // behaviour.

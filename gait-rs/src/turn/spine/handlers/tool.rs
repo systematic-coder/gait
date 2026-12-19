@@ -320,7 +320,7 @@ fn killed_by_signal(status: &std::process::ExitStatus) -> Option<i32> {
         }
     }
     let code = status.code()?;
-    if (128..192).contains(&code) {
+    if (129..=192).contains(&code) {
         Some(code - 128)
     } else {
         None
@@ -341,8 +341,38 @@ fn killed_message(signal: i32, partial: &str) -> String {
     }
 }
 
-fn killed_feedback(message: String, caller: crate::types::OutputPresentation) -> Feedback {
-    error_feedback(&message, caller)
+/// Feedback for a hand that wrote no usable response. A hand killed by a
+/// signal returns its partial output (the capture's tail) under the killed
+/// mark and is archived so the model gets a reference; any other failure keeps
+/// its plain error text and is not archived.
+fn failed_hand_feedback(
+    killed: Option<i32>,
+    other_message: impl FnOnce() -> String,
+    capture: &crate::tools::OutputCapture,
+    gait_dir: &Path,
+    session_id: &str,
+    tool: &str,
+    caller: crate::types::OutputPresentation,
+) -> Feedback {
+    let Some(signal) = killed else {
+        return error_feedback(&other_message(), caller);
+    };
+    let message = killed_message(
+        signal,
+        &crate::turn::denial_hint::read_spool_tail(capture.path()),
+    );
+    // The message already embeds the capture's tail, so the message itself is
+    // archived (passing the capture would replace it with the capture file's
+    // preview and drop the killed mark). The archive holds only that tail.
+    super::output::finalize_feedback(
+        error_feedback(&message, caller),
+        gait_dir,
+        session_id,
+        tool,
+        None,
+        caller,
+        caller,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -811,61 +841,35 @@ pub async fn run_tool_as_spine(
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Error(e)),
         }) => error_feedback(&format!("hand error: {}", e.message), caller),
-        Ok(HandResponse { outcome: None }) => {
-            let message = match killed {
-                Some(signal) => killed_message(
-                    signal,
-                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
-                ),
-                None => format!(
+        Ok(HandResponse { outcome: None }) => failed_hand_feedback(
+            killed,
+            || {
+                format!(
                     "hand returned empty HandResponse; hand {}",
                     hand_exit_detail(&out)
-                ),
-            };
-            super::output::finalize_feedback(
-                killed_feedback(message, caller),
-                gait_dir,
-                session_id,
-                &impulse.tool,
-                // The killed message already embeds the capture's spool tail;
-                // archive the message itself so the preview opens with the
-                // killed mark (passing the capture would replace the string
-                // with the capture file's preview, dropping the mark).
-                if killed.is_some() {
-                    None
-                } else {
-                    Some(capture)
-                },
-                caller,
-                caller,
-            )
-        }
-        Err(_) => {
-            let message = match killed {
-                Some(signal) => killed_message(
-                    signal,
-                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
-                ),
-                None => format!(
+                )
+            },
+            &capture,
+            gait_dir,
+            session_id,
+            &impulse.tool,
+            caller,
+        ),
+        Err(_) => failed_hand_feedback(
+            killed,
+            || {
+                format!(
                     "hand crashed (exit {}): {}",
                     out.status,
                     String::from_utf8_lossy(&out.stderr)
-                ),
-            };
-            super::output::finalize_feedback(
-                killed_feedback(message, caller),
-                gait_dir,
-                session_id,
-                &impulse.tool,
-                if killed.is_some() {
-                    None
-                } else {
-                    Some(capture)
-                },
-                caller,
-                caller,
-            )
-        }
+                )
+            },
+            &capture,
+            gait_dir,
+            session_id,
+            &impulse.tool,
+            caller,
+        ),
     };
 
     // If the hand spawned a detached process, record it in processes.jsonl.
@@ -1035,6 +1039,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn a_non_signal_exit_is_not_killed() {
         use std::os::unix::process::ExitStatusExt;
         assert_eq!(
@@ -1056,6 +1061,15 @@ mod tests {
             None,
             "N must be in 1..=64"
         );
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw(128 << 8)),
+            None,
+            "exit 128 is signal 0, not a kill"
+        );
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw(192 << 8)),
+            Some(64)
+        );
     }
 
     #[test]
@@ -1072,8 +1086,8 @@ mod tests {
         let feedback = super::super::output::finalize_feedback(
             // As in production: the message embeds the capture's spool tail,
             // and the message itself (not the spool) is archived.
-            super::killed_feedback(
-                killed_message(
+            error_feedback(
+                &killed_message(
                     15,
                     &crate::turn::denial_hint::read_spool_tail(capture.path()),
                 ),
@@ -1105,6 +1119,23 @@ mod tests {
             1,
             "the partial output must appear exactly once in the preview: {text:?}"
         );
+    }
+
+    #[test]
+    fn a_large_killed_message_keeps_the_killed_mark_in_the_preview() {
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        let caller = crate::types::OutputPresentation::ModelPreview;
+        let partial = "x".repeat(40 * 1024);
+        let feedback = super::super::output::finalize_feedback(
+            error_feedback(&killed_message(9, &partial), caller),
+            gait_dir.path(),
+            "session-b",
+            "shell",
+            None,
+            caller,
+            caller,
+        );
+        assert!(crate::turn::tool_failure::is_killed_feedback(&feedback));
     }
 
     #[test]
