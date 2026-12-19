@@ -172,6 +172,37 @@ fn handled_fs(abi: landlock::ABI, with_connect: bool) -> landlock::BitFlags<land
     handled
 }
 
+/// The access mask a planned rule is added with. Pure: the tests assert on it
+/// directly, and the applier uses it for every rule it adds.
+///
+/// For a non-directory the mask is further masked to file rights (a directory
+/// right on a file fails with EINVAL); for a Connect file rule that keeps
+/// `ResolveUnix` (landlock-0.4.x fs.rs), so a sibling socket in the same
+/// carved directory keeps its own connect right.
+fn rule_mask(
+    rights: crate::landlock_plan::Rights,
+    abi: landlock::ABI,
+    handled: landlock::BitFlags<landlock::AccessFs>,
+    read_rights: landlock::BitFlags<landlock::AccessFs>,
+    is_dir: bool,
+) -> landlock::BitFlags<landlock::AccessFs> {
+    use landlock::{Access, AccessFs};
+    let mut access = match rights {
+        crate::landlock_plan::Rights::Read => read_rights,
+        // A granted tree must not re-grant a socket the connect deny carved
+        // away: `ResolveUnix` stays out of the read/write masks.
+        crate::landlock_plan::Rights::ReadWrite => handled & !AccessFs::ResolveUnix,
+        // List-only for a carved directory: ReadDir only.
+        crate::landlock_plan::Rights::List => landlock::BitFlags::from(AccessFs::ReadDir),
+        // Connect-only grant: `ResolveUnix` on a pathname, no file read/write.
+        crate::landlock_plan::Rights::Connect => landlock::BitFlags::from(AccessFs::ResolveUnix),
+    };
+    if !is_dir {
+        access &= AccessFs::from_file(abi);
+    }
+    access
+}
+
 /// Apply `scope` to the calling thread using `probe` for the ABI.
 ///
 /// Returns `Unavailable` (never an error, never a half-applied ruleset) when
@@ -251,26 +282,7 @@ pub(crate) fn apply_with_probe(
         Err(source) => return unavailable(SealError::Create { abi: found, source }),
     };
     for rule in plan.read.iter().chain(plan.write.iter()) {
-        let mut access = match rule.rights {
-            crate::landlock_plan::Rights::Read => read_rights,
-            crate::landlock_plan::Rights::ReadWrite => handled & !AccessFs::ResolveUnix,
-            // List-only for a carved directory: ReadDir only. It is always a
-            // directory, so the `from_file` mask below is a no-op.
-            crate::landlock_plan::Rights::List => {
-                landlock::BitFlags::from(landlock::AccessFs::ReadDir)
-            }
-            // Connect-only grant: `ResolveUnix` on a pathname (a unix socket
-            // or a directory of them). No file read/write right comes with
-            // it. For a non-directory the file mask keeps ResolveUnix
-            // (landlock-0.4.x fs.rs), so a sibling socket in the same carved
-            // directory keeps its own connect right.
-            crate::landlock_plan::Rights::Connect => {
-                landlock::BitFlags::from(landlock::AccessFs::ResolveUnix)
-            }
-        };
-        if !rule.is_dir {
-            access &= AccessFs::from_file(abi);
-        }
+        let access = rule_mask(rule.rights, abi, handled, read_rights, rule.is_dir);
         // A path that vanished since planning is simply not granted.
         let Ok(fd) = PathFd::new(&rule.path) else {
             continue;
@@ -288,15 +300,7 @@ pub(crate) fn apply_with_probe(
 
     if with_connect {
         for rule in &plan.connect {
-            // Connect-only grant: `ResolveUnix` on a pathname (a unix socket
-            // or a directory of them). No file read/write right comes with
-            // it. For a non-directory the file mask keeps ResolveUnix
-            // (landlock-0.4.x fs.rs), so a sibling socket in the same carved
-            // directory keeps its own connect right.
-            let mut access = landlock::BitFlags::from(AccessFs::ResolveUnix);
-            if !rule.is_dir {
-                access &= AccessFs::from_file(abi);
-            }
+            let access = rule_mask(rule.rights, abi, handled, read_rights, rule.is_dir);
             // A path that vanished since planning is simply not granted.
             let Ok(fd) = PathFd::new(&rule.path) else {
                 continue;
@@ -514,13 +518,45 @@ mod tests {
         };
         let plan = crate::landlock_plan::plan(&scope);
         assert!(!plan.connect.is_empty(), "the connect deny must carve");
-        // Nothing in the write rules covers the denied socket.
-        for rule in &plan.write {
-            assert!(
-                !sockets.join("agent.sock").starts_with(&rule.path)
-                    || rule.rights == crate::landlock_plan::Rights::List,
-                "a write rule on {rule:?} would re-grant the denied socket"
-            );
+        // The behaviour under test is the mask the applier builds for the
+        // write rules: `handled & !ResolveUnix` for ReadWrite, so a granted
+        // tree never re-grants a socket the deny carved away. Assert on the
+        // pure mask function the applier uses for every rule it adds.
+        let abi = landlock::ABI::V9;
+        let handled = handled_fs(abi, true);
+        let read_rights = landlock::AccessFs::from_read(abi) & !landlock::AccessFs::Execute;
+        let write_mask = rule_mask(
+            crate::landlock_plan::Rights::ReadWrite,
+            abi,
+            handled,
+            read_rights,
+            true,
+        );
+        assert!(
+            !write_mask.contains(landlock::AccessFs::ResolveUnix),
+            "a ReadWrite rule must not carry ResolveUnix: {write_mask:?}"
+        );
+        let list_mask = rule_mask(
+            crate::landlock_plan::Rights::List,
+            abi,
+            handled,
+            read_rights,
+            true,
+        );
+        assert_eq!(
+            list_mask,
+            landlock::BitFlags::from(landlock::AccessFs::ReadDir),
+            "a List rule carries ReadDir only"
+        );
+        let denied = sockets.join("agent.sock");
+        for rule in plan.write.iter().chain(plan.read.iter()) {
+            if denied.starts_with(&rule.path) {
+                let mask = rule_mask(rule.rights, abi, handled, read_rights, rule.is_dir);
+                assert!(
+                    !mask.contains(landlock::AccessFs::ResolveUnix),
+                    "rule {rule:?} on the denied socket's ancestors would re-grant it"
+                );
+            }
         }
     }
 
@@ -540,16 +576,16 @@ mod tests {
         assert!(r.contains("connect deny not enforced"), "{r}");
         assert!(r.contains("ABI 8"), "{r}");
         assert!(r.contains("needs 9"), "{r}");
-        // Not required: the seal applies; only the connect deny is dropped.
-        let status = apply_with_probe(&scope, false, &|| Ok(8)).unwrap();
-        match status {
-            SandboxStatus::ActiveWithNotes { notes } => {
-                let n = joined(notes);
-                assert!(n.contains("connect deny not enforced"), "{n}");
-                assert!(n.contains("ABI 8") && n.contains("needs 9"), "{n}");
-            }
-            other => panic!("require=false must still seal, got {other:?}"),
-        }
+        // Not required: the seal would still apply and only the connect deny
+        // would be dropped — but that path runs real landlock syscalls on this
+        // thread, so it must not depend on the host kernel. Assert on the pure
+        // notes function instead, which is what the applier reports.
+        let plan = crate::landlock_plan::plan(&scope);
+        assert!(!plan.connect.is_empty(), "the connect deny must carve");
+        let notes = status_notes(&scope.network, &plan.net, &plan.connect, 8);
+        let n = joined(notes);
+        assert!(n.contains("connect deny not enforced"), "{n}");
+        assert!(n.contains("ABI 8") && n.contains("needs 9"), "{n}");
     }
 
     #[test]
