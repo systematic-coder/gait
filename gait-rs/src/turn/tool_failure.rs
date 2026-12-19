@@ -35,24 +35,19 @@ pub(crate) fn failed_flag(caller: OutputPresentation) -> Option<bool> {
 /// killed by a signal before it finished.
 pub(crate) const KILLED_PREFIX: &str = "tool stopped by signal";
 
-/// Whether a Feedback carries the killed-by-signal mark. No `is_error`
-/// requirement: the model-preview caller sees the message as its result with
-/// `failed_flag` unset. After archiving, the killed message rides in the
-/// `output` note of a Struct, so that field is recognized too.
+/// Whether a Feedback carries the killed-by-signal mark: its result is a plain
+/// string starting with [`KILLED_PREFIX`]. No `is_error` requirement: the
+/// model-preview caller sees the message as its result with `failed_flag`
+/// unset.
 pub(crate) fn is_killed_feedback(f: &Feedback) -> bool {
-    match f.result.as_ref().and_then(|value| value.kind.as_ref()) {
-        Some(pbjson_types::value::Kind::StringValue(text)) => text.starts_with(KILLED_PREFIX),
-        Some(pbjson_types::value::Kind::StructValue(s)) => s
-            .fields
-            .get("output")
-            .and_then(|value| value.kind.as_ref())
-            .and_then(|kind| match kind {
-                pbjson_types::value::Kind::StringValue(text) => {
-                    Some(text.starts_with(KILLED_PREFIX))
-                }
-                _ => None,
-            })
-            .unwrap_or(false),
-        _ => false,
-    }
+    f.result
+        .as_ref()
+        .and_then(|value| value.kind.as_ref())
+        .and_then(|kind| match kind {
+            pbjson_types::value::Kind::StringValue(text) => {
+                Some(text.starts_with(KILLED_PREFIX))
+            }
+            _ => None,
+        })
+        .unwrap_or(false)
 }

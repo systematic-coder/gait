@@ -341,14 +341,8 @@ fn killed_message(signal: i32, partial: &str) -> String {
     }
 }
 
-/// A killed hand's Feedback for `finalize_feedback`: the killed message rides
-/// in the `output` note of a Struct so the finalizer keeps it as the FIRST text
-/// of the model preview (followed by the hand's partial output from the
-/// capture file), while `is_error` stays set by `error_feedback`.
 fn killed_feedback(message: String, caller: crate::types::OutputPresentation) -> Feedback {
-    let mut feedback = error_feedback(&message, caller);
-    feedback.result = super::feedback_result(serde_json::json!({ "output": message })).result;
-    feedback
+    error_feedback(&message, caller)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -819,10 +813,9 @@ pub async fn run_tool_as_spine(
         }) => error_feedback(&format!("hand error: {}", e.message), caller),
         Ok(HandResponse { outcome: None }) => {
             let message = match killed {
-                Some(signal) => killed_message(
-                    signal,
-                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
-                ),
+                Some(signal) => {
+                    killed_message(signal, &crate::turn::denial_hint::read_spool_tail(capture.path()))
+                }
                 None => format!(
                     "hand returned empty HandResponse; hand {}",
                     hand_exit_detail(&out)
@@ -833,17 +826,20 @@ pub async fn run_tool_as_spine(
                 gait_dir,
                 session_id,
                 &impulse.tool,
-                Some(capture),
+                // The killed message already embeds the capture's spool tail;
+                // archive the message itself so the preview opens with the
+                // killed mark (passing the capture would replace the string
+                // with the capture file's preview, dropping the mark).
+                if killed.is_some() { None } else { Some(capture) },
                 caller,
                 caller,
             )
         }
         Err(_) => {
             let message = match killed {
-                Some(signal) => killed_message(
-                    signal,
-                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
-                ),
+                Some(signal) => {
+                    killed_message(signal, &crate::turn::denial_hint::read_spool_tail(capture.path()))
+                }
                 None => format!(
                     "hand crashed (exit {}): {}",
                     out.status,
@@ -855,7 +851,7 @@ pub async fn run_tool_as_spine(
                 gait_dir,
                 session_id,
                 &impulse.tool,
-                Some(capture),
+                if killed.is_some() { None } else { Some(capture) },
                 caller,
                 caller,
             )
@@ -1057,13 +1053,16 @@ mod tests {
         let gait_dir = tempfile::TempDir::new().unwrap();
         let session_id = "session-a";
         let caller = crate::types::OutputPresentation::ModelPreview;
+        let partial = "partial bytes from the dying hand\n";
         let capture = crate::tools::prepare_tool_output_path(gait_dir.path(), session_id, "shell")
             .and_then(crate::tools::OutputCapture::create)
             .unwrap();
-        std::fs::write(capture.path(), "partial bytes from the dying hand\n").unwrap();
+        std::fs::write(capture.path(), partial).unwrap();
 
         let feedback = super::super::output::finalize_feedback(
-            killed_feedback(
+            // As in production: the message embeds the capture's spool tail,
+            // and the message itself (not the spool) is archived.
+            super::killed_feedback(
                 killed_message(
                     15,
                     &crate::turn::denial_hint::read_spool_tail(capture.path()),
@@ -1073,26 +1072,29 @@ mod tests {
             gait_dir.path(),
             session_id,
             "shell",
-            Some(capture),
+            // A killed hand archives the message itself (a fresh capture), not
+            // the spool: the preview must open with the killed mark.
+            None,
             caller,
             caller,
         );
-        eprintln!("DEBUG feedback = {feedback:?}");
         assert!(crate::turn::tool_failure::is_killed_feedback(&feedback));
         let text = match feedback.result.as_ref().unwrap().kind.as_ref().unwrap() {
             pbjson_types::value::Kind::StringValue(text) => text.clone(),
-            pbjson_types::value::Kind::StructValue(s) => s
-                .fields
-                .get("output")
-                .and_then(|v| v.kind.as_ref())
-                .and_then(|k| match k {
-                    pbjson_types::value::Kind::StringValue(text) => Some(text.clone()),
-                    _ => None,
-                })
-                .expect("archived struct carries the killed message in `output`"),
             other => panic!("unexpected result kind: {other:?}"),
         };
-        assert!(text.contains("partial bytes from the dying hand"));
+        assert!(
+            text.starts_with(&format!(
+                "{} 15 before it finished",
+                crate::turn::tool_failure::KILLED_PREFIX
+            )),
+            "the killed message must open the preview: {text:?}"
+        );
+        assert_eq!(
+            text.matches(partial.trim_end()).count(),
+            1,
+            "the partial output must appear exactly once in the preview: {text:?}"
+        );
     }
 
     #[test]
