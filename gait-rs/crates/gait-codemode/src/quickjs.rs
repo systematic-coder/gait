@@ -46,18 +46,58 @@ pub(crate) use engine_config::engine_config;
 /// artifact that never changes at runtime. Compile it once per process and
 /// reuse the `Engine`/`Module` across every `run()` call; only the `Store`
 /// (and everything reachable from `HostState`) is created fresh per call.
-static COMPILED_GUEST: OnceLock<Result<(Engine, Module), String>> = OnceLock::new();
+static COMPILED_GUEST: OnceLock<Result<(Engine, Module, GuestSource), String>> = OnceLock::new();
 
-fn compiled_guest(artifact: &[u8]) -> Result<(&'static Engine, &'static Module), CodeModeError> {
+/// The guest precompiled by `build.rs` (empty if that step failed).
+static PRECOMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest.cwasm"));
+
+/// Where the loaded guest module came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum GuestSource {
+    /// Deserialized from the build-script's precompiled artifact.
+    Precompiled,
+    /// Compiled from the wasm bytes at runtime (fallback).
+    Compiled,
+}
+
+/// Load the guest module, preferring the precompiled artifact. An empty or
+/// unreadable `precompiled` falls back to compiling `wasm`.
+pub(crate) fn load_guest(
+    engine: &Engine,
+    precompiled: &[u8],
+    wasm: &[u8],
+) -> Result<(Module, GuestSource), String> {
+    if !precompiled.is_empty() {
+        // SAFETY: `precompiled` is produced by this crate's own build.rs from
+        // the pinned guest with the same `engine_config()` used for `engine`.
+        if let Ok(module) = unsafe { Module::deserialize(engine, precompiled) } {
+            return Ok((module, GuestSource::Precompiled));
+        }
+    }
+    let module = Module::new(engine, wasm).map_err(|e| e.to_string())?;
+    Ok((module, GuestSource::Compiled))
+}
+
+fn compiled_guest(
+    artifact: &[u8],
+) -> Result<(&'static Engine, &'static Module, GuestSource), CodeModeError> {
     let result = COMPILED_GUEST.get_or_init(|| {
         let config = engine_config();
         let engine = Engine::new(&config).map_err(|e| e.to_string())?;
-        let module = Module::new(&engine, artifact).map_err(|e| e.to_string())?;
-        Ok((engine, module))
+        let (module, source) = load_guest(&engine, PRECOMPILED, artifact)?;
+        Ok((engine, module, source))
     });
     match result {
-        Ok((engine, module)) => Ok((engine, module)),
+        Ok((engine, module, source)) => Ok((engine, module, *source)),
         Err(message) => Err(rt(message.clone())),
+    }
+}
+
+/// How the process-wide guest module was loaded.
+pub(crate) fn guest_source() -> GuestSource {
+    match compiled_guest(crate::GuestArtifact::embedded().bytes()) {
+        Ok((_, _, source)) => source,
+        Err(_) => GuestSource::Compiled,
     }
 }
 
@@ -860,7 +900,11 @@ pub async fn eval_with(
             let deadline = Instant::now() + Duration::from_millis(limits.timeout_ms);
             let remaining = || deadline.saturating_duration_since(Instant::now());
             let mode = Mode::Code { limits, deadline };
-            let fut = run_inner(source, api, host, mode, opts.prelude, artifact);
+            // The guest load is inside the timeout, as it always was.
+            let fut = async {
+                let (engine, module, _) = compiled_guest(artifact)?;
+                run_inner(source, api, host, mode, opts.prelude, engine, module).await
+            };
             tokio::time::timeout(remaining(), fut)
                 .await
                 .unwrap_or(Err(CodeModeError::Timeout))
@@ -869,7 +913,8 @@ pub async fn eval_with(
             // No outer wall-clock timeout: only the guest-CPU budget
             // interrupts the guest.
             let mode = Mode::Workflow { limits };
-            run_inner(source, api, host, mode, opts.prelude, artifact).await
+            let (engine, module, _) = compiled_guest(artifact)?;
+            run_inner(source, api, host, mode, opts.prelude, engine, module).await
         }
     }
 }
@@ -880,7 +925,8 @@ async fn run_inner<'a>(
     host: &'a dyn CapabilityHost,
     mode: Mode,
     prelude: Option<String>,
-    artifact: &[u8],
+    engine: &Engine,
+    module: &Module,
 ) -> Result<RunReport, CodeModeError> {
     let (max_memory_bytes, max_output_bytes, deadline, max_host_calls, cpu_budget) = match mode {
         Mode::Code { limits, deadline } => (
@@ -898,7 +944,6 @@ async fn run_inner<'a>(
             Some(Duration::from_millis(limits.cpu_budget_ms)),
         ),
     };
-    let (engine, module) = compiled_guest(artifact)?;
     let linker: Linker<HostState<'a>> = make_linker(engine)?;
 
     let limiter = StoreLimitsBuilder::new()
@@ -1338,16 +1383,134 @@ fn resolve_exports(
 
 #[cfg(test)]
 mod tests {
-    use super::{engine_config, Engine, Module};
+    use super::{
+        engine_config, guest_source, load_guest, run_inner, Duration, Engine, GuestSource, Instant,
+        Limits, Mode, Module, PRECOMPILED,
+    };
+    use crate::{ApiSurface, CapabilityHost, CodeModeError, GuestArtifact, HostError};
+    use serde_json::{json, Value};
+
+    /// A host with no capabilities: every call is refused.
+    struct NoHost;
+
+    #[async_trait::async_trait]
+    impl CapabilityHost for NoHost {
+        async fn call(
+            &self,
+            namespace: &str,
+            method: &str,
+            _args: Value,
+        ) -> Result<Value, HostError> {
+            Err(HostError::Unavailable {
+                namespace: namespace.into(),
+                method: method.into(),
+            })
+        }
+    }
+
+    fn wasm() -> &'static [u8] {
+        GuestArtifact::embedded().bytes()
+    }
+
+    fn fresh_engine() -> Engine {
+        Engine::new(&engine_config()).expect("runtime engine")
+    }
+
+    /// Run `source` on an already-loaded guest module under the Code Mode regime.
+    async fn run_on(
+        engine: &Engine,
+        module: &Module,
+        source: &str,
+    ) -> Result<Value, CodeModeError> {
+        let mode = Mode::Code {
+            limits: Limits::default(),
+            deadline: Instant::now() + Duration::from_secs(30),
+        };
+        run_inner(
+            source,
+            ApiSurface::default(),
+            &NoHost,
+            mode,
+            None,
+            engine,
+            module,
+        )
+        .await
+        .map(|report| report.value)
+    }
 
     #[test]
     fn the_build_script_output_deserializes_with_the_runtime_engine() {
-        static PRECOMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest.cwasm"));
         assert!(!PRECOMPILED.is_empty());
-        let engine = Engine::new(&engine_config()).expect("runtime engine");
+        let engine = fresh_engine();
         // SAFETY: these bytes were produced by this crate's build.rs from the
         // pinned guest with the same `engine_config()` this engine uses.
         unsafe { Module::deserialize(&engine, PRECOMPILED) }
             .expect("build-script output deserializes");
+    }
+
+    #[test]
+    fn the_precompiled_guest_is_used_in_a_normal_build() {
+        assert!(
+            !PRECOMPILED.is_empty(),
+            "build.rs did not precompile the guest"
+        );
+        assert_eq!(guest_source(), GuestSource::Precompiled);
+    }
+
+    #[tokio::test]
+    async fn a_corrupt_precompiled_guest_falls_back_and_still_runs() {
+        let engine = fresh_engine();
+        let corrupt = b"this is not a precompiled wasmtime module";
+        let (module, source) =
+            load_guest(&engine, corrupt, wasm()).expect("falls back to compiling");
+        assert_eq!(source, GuestSource::Compiled);
+        let value = run_on(&engine, &module, "return 1 + 41;")
+            .await
+            .expect("the compiled fallback runs");
+        assert_eq!(value, json!(42));
+    }
+
+    #[tokio::test]
+    async fn a_script_returns_the_same_result_precompiled_or_compiled() {
+        let script =
+            "const xs = [3, 1, 2].sort(); return { xs, sum: xs.reduce((a, b) => a + b, 0) };";
+
+        let precompiled_engine = fresh_engine();
+        let (precompiled, source) =
+            load_guest(&precompiled_engine, PRECOMPILED, wasm()).expect("precompiled load");
+        assert_eq!(source, GuestSource::Precompiled);
+
+        let compiled_engine = fresh_engine();
+        let (compiled, source) = load_guest(&compiled_engine, &[], wasm()).expect("compiled load");
+        assert_eq!(source, GuestSource::Compiled);
+
+        let from_precompiled = run_on(&precompiled_engine, &precompiled, script)
+            .await
+            .expect("precompiled run");
+        let from_compiled = run_on(&compiled_engine, &compiled, script)
+            .await
+            .expect("compiled run");
+        assert_eq!(from_precompiled, from_compiled);
+        assert_eq!(from_precompiled, json!({ "xs": [1, 2, 3], "sum": 6 }));
+    }
+
+    #[tokio::test]
+    async fn cold_start_is_under_400ms_in_release() {
+        if cfg!(debug_assertions) {
+            eprintln!("skipping cold-start timing: this is a debug build");
+            return;
+        }
+        let start = Instant::now();
+        let engine = fresh_engine();
+        let (module, _) = load_guest(&engine, PRECOMPILED, wasm()).expect("precompiled load");
+        run_on(&engine, &module, "return 1;")
+            .await
+            .expect("cold run");
+        let elapsed = start.elapsed();
+        assert!(
+            elapsed < Duration::from_millis(400),
+            "cold start took {elapsed:?}"
+        );
     }
 }
