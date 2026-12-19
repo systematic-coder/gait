@@ -468,6 +468,11 @@ pub struct GaitConfig {
     /// only; the agent never picks it.
     #[serde(default = "default_tool_timeout_secs")]
     pub tool_timeout_secs: u64,
+    /// Seconds without model output (text, reasoning or tool-call data;
+    /// keepalives do not count) before a model call is cut off with a stall
+    /// timeout. User-set only; the agent never picks it.
+    #[serde(default = "default_provider_stall_timeout_secs")]
+    pub provider_stall_timeout_secs: u64,
     /// When to render edit/write previews. Defaults to on-ask.
     #[serde(default)]
     pub preview: PreviewPolicy,
@@ -531,6 +536,10 @@ fn default_tool_timeout_secs() -> u64 {
     300
 }
 
+pub fn default_provider_stall_timeout_secs() -> u64 {
+    100
+}
+
 impl Default for GaitConfig {
     fn default() -> Self {
         Self {
@@ -543,6 +552,7 @@ impl Default for GaitConfig {
             max_iter: defaults::default_max_iter(),
             shell_timeout_secs: 300,
             tool_timeout_secs: 300,
+            provider_stall_timeout_secs: 100,
             preview: defaults::default_preview(),
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
@@ -741,6 +751,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                         path.display()
                     )));
                 }
+                if config.provider_stall_timeout_secs == 0 {
+                    return Err(invalid(format!(
+                        "gait.jsonc at {}: provider_stall_timeout_secs must be at least 1",
+                        path.display()
+                    )));
+                }
                 Ok(config)
             }
             ConfigLoadPolicy::Lenient => {
@@ -750,6 +766,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                 if validate_providers(&config.providers).is_err() {
                     let mut config = config;
                     config.providers.clear();
+                    return Ok(config);
+                }
+                if config.provider_stall_timeout_secs == 0 {
+                    let mut config = config;
+                    config.provider_stall_timeout_secs =
+                        default_provider_stall_timeout_secs();
                     return Ok(config);
                 }
                 Ok(config)

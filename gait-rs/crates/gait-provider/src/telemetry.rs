@@ -56,7 +56,7 @@ pub(crate) fn report_failed(
             match phase {
                 TimeoutPhase::Connect => K::TimeoutConnect,
                 TimeoutPhase::Ttfb | TimeoutPhase::Request => K::TimeoutTtfb,
-                TimeoutPhase::Idle => K::TimeoutIdle,
+                TimeoutPhase::Idle | TimeoutPhase::Stall => K::TimeoutIdle,
                 TimeoutPhase::Absolute => K::TimeoutAbsolute,
             },
             0,

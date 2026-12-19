@@ -97,7 +97,14 @@ pub fn load_provider_with_credential_and_params(
     credential: Option<ResolvedCredential>,
     params: &gait_types::config::LlmParamsConfig,
 ) -> Result<Box<dyn Provider>, FactoryError> {
-    load_provider_with_credential_params_and_gait_dir(model_str, credential, params, None, None)
+    load_provider_with_credential_params_and_gait_dir(
+        model_str,
+        credential,
+        params,
+        None,
+        None,
+        100,
+    )
 }
 
 pub fn load_provider_with_credential_params_and_gait_dir(
@@ -106,6 +113,7 @@ pub fn load_provider_with_credential_params_and_gait_dir(
     params: &gait_types::config::LlmParamsConfig,
     gait_dir: Option<std::path::PathBuf>,
     prompt_cache_key: Option<String>,
+    stall_timeout_secs: u64,
 ) -> Result<Box<dyn Provider>, FactoryError> {
     let (provider_id, model_id) = parse_model_string(model_str)?;
     if provider_id == "local" {
@@ -114,7 +122,9 @@ pub fn load_provider_with_credential_params_and_gait_dir(
     let spec = crate::providers::lookup(&provider_id)
         .ok_or_else(|| FactoryError::UnknownProvider(provider_id.clone()))?;
     let base = effective_base_url(spec.wire, spec.base_url);
-    let transport = crate::transport::ProviderTransport::new(transport_config_for(spec.wire))
+    let mut transport_config = transport_config_for(spec.wire);
+    transport_config.stall_timeout = std::time::Duration::from_secs(stall_timeout_secs);
+    let transport = crate::transport::ProviderTransport::new(transport_config)
         .map_err(FactoryError::Transport)?;
 
     match spec.auth_method {
@@ -492,6 +502,7 @@ mod tests {
                 &gait_types::config::LlmParamsConfig::default(),
                 None,
                 session.clone(),
+                100,
             )
             .unwrap_or_else(|e| panic!("{model} must load: {e}"));
             let got = session_header_for(&provider_id, &session);

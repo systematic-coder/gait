@@ -53,6 +53,8 @@ pub struct Profile {
     pub config_tools: Vec<crate::config::ConfigTool>, // shell-command tool descriptors from gait.jsonc (config.tools: Vec<ConfigTool>)
     pub config_enabled: std::collections::HashSet<String>,
     pub output_schema_retries: u8,
+    #[serde(default = "crate::config::default_provider_stall_timeout_secs")]
+    pub provider_stall_timeout_secs: u64,
     pub result_schema: Option<serde_json::Value>,
     pub hooks: Vec<crate::config::HookDef>,
     pub wasm_plugins: Vec<crate::config::WasmPluginDef>,
@@ -344,6 +346,7 @@ impl Profile {
             config_tools: config.tools.clone(),
             config_enabled,
             output_schema_retries: config.output_schema_retries,
+            provider_stall_timeout_secs: config.provider_stall_timeout_secs,
             result_schema: config.result_schema.clone(),
             hooks: config.hooks.clone(),
             wasm_plugins: disk_plugins,
@@ -397,6 +400,7 @@ impl Profile {
                 &self.llm_params,
                 Some(gait_dir.clone()),
                 Some(session_id.clone()),
+                self.provider_stall_timeout_secs,
             )
             .map_err(|e| anyhow::anyhow!("provider: {e}"))?,
         );
@@ -653,6 +657,7 @@ mod tests {
     async fn resolve_with_no_mcp_builds_provider_and_builtin_tools() {
         use std::collections::HashSet;
         let profile = Profile {
+            provider_stall_timeout_secs: 100,
             verified_goal: None,
             model: "anthropic/claude-x".into(),
             inference: String::new(),
@@ -701,6 +706,7 @@ mod tests {
         // is "anthropic/x"; with mode model=None or cleared, it is the base model.
         let base = "anthropic/base".to_string();
         let mut profile = Profile {
+            provider_stall_timeout_secs: 100,
             verified_goal: None,
             model: base.clone(),
             inference: String::new(),
@@ -862,6 +868,7 @@ mod tests {
     #[test]
     fn profile_round_trips_through_json() {
         let p = Profile {
+            provider_stall_timeout_secs: 100,
             verified_goal: None,
             model: "anthropic/claude-x".into(),
             inference: String::new(),
@@ -892,6 +899,7 @@ mod tests {
     async fn hands_free_resolves_only_structured_done() {
         let schema = serde_json::json!({ "type": "object" });
         let profile = Profile {
+            provider_stall_timeout_secs: 100,
             verified_goal: None,
             model: "anthropic/claude-haiku-4-5-20251001".into(),
             inference: String::new(),

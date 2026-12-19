@@ -444,7 +444,10 @@ impl Provider for OpenAIProvider {
             reqwest::header::HeaderValue::from_static("application/json"),
         );
         headers.extend(self.session_headers());
-        let request = crate::transport::SseRequest::new(url, headers, body_value);
+        let request = crate::transport::SseRequest {
+            output_probe: Some(chunk_has_output),
+            ..crate::transport::SseRequest::new(url, headers, body_value)
+        };
         let mut call = crate::telemetry::ModelCall::begin(&crate::telemetry::RequestAttrs {
             temperature: params.temperature,
             top_p: params.top_p,
@@ -640,6 +643,40 @@ fn usage_server_ttft_ms(chunk: &StreamChunkData) -> Option<f64> {
         .map(|seconds| seconds * 1000.0)
 }
 
+/// A1 stall probe for the OpenAI chat wire: does this chunk's `data` carry
+/// model output? True when the delta has non-empty text (`content`) or
+/// reasoning (`reasoning_content`), non-empty `tool_calls`, or when the chunk
+/// carries `finish_reason` or `usage`. Role-only and empty deltas (keepalive-
+/// equivalent frames) and unparsable data are not output — they do not reset
+/// the stall clock.
+fn chunk_has_output(data: &str) -> bool {
+    let Ok(chunk) = serde_json::from_str::<StreamChunkData>(data) else {
+        return false;
+    };
+    chunk.usage.is_some()
+        || chunk
+            .choices
+            .iter()
+            .any(|choice| {
+                choice.finish_reason.is_some()
+                    || choice
+                        .delta
+                        .content
+                        .as_deref()
+                        .is_some_and(|c| !c.is_empty())
+                    || choice
+                        .delta
+                        .reasoning_content
+                        .as_deref()
+                        .is_some_and(|r| !r.is_empty())
+                    || choice
+                        .delta
+                        .tool_calls
+                        .as_ref()
+                        .is_some_and(|t| !t.is_empty())
+            })
+}
+
 /// How long to keep reading after the answer finished, for a usage chunk.
 const TRAILER_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
 
@@ -674,6 +711,47 @@ fn unparsed_chunk_reason(data: &str, error: &serde_json::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A1: the stall probe must call a chunk output only when it carries model
+    // output — text, reasoning or tool-call data. Role-only and empty deltas
+    // are keepalive-equivalent frames and must NOT reset the stall clock.
+    #[test]
+    fn the_openai_probe_ignores_role_only_and_empty_deltas() {
+        assert!(
+            !chunk_has_output(r#"{"choices":[{"delta":{"role":"assistant"}}]}"#),
+            "a role-only delta is not output"
+        );
+        assert!(
+            !chunk_has_output(r#"{"choices":[{"delta":{}}]}"#),
+            "an empty delta is not output"
+        );
+        assert!(
+            !chunk_has_output("not json at all"),
+            "an unparsable chunk is not output"
+        );
+        assert!(
+            chunk_has_output(r#"{"choices":[{"delta":{"content":"x"}}]}"#),
+            "text content is output"
+        );
+        assert!(
+            chunk_has_output(r#"{"choices":[{"delta":{"reasoning_content":"thinking"}}]}"#),
+            "reasoning content is output"
+        );
+        assert!(
+            chunk_has_output(
+                r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"f","arguments":"{}"}}]}}]}"#
+            ),
+            "tool-call data is output"
+        );
+        assert!(
+            chunk_has_output(r#"{"choices":[{"finish_reason":"stop"}]}"#),
+            "a finish chunk is output"
+        );
+        assert!(
+            chunk_has_output(r#"{"usage":{"prompt_tokens":1,"completion_tokens":1}}"#),
+            "a usage chunk is output"
+        );
+    }
 
     #[test]
     fn chat_request_serializes_all_optional_params() {

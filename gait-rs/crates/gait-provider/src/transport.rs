@@ -27,6 +27,11 @@ pub struct SseRequest {
     pub url: String,
     pub headers: HeaderMap,
     pub body: serde_json::Value,
+    /// When set, the `data` of every SSE event is passed through this probe;
+    /// an event the probe calls output resets the stall clock (see
+    /// `TransportConfig::stall_timeout`). `None` compiles the stall arm out of
+    /// the idle guard entirely (legacy behaviour).
+    pub output_probe: Option<fn(&str) -> bool>,
     /// When set, the first successful response's header of this name is stored
     /// in the slot (only if the slot is still empty). Used for sticky routing.
     pub capture_header: Option<(&'static str, ResponseHeaderSlot)>,
@@ -58,6 +63,7 @@ impl SseRequest {
             url,
             headers,
             body,
+            output_probe: None,
             capture_header: None,
         }
     }
@@ -174,11 +180,17 @@ impl ProviderTransport {
         let transport = self.clone();
         let request_template = request.clone();
         let cancel = CancellationToken::new();
-        let stream = connect_and_first_event(self.config, &cancel, move || {
-            let transport = transport.clone();
-            let request = request_template.clone();
-            async move { transport.open(request).await }
-        })
+        let output_probe = request.output_probe;
+        let stream = connect_and_first_event(
+            self.config,
+            &cancel,
+            output_probe,
+            move || {
+                let transport = transport.clone();
+                let request = request_template.clone();
+                async move { transport.open(request).await }
+            },
+        )
         .await?;
         Ok(Box::pin(stream))
     }
@@ -326,6 +338,11 @@ pub struct TransportConfig {
     pub ttfb_timeout: Duration,
     /// Time budget between successive SSE events on a healthy stream.
     pub idle_timeout: Duration,
+    /// Time without model output (as classified by an `SseRequest`'s
+    /// `output_probe`; only installed for wires that can classify a chunk)
+    /// before the stream is cut off with `TimeoutPhase::Stall`. Ignored when
+    /// no probe is set — that path keeps `idle_timeout` only.
+    pub stall_timeout: Duration,
     /// Hard ceiling on the whole stream lifecycle, regardless of activity.
     pub absolute_cap: Duration,
     /// Hard ceiling for one-shot JSON requests, including response-body reads.
@@ -346,6 +363,7 @@ impl Default for TransportConfig {
             connect_timeout: Duration::from_secs(10),
             ttfb_timeout: Duration::from_secs(30),
             idle_timeout: Duration::from_secs(120),
+            stall_timeout: Duration::from_secs(100),
             absolute_cap: Duration::from_secs(600),
             json_timeout: Duration::from_secs(30),
             max_attempts: 3,
@@ -392,7 +410,12 @@ pub(crate) fn guard_idle_sse<E>(
 where
     E: std::fmt::Display + Send + 'static,
 {
-    guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap)
+    guard_idle_sse_until(
+        inner,
+        cfg,
+        tokio::time::Instant::now() + cfg.absolute_cap,
+        None,
+    )
 }
 
 fn guard_idle_sse_until<E>(
@@ -401,12 +424,18 @@ fn guard_idle_sse_until<E>(
         + 'static,
     cfg: TransportConfig,
     deadline: tokio::time::Instant,
+    probe: Option<fn(&str) -> bool>,
 ) -> impl Stream<Item = Result<eventsource_stream::Event, ProviderError>> + Send + 'static
 where
     E: std::fmt::Display + Send + 'static,
 {
     async_stream::stream! {
     tokio::pin!(inner);
+    // The stall clock starts when the guard starts (the first event was
+    // already consumed by `connect_and_first_event`) and is reset only by an
+    // event the probe calls output. With no probe the stall arm is compiled
+    // out entirely — every other wire keeps today's Idle behaviour.
+    let mut last_output = tokio::time::Instant::now();
     loop {
     let next = inner.next();
     tokio::select! {
@@ -415,11 +444,21 @@ where
     yield Err(ProviderError::Timeout { phase: TimeoutPhase::Absolute });
     return;
     }
+    _ = async {
+        if let Some(_probe) = probe {
+            tokio::time::sleep_until(last_output + cfg.stall_timeout).await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    } => {
+    yield Err(ProviderError::Timeout { phase: TimeoutPhase::Stall });
+    return;
+    }
     r = tokio::time::timeout(cfg.idle_timeout, next) => match r {
     Err(_)         => { yield Err(ProviderError::Timeout { phase: TimeoutPhase::Idle }); return; }
     Ok(None)       => { gait_types::diagnostic::set_phase(gait_types::diagnostic::Phase::StreamEnd); return; }
     Ok(Some(item)) => match item {
-    Ok(event) => { yield Ok(event); }
+    Ok(event) => { if probe.map_or(true, |p| p(&event.data)) { last_output = tokio::time::Instant::now(); } yield Ok(event); }
     Err(e) => { yield Err(sse_failure(e)); return; }
     },
     },
@@ -460,6 +499,7 @@ pub(crate) fn parse_retry_after(resp: &reqwest::Response) -> Option<Duration> {
 pub(crate) async fn connect_and_first_event<C, Fut, S, E>(
     cfg: TransportConfig,
     cancel: &CancellationToken,
+    probe: Option<fn(&str) -> bool>,
     connect: C,
 ) -> Result<
     impl Stream<Item = Result<eventsource_stream::Event, ProviderError>> + Send + 'static,
@@ -554,8 +594,8 @@ where
         }
     };
 
-    // Single generator (one opaque type). Guard only idle+absolute on the remainder.
-    let guarded = guard_idle_sse_until(rest, cfg, absolute_deadline);
+    // Single generator (one opaque type). Guard idle+stall+absolute on the remainder.
+    let guarded = guard_idle_sse_until(rest, cfg, absolute_deadline, probe);
     Ok(async_stream::stream! {
         if let Some(first) = first {
             gait_types::diagnostic::set_phase(gait_types::diagnostic::Phase::Streaming);
@@ -573,6 +613,7 @@ fn retry_diagnostic(attempt: u32, max_attempts: u8, error: &ProviderError) -> St
             TimeoutPhase::Connect => "connect_timeout",
             TimeoutPhase::Ttfb => "ttfb_timeout",
             TimeoutPhase::Idle => "idle_timeout",
+            TimeoutPhase::Stall => "stall_timeout",
             TimeoutPhase::Absolute => "absolute_timeout",
             TimeoutPhase::Request => "request_timeout",
         },
@@ -903,6 +944,125 @@ mod tests {
         }
     }
 
+    // A1: with an output probe installed, only events the probe calls output
+    // reset the stall clock. A stream that emits non-output events every 10 ms
+    // (e.g. keepalives) but never model output must cut off with
+    // Timeout{Stall} at the stall timeout — not run to the idle timeout.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_of_only_non_output_events_stalls_out() {
+        use futures_util::stream;
+
+        // Emit an event every 10 ms, forever: transport-liveness without
+        // model output.
+        let ticks = stream::unfold(0u32, |_| async move {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+            Some((Ok(sse_event("{\"choices\":[{\"delta\":{}}]}")), 0))
+        });
+        let inner: BoxedSse = Box::pin(ticks);
+
+        let cfg = TransportConfig {
+            stall_timeout: Duration::from_millis(80),
+            idle_timeout: Duration::from_secs(5),
+            absolute_cap: Duration::from_secs(60),
+            ..TransportConfig::default()
+        };
+
+        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, Some(|_data| false));
+        tokio::pin!(guarded);
+
+        // Non-output events pass through; the stream must end in Stall.
+        loop {
+            match guarded.next().await {
+                Some(Ok(_event)) => continue,
+                Some(Err(ProviderError::Timeout {
+                    phase: TimeoutPhase::Stall,
+                })) => break,
+                other => panic!("expected Timeout{{Stall}}, got {other:?}"),
+            }
+        }
+    }
+
+    // A1: output events reset the stall clock, so a stream producing output
+    // well past the stall timeout stays alive.
+    #[tokio::test(start_paused = true)]
+    async fn output_events_keep_a_stream_alive_past_the_stall_timeout() {
+        use futures_util::stream;
+
+        // Emit an output event every 10 ms for 300 ms (30 events), then go
+        // silent — well past an 80 ms stall timeout on every reset.
+        let ticks = stream::unfold(0u32, |n| async move {
+            if n >= 30 {
+                std::future::pending::<Option<(Result<eventsource_stream::Event, eventsource_stream::EventStreamError<std::io::Error>>, u32)>>().await
+            } else {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                Some((Ok(sse_event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}")), n + 1))
+            }
+        });
+        let inner: BoxedSse = Box::pin(ticks);
+
+        let cfg = TransportConfig {
+            stall_timeout: Duration::from_millis(80),
+            idle_timeout: Duration::from_secs(5),
+            absolute_cap: Duration::from_secs(60),
+            ..TransportConfig::default()
+        };
+
+        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, Some(|_data| true));
+        tokio::pin!(guarded);
+
+        // All 30 events flow through, and nothing errors within the stall
+        // window after the last one — cut off instead at idle.
+        for _ in 0..30 {
+            match guarded.next().await {
+                Some(Ok(_event)) => {}
+                other => panic!("expected a streamed event, got {other:?}"),
+            }
+        }
+        // Every output event arrived with no error mid-stream; once output
+        // stops, the stall timeout (80 ms) — not the 5 s idle — cuts the
+        // stream off.
+        match guarded.next().await {
+            Some(Err(ProviderError::Timeout { phase })) => {
+                assert_eq!(phase, TimeoutPhase::Stall, "after output stops the stall timeout cuts the stream off; got {phase:?}")
+            }
+            other => panic!("expected a terminal timeout after silence, got {other:?}"),
+        }
+    }
+
+    // A1: without a probe the stall arm is compiled out of the guard — a
+    // silent stream still ends in the pre-existing Timeout{Idle} at
+    // idle_timeout, never Stall, so every non-OpenAI wire keeps today's
+    // behaviour.
+    #[tokio::test(start_paused = true)]
+    async fn no_probe_means_no_stall_arm() {
+        use futures_util::stream;
+
+        let inner: BoxedSse =
+            Box::pin(stream::once(async { Ok(sse_event("first")) }).chain(stream::pending()));
+
+        let cfg = TransportConfig {
+            stall_timeout: Duration::from_millis(80),
+            idle_timeout: Duration::from_millis(200),
+            absolute_cap: Duration::from_secs(60),
+            ..TransportConfig::default()
+        };
+
+        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, None);
+        tokio::pin!(guarded);
+
+        match guarded.next().await {
+            Some(Ok(e)) => assert_eq!(e.data, "first"),
+            other => panic!("expected first event, got {other:?}"),
+        }
+        tokio::time::advance(Duration::from_millis(250)).await;
+        match guarded.next().await {
+            Some(Err(ProviderError::Timeout {
+                phase: TimeoutPhase::Idle,
+            })) => {}
+            other => panic!("expected Timeout{{Idle}} with no probe, got {other:?}"),
+        }
+    }
+
     // Concrete stream type shared by connect_and_first_event tests: connect()
     // closures must return the same `S` on every call, so we box+pin the raw
     // eventsource stream once here.
@@ -964,7 +1124,7 @@ mod tests {
             }
         };
 
-        let result_stream = connect_and_first_event(cfg, &cancel, connect).await;
+        let result_stream = connect_and_first_event(cfg, &cancel, None, connect).await;
         let stream = result_stream.expect("expected Ok stream after retry");
         tokio::pin!(stream);
 
@@ -1011,7 +1171,7 @@ mod tests {
             }
         };
 
-        let stream = connect_and_first_event(cfg, &cancel, connect)
+        let stream = connect_and_first_event(cfg, &cancel, None, connect)
             .await
             .expect("connect error should retry");
         let events = stream.collect::<Vec<_>>().await;
@@ -1045,7 +1205,7 @@ mod tests {
         };
         let cancel = CancellationToken::new();
 
-        let stream = connect_and_first_event(cfg, &cancel, connect)
+        let stream = connect_and_first_event(cfg, &cancel, None, connect)
             .await
             .expect("first event establishes the stream");
         let items = stream.collect::<Vec<_>>().await;
@@ -1127,7 +1287,7 @@ mod tests {
             }
         };
 
-        let result = connect_and_first_event(cfg, &cancel, connect).await;
+        let result = connect_and_first_event(cfg, &cancel, None, connect).await;
         match result {
             Err(ProviderError::Sse(_)) => {}
             other => panic!(
@@ -1161,7 +1321,7 @@ mod tests {
             std::future::pending::<Result<BoxedSse, ProviderError>>().await
         };
 
-        let result = connect_and_first_event(cfg, &cancel, connect).await;
+        let result = connect_and_first_event(cfg, &cancel, None, connect).await;
         match result {
             Err(ProviderError::Timeout {
                 phase: TimeoutPhase::Ttfb,

@@ -10,6 +10,34 @@ fn sandbox_config_defaults_to_strict_on() {
 }
 
 #[test]
+fn provider_stall_timeout_defaults_to_100_and_zero_is_rejected() {
+    assert_eq!(
+        GaitConfig::default().provider_stall_timeout_secs,
+        100,
+        "the stall timeout defaults to 100 seconds"
+    );
+    let dir = TempDir::new().unwrap();
+    std::fs::write(
+        dir.path().join("gait.jsonc"),
+        r#"{"provider_stall_timeout_secs":0}"#,
+    )
+    .unwrap();
+    let err = load_config_with(dir.path(), ConfigLoadPolicy::Strict)
+        .expect_err("Strict must refuse a zero stall timeout");
+    assert_eq!(coded_error::facts_anyhow(&err).code, "gait.config.invalid");
+    assert!(
+        format!("{err}").contains("provider_stall_timeout_secs must be at least 1"),
+        "{err}"
+    );
+    let lenient = load_config_with(dir.path(), ConfigLoadPolicy::Lenient)
+        .expect("Lenient must not fail on a zero stall timeout");
+    assert_eq!(
+        lenient.provider_stall_timeout_secs, 100,
+        "Lenient replaces 0 with the default"
+    );
+}
+
+#[test]
 fn sandbox_config_shell_whitelist_defaults_to_empty() {
     assert!(SandboxConfig::default().shell_whitelist.is_empty());
 }

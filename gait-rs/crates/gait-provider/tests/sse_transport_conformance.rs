@@ -212,6 +212,9 @@ fn test_config() -> TransportConfig {
         connect_timeout: Duration::from_millis(100),
         ttfb_timeout: Duration::from_millis(30),
         idle_timeout: Duration::from_millis(30),
+        // Well past idle_timeout: this suite pins the idle/absolute contract;
+        // the stall arm is exercised with tiny timeouts in transport.rs.
+        stall_timeout: Duration::from_secs(30),
         absolute_cap: Duration::from_secs(2),
         json_timeout: Duration::from_secs(2),
         max_attempts: 2,
@@ -363,6 +366,7 @@ pub(crate) fn patient_config() -> TransportConfig {
         connect_timeout: Duration::from_secs(2),
         ttfb_timeout: Duration::from_secs(2),
         idle_timeout: Duration::from_secs(2),
+        stall_timeout: Duration::from_secs(2),
         ..test_config()
     }
 }

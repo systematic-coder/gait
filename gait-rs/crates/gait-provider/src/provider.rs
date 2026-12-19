@@ -202,6 +202,7 @@ pub fn parse_tool_args(buf: &str) -> serde_json::Value {
 pub enum TimeoutPhase {
     Connect,
     Ttfb,
+    Stall,
     Idle,
     Absolute,
     Request,
