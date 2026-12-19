@@ -308,6 +308,49 @@ fn hand_exit_detail(out: &std::process::Output) -> String {
     format!("exited {} with stderr: {stderr}", out.status)
 }
 
+/// A hand killed by a signal: its raw signal number, or 128+N exit code (N in
+/// 1..=64, the conventional encoding of "terminated by signal N"). Any other
+/// ending is not a signal kill.
+fn killed_by_signal(status: &std::process::ExitStatus) -> Option<i32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::ExitStatusExt;
+        if let Some(signal) = status.signal() {
+            return Some(signal);
+        }
+    }
+    let code = status.code()?;
+    if (128..192).contains(&code) {
+        Some(code - 128)
+    } else {
+        None
+    }
+}
+
+/// The error text for a hand killed by a signal, carrying the tail of whatever
+/// it managed to write to its output capture before dying.
+fn killed_message(signal: i32, partial: &str) -> String {
+    let base = format!(
+        "{} {signal} before it finished",
+        crate::turn::tool_failure::KILLED_PREFIX
+    );
+    if partial.is_empty() {
+        base
+    } else {
+        format!("{base}\npartial output (last 16 KiB):\n{partial}")
+    }
+}
+
+/// A killed hand's Feedback for `finalize_feedback`: the killed message rides
+/// in the `output` note of a Struct so the finalizer keeps it as the FIRST text
+/// of the model preview (followed by the hand's partial output from the
+/// capture file), while `is_error` stays set by `error_feedback`.
+fn killed_feedback(message: String, caller: crate::types::OutputPresentation) -> Feedback {
+    let mut feedback = error_feedback(&message, caller);
+    feedback.result = super::feedback_result(serde_json::json!({ "output": message })).result;
+    feedback
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_tool_as_spine(
     impulse: Impulse,
@@ -758,6 +801,7 @@ pub async fn run_tool_as_spine(
     // exit code; only fall back to exit-code/stderr if stdout is missing/garbled
     // (a true crash — the hand never got to write).
     use gait_proto::gait::sandbox::v1::{hand_response, HandResponse};
+    let killed = killed_by_signal(&out.status);
     let mut feedback = match HandResponse::decode(out.stdout.as_slice()) {
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Feedback(f)),
@@ -773,21 +817,49 @@ pub async fn run_tool_as_spine(
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Error(e)),
         }) => error_feedback(&format!("hand error: {}", e.message), caller),
-        Ok(HandResponse { outcome: None }) => error_feedback(
-            &format!(
-                "hand returned empty HandResponse; hand {}",
-                hand_exit_detail(&out)
-            ),
-            caller,
-        ),
-        Err(_) => error_feedback(
-            &format!(
-                "hand crashed (exit {}): {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            ),
-            caller,
-        ),
+        Ok(HandResponse { outcome: None }) => {
+            let message = match killed {
+                Some(signal) => killed_message(
+                    signal,
+                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                ),
+                None => format!(
+                    "hand returned empty HandResponse; hand {}",
+                    hand_exit_detail(&out)
+                ),
+            };
+            super::output::finalize_feedback(
+                killed_feedback(message, caller),
+                gait_dir,
+                session_id,
+                &impulse.tool,
+                Some(capture),
+                caller,
+                caller,
+            )
+        }
+        Err(_) => {
+            let message = match killed {
+                Some(signal) => killed_message(
+                    signal,
+                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                ),
+                None => format!(
+                    "hand crashed (exit {}): {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                ),
+            };
+            super::output::finalize_feedback(
+                killed_feedback(message, caller),
+                gait_dir,
+                session_id,
+                &impulse.tool,
+                Some(capture),
+                caller,
+                caller,
+            )
+        }
     };
 
     // If the hand spawned a detached process, record it in processes.jsonl.
@@ -920,6 +992,100 @@ pub fn delegated_target(
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn exit_143_and_signal_15_count_as_killed() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            assert_eq!(
+                killed_by_signal(&std::process::ExitStatus::from_raw(15)),
+                Some(15)
+            );
+            assert_eq!(
+                killed_by_signal(&std::process::ExitStatus::from_raw(143 << 8)),
+                Some(15),
+                "exit code 143 is the conventional 128+SIGTERM encoding"
+            );
+        }
+    }
+
+    #[test]
+    fn a_killed_hand_message_names_the_signal_and_carries_the_partial_output() {
+        assert_eq!(
+            killed_message(15, "half-written line\n"),
+            format!(
+                "{} 15 before it finished\npartial output (last 16 KiB):\nhalf-written line\n",
+                crate::turn::tool_failure::KILLED_PREFIX
+            )
+        );
+        assert_eq!(
+            killed_message(9, ""),
+            format!("{} 9 before it finished", crate::turn::tool_failure::KILLED_PREFIX)
+        );
+    }
+
+    #[test]
+    fn a_non_signal_exit_is_not_killed() {
+        use std::os::unix::process::ExitStatusExt;
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw(1 << 8)),
+            None,
+            "a plain exit code 1 is not a signal kill"
+        );
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw(0)),
+            None
+        );
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw(127 << 8)),
+            None,
+            "127 is a command-not-found exit, not 128+N"
+        );
+        assert_eq!(
+            killed_by_signal(&std::process::ExitStatus::from_raw((128 + 65) << 8)),
+            None,
+            "N must be in 1..=64"
+        );
+    }
+
+    #[test]
+    fn a_killed_feedback_is_still_recognised_after_archiving() {
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        let session_id = "session-a";
+        let caller = crate::types::OutputPresentation::ModelPreview;
+        let capture = crate::tools::prepare_tool_output_path(
+            gait_dir.path(),
+            session_id,
+            "shell",
+        )
+        .and_then(crate::tools::OutputCapture::create)
+        .unwrap();
+        std::fs::write(capture.path(), "partial bytes from the dying hand\n").unwrap();
+
+        let feedback = super::super::output::finalize_feedback(
+            killed_feedback(
+                killed_message(
+                    15,
+                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                ),
+                caller,
+            ),
+            gait_dir.path(),
+            session_id,
+            "shell",
+            Some(capture),
+            caller,
+            caller,
+        );
+        eprintln!("DEBUG feedback = {feedback:?}");
+        assert!(crate::turn::tool_failure::is_killed_feedback(&feedback));
+        let text = match feedback.result.as_ref().unwrap().kind.as_ref().unwrap() {
+            pbjson_types::value::Kind::StringValue(text) => text.clone(),
+            other => panic!("unexpected result kind: {other:?}"),
+        };
+        assert!(text.contains("partial bytes from the dying hand"));
+    }
 
     #[test]
     fn current_session_outputs_are_auto_granted_without_sibling_access() {
