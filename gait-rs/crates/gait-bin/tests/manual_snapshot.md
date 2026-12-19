@@ -387,6 +387,7 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `max_iter` — Max turn iterations before giving up. Defaults to 100 when absent.
 - `output_schema_retries` — Max retries when an LLM result fails output_schema validation.
 - `preview` — When to render edit/write previews. Defaults to on-ask.
+- `provider_stall_timeout_secs` — Seconds without model output (text, reasoning or tool-call data; keepalives do not count) before a model call is cut off with a stall timeout. User-set only; the agent never picks it.
 - `providers` — User-defined provider entries. A new id adds an OpenAI-chat-wire provider used as `<id>/<model>`; a built-in id overrides only that provider's base URL. Syntax-validated in Strict config loads.
 - `providers[].base_url` — Base URL of the OpenAI-chat-compatible endpoint.
 - `providers[].id` — Provider id used in model strings (`<id>/<model>`). Lowercase alphanumerics and dashes; a built-in id overrides that provider's base URL.

@@ -98,7 +98,12 @@ pub fn load_provider_with_credential_and_params(
     params: &gait_types::config::LlmParamsConfig,
 ) -> Result<Box<dyn Provider>, FactoryError> {
     load_provider_with_credential_params_and_gait_dir(
-        model_str, credential, params, None, None, 100,
+        model_str,
+        credential,
+        params,
+        None,
+        None,
+        gait_types::config::default_provider_stall_timeout_secs(),
     )
 }
 

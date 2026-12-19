@@ -643,7 +643,7 @@ fn usage_server_ttft_ms(chunk: &StreamChunkData) -> Option<f64> {
         .map(|seconds| seconds * 1000.0)
 }
 
-/// A1 stall probe for the OpenAI chat wire: does this chunk's `data` carry
+/// Stall probe for the OpenAI chat wire: does this chunk's `data` carry
 /// model output? True when the delta has non-empty text (`content`) or
 /// reasoning (`reasoning_content`), non-empty `tool_calls`, or when the chunk
 /// carries `finish_reason` or `usage`. Role-only and empty deltas (keepalive-
@@ -709,7 +709,7 @@ fn unparsed_chunk_reason(data: &str, error: &serde_json::Error) -> String {
 mod tests {
     use super::*;
 
-    // A1: the stall probe must call a chunk output only when it carries model
+    // the stall probe must call a chunk output only when it carries model
     // output — text, reasoning or tool-call data. Role-only and empty deltas
     // are keepalive-equivalent frames and must NOT reset the stall clock.
     #[test]

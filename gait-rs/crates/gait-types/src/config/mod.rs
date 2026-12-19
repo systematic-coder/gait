@@ -536,6 +536,7 @@ fn default_tool_timeout_secs() -> u64 {
     300
 }
 
+/// Default seconds without model output before a provider call is cut off.
 pub fn default_provider_stall_timeout_secs() -> u64 {
     100
 }
@@ -552,7 +553,7 @@ impl Default for GaitConfig {
             max_iter: defaults::default_max_iter(),
             shell_timeout_secs: 300,
             tool_timeout_secs: 300,
-            provider_stall_timeout_secs: 100,
+            provider_stall_timeout_secs: default_provider_stall_timeout_secs(),
             preview: defaults::default_preview(),
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
