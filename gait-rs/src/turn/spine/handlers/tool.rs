@@ -813,9 +813,10 @@ pub async fn run_tool_as_spine(
         }) => error_feedback(&format!("hand error: {}", e.message), caller),
         Ok(HandResponse { outcome: None }) => {
             let message = match killed {
-                Some(signal) => {
-                    killed_message(signal, &crate::turn::denial_hint::read_spool_tail(capture.path()))
-                }
+                Some(signal) => killed_message(
+                    signal,
+                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                ),
                 None => format!(
                     "hand returned empty HandResponse; hand {}",
                     hand_exit_detail(&out)
@@ -830,16 +831,21 @@ pub async fn run_tool_as_spine(
                 // archive the message itself so the preview opens with the
                 // killed mark (passing the capture would replace the string
                 // with the capture file's preview, dropping the mark).
-                if killed.is_some() { None } else { Some(capture) },
+                if killed.is_some() {
+                    None
+                } else {
+                    Some(capture)
+                },
                 caller,
                 caller,
             )
         }
         Err(_) => {
             let message = match killed {
-                Some(signal) => {
-                    killed_message(signal, &crate::turn::denial_hint::read_spool_tail(capture.path()))
-                }
+                Some(signal) => killed_message(
+                    signal,
+                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                ),
                 None => format!(
                     "hand crashed (exit {}): {}",
                     out.status,
@@ -851,7 +857,11 @@ pub async fn run_tool_as_spine(
                 gait_dir,
                 session_id,
                 &impulse.tool,
-                if killed.is_some() { None } else { Some(capture) },
+                if killed.is_some() {
+                    None
+                } else {
+                    Some(capture)
+                },
                 caller,
                 caller,
             )

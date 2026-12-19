@@ -44,9 +44,7 @@ pub(crate) fn is_killed_feedback(f: &Feedback) -> bool {
         .as_ref()
         .and_then(|value| value.kind.as_ref())
         .and_then(|kind| match kind {
-            pbjson_types::value::Kind::StringValue(text) => {
-                Some(text.starts_with(KILLED_PREFIX))
-            }
+            pbjson_types::value::Kind::StringValue(text) => Some(text.starts_with(KILLED_PREFIX)),
             _ => None,
         })
         .unwrap_or(false)
