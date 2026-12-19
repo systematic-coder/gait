@@ -133,6 +133,9 @@ struct HostState<'a> {
     limiter: StoreLimits,
     /// The run's `max_memory_bytes`, reported when the guest runs out of memory.
     max_memory_bytes: u64,
+    /// The run's `max_host_result_bytes`: the largest serialized host-call
+    /// result that is written into the guest.
+    max_host_result_bytes: u64,
 }
 
 /// Which limit regime a single `run_inner` invocation enforces.
@@ -903,10 +906,18 @@ async fn run_inner<'a>(
     prelude: Option<String>,
     artifact: &[u8],
 ) -> Result<RunReport, CodeModeError> {
-    let (max_memory_bytes, max_output_bytes, deadline, max_host_calls, cpu_budget) = match mode {
+    let (
+        max_memory_bytes,
+        max_output_bytes,
+        max_host_result_bytes,
+        deadline,
+        max_host_calls,
+        cpu_budget,
+    ) = match mode {
         Mode::Code { limits, deadline } => (
             limits.max_memory_bytes,
             limits.max_output_bytes,
+            limits.max_host_result_bytes,
             Some(deadline),
             Some(limits.max_host_calls),
             None,
@@ -914,6 +925,7 @@ async fn run_inner<'a>(
         Mode::Workflow { limits } => (
             limits.max_memory_bytes,
             limits.max_output_bytes,
+            limits.max_host_result_bytes,
             None,
             None,
             Some(Duration::from_millis(limits.cpu_budget_ms)),
@@ -940,6 +952,7 @@ async fn run_inner<'a>(
         exports: None,
         limiter,
         max_memory_bytes: max_memory_bytes as u64,
+        max_host_result_bytes,
     };
     let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limiter);
@@ -1244,7 +1257,19 @@ async fn drive(
         let (target, arg) = match outcome {
             Ok(value) => {
                 let json = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
-                (resolve_ptr, new_js_string(store, exports, memory, &json)?)
+                let cap = store.data().max_host_result_bytes;
+                if json.len() as u64 > cap {
+                    // Over the cap: refuse it as an ordinary guest rejection, so
+                    // the script can catch it, instead of writing it into the guest.
+                    let message = format!(
+                        "host result of {} bytes exceeds the {cap} byte cap; \
+                         filter or page it in the script",
+                        json.len()
+                    );
+                    (reject_ptr, new_js_error(store, exports, memory, &message)?)
+                } else {
+                    (resolve_ptr, new_js_string(store, exports, memory, &json)?)
+                }
             }
             Err(err) => {
                 let message = match &err {
@@ -1378,14 +1403,15 @@ mod tests {
         }
     }
 
-    /// A host whose single capability returns a string far larger than the
-    /// guest's memory limit, so writing the reply into the guest must fail.
-    struct BigReplyHost;
+    /// A host whose single capability returns a string of `bytes` bytes.
+    struct SizedReplyHost {
+        bytes: usize,
+    }
 
     #[async_trait::async_trait]
-    impl CapabilityHost for BigReplyHost {
+    impl CapabilityHost for SizedReplyHost {
         async fn call(&self, _: &str, _: &str, _: Value) -> Result<Value, HostError> {
-            Ok(Value::String("x".repeat(32 << 20)))
+            Ok(Value::String("x".repeat(self.bytes)))
         }
     }
 
@@ -1394,6 +1420,14 @@ mod tests {
             max_memory_bytes: LIMIT,
             ..Limits::default()
         }
+    }
+
+    /// The rejection a host result over the cap gets, naming both numbers.
+    fn refusal(result_bytes: usize, cap_bytes: usize) -> String {
+        format!(
+            "host result of {result_bytes} bytes exceeds the {cap_bytes} byte cap; \
+             filter or page it in the script"
+        )
     }
 
     #[tokio::test]
@@ -1440,11 +1474,16 @@ mod tests {
     #[tokio::test]
     async fn a_failed_guest_allocation_names_the_limit_and_size() {
         let reply_len = (32 << 20) + 2; // the reply is JSON-encoded with quotes
+                                        // Lift the host-result cap so the reply reaches the guest allocation.
+        let limits = Limits {
+            max_host_result_bytes: u64::MAX,
+            ..limits()
+        };
         let err = crate::run(
             "await gait.big.call(null);",
             ApiSurface::default(),
-            &BigReplyHost,
-            limits(),
+            &SizedReplyHost { bytes: 32 << 20 },
+            limits,
         )
         .await
         .unwrap_err();
@@ -1455,5 +1494,52 @@ mod tests {
                 requested_bytes: Some(reply_len as u64),
             }
         );
+    }
+
+    #[tokio::test]
+    async fn a_40mb_host_result_is_refused_with_both_numbers() {
+        let serialized = (40 << 20) + 2; // the reply is JSON-encoded with quotes
+        let cap = (64 << 20) / 2; // the default: half of the 64 MB memory limit
+        let err = crate::run(
+            "await gait.big.call(null);",
+            ApiSurface::default(),
+            &SizedReplyHost { bytes: 40 << 20 },
+            Limits::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err, CodeModeError::Runtime(refusal(serialized, cap)));
+    }
+
+    #[tokio::test]
+    async fn an_8mb_host_result_still_passes() {
+        // The script returns the length: an 8 MB final value would exceed the
+        // default 4 MB output cap, which is not what this test is about.
+        let value = crate::run(
+            "const s = await gait.big.call(null); return s.length;",
+            ApiSurface::default(),
+            &SizedReplyHost { bytes: 8 << 20 },
+            Limits::default(),
+        )
+        .await
+        .expect("an 8 MB host result is under the default cap");
+        assert_eq!(value, Value::from(8u64 << 20));
+    }
+
+    #[tokio::test]
+    async fn the_script_can_catch_the_refusal() {
+        let serialized = (40 << 20) + 2;
+        let cap = (64 << 20) / 2;
+        let script = "try { await gait.big.call(null); return 'not refused'; } \
+                      catch (e) { return e.message; }";
+        let value = crate::run(
+            script,
+            ApiSurface::default(),
+            &SizedReplyHost { bytes: 40 << 20 },
+            Limits::default(),
+        )
+        .await
+        .expect("the guest catches the refusal itself");
+        assert_eq!(value, Value::String(refusal(serialized, cap)));
     }
 }
