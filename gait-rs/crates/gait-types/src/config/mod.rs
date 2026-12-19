@@ -190,6 +190,8 @@ pub struct SandboxConfig {
     /// Grants may also include `unsandbox` to run the matching hand without its
     /// kernel seal; the brain remains sandboxed. `sockets` lifts the
     /// `sandbox.deny.connect` list for that one call only; the seal stays on.
+    /// A grant applies only to one simple command: a pipe, chain, substitution
+    /// or newline in the command carries no grant at all.
     /// Only `shell` tool calls are ever checked against this list — see
     /// `whitelist_match` in gait-state::permissions::matching.
     #[serde(default)]
@@ -237,6 +239,9 @@ pub struct DenyConfig {
     /// nothing is denied, so no existing config changes behaviour. Same path
     /// forms as the other deny lists (literal absolute / `~` / `$CODEBASE`
     /// paths; no wildcards, no relative entries).
+    /// Enforcement needs kernel 6.11+ (Landlock ABI 9) and is not enforced on
+    /// macOS. Below ABI 9 the list is dropped with a note, unless
+    /// `sandbox.require` is true, in which case the tool call fails.
     #[serde(default)]
     pub connect: Vec<String>,
 }
@@ -254,9 +259,10 @@ impl Default for DenyConfig {
 /// A shell command pattern and the extra sandbox scope it grants when matched.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct SandboxWhitelistEntry {
-    /// Shell command pattern to match.
+    /// Shell command pattern to match. It matches one simple command only: a
+    /// pipe, chain, substitution or newline never matches.
     pub pattern: String,
-    /// Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal; `sockets` lets the matching hand connect to the `sandbox.deny.connect` sockets.
+    /// Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal; `sockets` lets the matching hand connect to the `sandbox.deny.connect` sockets. A grant applies only to that one simple command, never to a compound one.
     #[serde(default)]
     pub grants: Vec<String>,
 }

@@ -34,8 +34,9 @@ A tool call is denied for exactly one of three reasons, and whichever it is, the
   },
 
   // Layer 3 — shell-only overrides: widen shell's floor for one exact
-  // single-segment command shape. Compound commands (cd &&, |, ;) never
-  // match on purpose — use the shell tool's cwd param instead of `cd &&`.
+  // single-segment command shape. A grant applies only to one simple command:
+  // compound commands (cd &&, |, ;) get no grant on purpose — use the shell
+  // tool's cwd param instead of `cd &&`.
   "shell_whitelist": [
     { "pattern": "flutter test *",    "grants": ["network"] },
     { "pattern": "flutter pub get *", "grants": ["network"] }

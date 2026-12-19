@@ -136,8 +136,8 @@ facts:
 - id: three-layer-sandbox-config
   assertion: The sandbox block of gait.jsonc has three layers. A global ceiling sets readable, writable
     and network ("off", "*" or a host list). A per-tool floor is set under tools.<name>. Shell-only shell_whitelist
-    entries are exact single-command patterns with grants such as network, write, read, bind or unsandbox,
-    and compound commands never match. A call blocked by the kernel seal or deny patterns is logged as a
+    entries are exact single-command patterns with grants such as network, write, read, bind, unsandbox or sockets.
+    A grant applies only to one simple command: a pipe, chain, substitution or newline carries no grant. A call blocked by the kernel seal or deny patterns is logged as a
     SandboxDenied event naming the dimension. Network host lists are not enforced by Seatbelt; webfetch
     checks them in the application.
   evidence:

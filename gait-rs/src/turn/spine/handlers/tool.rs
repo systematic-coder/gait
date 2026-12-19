@@ -90,6 +90,41 @@ fn hand_identity_deny_env(
         .join(":"))
 }
 
+/// The argument vector the spine passes to `__run-tool` for one hand. `seal`
+/// is `sandbox_on && !sandbox_free`; `spool` is the capture path, present only
+/// for a `Spool` tool.
+fn hand_args(
+    gait_dir: &Path,
+    codebase: &Path,
+    session_id: &str,
+    tool: &str,
+    spool: Option<&Path>,
+    seal: bool,
+    unix_connect: bool,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+    let mut args: Vec<OsString> = vec![
+        "__run-tool".into(),
+        "--gait-dir".into(),
+        gait_dir.into(),
+        "--codebase".into(),
+        codebase.into(),
+        "--session".into(),
+        session_id.into(),
+        "--tool".into(),
+        tool.into(),
+    ];
+    if let Some(spool) = spool {
+        args.push("--output-spool".into());
+        args.push(spool.into());
+    }
+    args.push("--seal".into());
+    args.push(if seal { "true" } else { "false" }.into());
+    args.push("--unix-connect".into());
+    args.push(if unix_connect { "true" } else { "false" }.into());
+    args
+}
+
 /// What a shell command's whitelist match grants: the widened tool access,
 /// the log items naming each granted dimension, whether the hand runs
 /// unsealed (`unsandbox`) and whether the hand's connect deny is dropped
@@ -168,7 +203,6 @@ fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> She
     // second command.
     let unix_connect = entry.grants.iter().any(|g| g == "sockets");
     if unix_connect {
-        access.unix_connect = true;
         items.push(crate::proto::gait::log::v1::SandboxWhitelistMatchItem {
             tool_name: "shell".into(),
             resource: cmd.into(),
@@ -206,7 +240,6 @@ fn detached_shell_scope(
                 network: true,
                 spawns: true,
                 local_bind: true,
-                unix_connect: false,
             },
             true,
         ),
@@ -615,28 +648,17 @@ pub async fn run_tool_as_spine(
     let mut child = {
         use tokio::process::Command as TokioCommand;
         let mut std_cmd = std::process::Command::new(exe);
+        let spool = (output_capture_mode == OutputCaptureMode::Spool).then(|| capture.path());
         std_cmd
-            .arg("__run-tool")
-            .arg("--gait-dir")
-            .arg(gait_dir)
-            .arg("--codebase")
-            .arg(codebase)
-            .arg("--session")
-            .arg(session_id)
-            .arg("--tool")
-            .arg(&impulse.tool);
-        if output_capture_mode == OutputCaptureMode::Spool {
-            std_cmd.arg("--output-spool").arg(capture.path());
-        }
-        std_cmd
-            .arg("--seal")
-            .arg(if sandbox_on && !sandbox_free {
-                "true"
-            } else {
-                "false"
-            })
-            .arg("--unix-connect")
-            .arg(if unix_connect { "true" } else { "false" })
+            .args(hand_args(
+                gait_dir,
+                codebase,
+                session_id,
+                &impulse.tool,
+                spool,
+                sandbox_on && !sandbox_free,
+                unix_connect,
+            ))
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
@@ -1234,10 +1256,6 @@ mod tests {
         let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
         assert!(grants.unix_connect, "a sockets grant must set unix_connect");
         assert!(
-            grants.access.unix_connect,
-            "a sockets grant must widen the tool access"
-        );
-        assert!(
             !grants.sandbox_free,
             "a sockets grant does not disable the sandbox"
         );
@@ -1312,7 +1330,49 @@ mod tests {
         let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
         assert!(grants.sandbox_free);
         assert!(!grants.unix_connect, "unsandbox does not grant sockets");
-        assert!(!grants.access.unix_connect);
+    }
+
+    #[test]
+    fn a_sockets_grant_reaches_the_hand_as_unix_connect_true() {
+        use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
+
+        let mut cfg = SandboxConfig::default();
+        cfg.shell_whitelist.push(SandboxWhitelistEntry {
+            pattern: "docker ps".into(),
+            grants: vec!["sockets".into()],
+        });
+        let flag_after = |args: &[std::ffi::OsString]| -> String {
+            let at = args
+                .iter()
+                .position(|a| a == "--unix-connect")
+                .expect("--unix-connect is passed to the hand");
+            args[at + 1].to_string_lossy().into_owned()
+        };
+
+        let granted = shell_access_and_whitelist_hit("docker ps", &cfg).unix_connect;
+        let args = hand_args(
+            Path::new("/gait"),
+            Path::new("/codebase"),
+            "session",
+            "shell",
+            None,
+            true,
+            granted,
+        );
+        assert_eq!(flag_after(&args), "true");
+
+        let ungranted =
+            shell_access_and_whitelist_hit("docker ps", &SandboxConfig::default()).unix_connect;
+        let args = hand_args(
+            Path::new("/gait"),
+            Path::new("/codebase"),
+            "session",
+            "shell",
+            None,
+            true,
+            ungranted,
+        );
+        assert_eq!(flag_after(&args), "false");
     }
 
     #[test]
