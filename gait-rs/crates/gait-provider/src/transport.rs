@@ -181,16 +181,11 @@ impl ProviderTransport {
         let request_template = request.clone();
         let cancel = CancellationToken::new();
         let output_probe = request.output_probe;
-        let stream = connect_and_first_event(
-            self.config,
-            &cancel,
-            output_probe,
-            move || {
-                let transport = transport.clone();
-                let request = request_template.clone();
-                async move { transport.open(request).await }
-            },
-        )
+        let stream = connect_and_first_event(self.config, &cancel, output_probe, move || {
+            let transport = transport.clone();
+            let request = request_template.clone();
+            async move { transport.open(request).await }
+        })
         .await?;
         Ok(Box::pin(stream))
     }
@@ -967,7 +962,12 @@ mod tests {
             ..TransportConfig::default()
         };
 
-        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, Some(|_data| false));
+        let guarded = guard_idle_sse_until(
+            inner,
+            cfg,
+            tokio::time::Instant::now() + cfg.absolute_cap,
+            Some(|_data| false),
+        );
         tokio::pin!(guarded);
 
         // Non-output events pass through; the stream must end in Stall.
@@ -992,10 +992,22 @@ mod tests {
         // silent — well past an 80 ms stall timeout on every reset.
         let ticks = stream::unfold(0u32, |n| async move {
             if n >= 30 {
-                std::future::pending::<Option<(Result<eventsource_stream::Event, eventsource_stream::EventStreamError<std::io::Error>>, u32)>>().await
+                std::future::pending::<
+                    Option<(
+                        Result<
+                            eventsource_stream::Event,
+                            eventsource_stream::EventStreamError<std::io::Error>,
+                        >,
+                        u32,
+                    )>,
+                >()
+                .await
             } else {
                 tokio::time::sleep(Duration::from_millis(10)).await;
-                Some((Ok(sse_event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}")), n + 1))
+                Some((
+                    Ok(sse_event("{\"choices\":[{\"delta\":{\"content\":\"x\"}}]}")),
+                    n + 1,
+                ))
             }
         });
         let inner: BoxedSse = Box::pin(ticks);
@@ -1007,7 +1019,12 @@ mod tests {
             ..TransportConfig::default()
         };
 
-        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, Some(|_data| true));
+        let guarded = guard_idle_sse_until(
+            inner,
+            cfg,
+            tokio::time::Instant::now() + cfg.absolute_cap,
+            Some(|_data| true),
+        );
         tokio::pin!(guarded);
 
         // All 30 events flow through, and nothing errors within the stall
@@ -1023,7 +1040,11 @@ mod tests {
         // stream off.
         match guarded.next().await {
             Some(Err(ProviderError::Timeout { phase })) => {
-                assert_eq!(phase, TimeoutPhase::Stall, "after output stops the stall timeout cuts the stream off; got {phase:?}")
+                assert_eq!(
+                    phase,
+                    TimeoutPhase::Stall,
+                    "after output stops the stall timeout cuts the stream off; got {phase:?}"
+                )
             }
             other => panic!("expected a terminal timeout after silence, got {other:?}"),
         }
@@ -1047,7 +1068,12 @@ mod tests {
             ..TransportConfig::default()
         };
 
-        let guarded = guard_idle_sse_until(inner, cfg, tokio::time::Instant::now() + cfg.absolute_cap, None);
+        let guarded = guard_idle_sse_until(
+            inner,
+            cfg,
+            tokio::time::Instant::now() + cfg.absolute_cap,
+            None,
+        );
         tokio::pin!(guarded);
 
         match guarded.next().await {

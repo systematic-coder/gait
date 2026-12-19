@@ -654,27 +654,24 @@ fn chunk_has_output(data: &str) -> bool {
         return false;
     };
     chunk.usage.is_some()
-        || chunk
-            .choices
-            .iter()
-            .any(|choice| {
-                choice.finish_reason.is_some()
-                    || choice
-                        .delta
-                        .content
-                        .as_deref()
-                        .is_some_and(|c| !c.is_empty())
-                    || choice
-                        .delta
-                        .reasoning_content
-                        .as_deref()
-                        .is_some_and(|r| !r.is_empty())
-                    || choice
-                        .delta
-                        .tool_calls
-                        .as_ref()
-                        .is_some_and(|t| !t.is_empty())
-            })
+        || chunk.choices.iter().any(|choice| {
+            choice.finish_reason.is_some()
+                || choice
+                    .delta
+                    .content
+                    .as_deref()
+                    .is_some_and(|c| !c.is_empty())
+                || choice
+                    .delta
+                    .reasoning_content
+                    .as_deref()
+                    .is_some_and(|r| !r.is_empty())
+                || choice
+                    .delta
+                    .tool_calls
+                    .as_ref()
+                    .is_some_and(|t| !t.is_empty())
+        })
 }
 
 /// How long to keep reading after the answer finished, for a usage chunk.

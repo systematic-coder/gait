@@ -763,16 +763,12 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
                 // Lenient defaults on any invalid content, so a bad provider
                 // entry yields an empty providers list (the other settings are
                 // kept) and never reaches the registry install step.
-                if validate_providers(&config.providers).is_err() {
-                    let mut config = config;
-                    config.providers.clear();
-                    return Ok(config);
-                }
+                let mut config = config;
                 if config.provider_stall_timeout_secs == 0 {
-                    let mut config = config;
-                    config.provider_stall_timeout_secs =
-                        default_provider_stall_timeout_secs();
-                    return Ok(config);
+                    config.provider_stall_timeout_secs = default_provider_stall_timeout_secs();
+                }
+                if validate_providers(&config.providers).is_err() {
+                    config.providers.clear();
                 }
                 Ok(config)
             }
