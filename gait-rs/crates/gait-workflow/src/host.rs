@@ -2260,6 +2260,35 @@ mod tests {
         );
     }
 
+    /// A turn that fails once and then succeeds resolves to the successful
+    /// attempt alone: nothing of the failed attempt (its message) survives in
+    /// the step's result.
+    #[tokio::test]
+    async fn a_retry_does_not_keep_the_previous_attempts_result() {
+        let mut script = ScriptedTurnExecutor::new();
+        script.script_failure("boom from the first attempt");
+        script.script_text("second attempt");
+        let (_dir, engine) = make_engine(script, None);
+        engine
+            .handle("config", json!({ "name": "test-wf" }))
+            .await
+            .unwrap();
+
+        let value = engine
+            .handle(
+                "turn",
+                json!({ "id": "t1", "prompt": "hi", "retry": { "times": 1 } }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(value["output"], "second attempt");
+        assert!(value["error"].is_null(), "{value}");
+        assert!(
+            !value.to_string().contains("boom"),
+            "the failed attempt must not survive in the result: {value}"
+        );
+    }
+
     /// A live gate writes a NodeStart with node_type gate, sets a Gate pause,
     /// and never resolves (the call is driven under a short timeout).
     #[tokio::test]
