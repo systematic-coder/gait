@@ -1021,7 +1021,10 @@ mod tests {
         );
         assert_eq!(
             killed_message(9, ""),
-            format!("{} 9 before it finished", crate::turn::tool_failure::KILLED_PREFIX)
+            format!(
+                "{} 9 before it finished",
+                crate::turn::tool_failure::KILLED_PREFIX
+            )
         );
     }
 
@@ -1054,13 +1057,9 @@ mod tests {
         let gait_dir = tempfile::TempDir::new().unwrap();
         let session_id = "session-a";
         let caller = crate::types::OutputPresentation::ModelPreview;
-        let capture = crate::tools::prepare_tool_output_path(
-            gait_dir.path(),
-            session_id,
-            "shell",
-        )
-        .and_then(crate::tools::OutputCapture::create)
-        .unwrap();
+        let capture = crate::tools::prepare_tool_output_path(gait_dir.path(), session_id, "shell")
+            .and_then(crate::tools::OutputCapture::create)
+            .unwrap();
         std::fs::write(capture.path(), "partial bytes from the dying hand\n").unwrap();
 
         let feedback = super::super::output::finalize_feedback(
@@ -1082,6 +1081,15 @@ mod tests {
         assert!(crate::turn::tool_failure::is_killed_feedback(&feedback));
         let text = match feedback.result.as_ref().unwrap().kind.as_ref().unwrap() {
             pbjson_types::value::Kind::StringValue(text) => text.clone(),
+            pbjson_types::value::Kind::StructValue(s) => s
+                .fields
+                .get("output")
+                .and_then(|v| v.kind.as_ref())
+                .and_then(|k| match k {
+                    pbjson_types::value::Kind::StringValue(text) => Some(text.clone()),
+                    _ => None,
+                })
+                .expect("archived struct carries the killed message in `output`"),
             other => panic!("unexpected result kind: {other:?}"),
         };
         assert!(text.contains("partial bytes from the dying hand"));
