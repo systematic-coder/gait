@@ -140,8 +140,9 @@ not permitted" bubbling up from the tool.
   },
 
   // Layer 3 — shell-only overrides: widen shell's floor for one exact
-  // single-segment command shape. Compound commands (cd &&, |, ;) never
-  // match on purpose — use the shell tool's cwd param instead of cd &&.
+  // single-segment command shape. A grant applies only to one simple command:
+  // compound commands (cd &&, |, ;) get no grant on purpose — use the shell
+  // tool's cwd param instead of cd &&.
   // A miss here surfaces as a SandboxDenied transcript event naming the
   // closest-matching pattern, not a silent generic failure.
   "shell_whitelist": [
