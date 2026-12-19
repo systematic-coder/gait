@@ -175,6 +175,7 @@ pub(crate) fn tool_span(tool: &str, session_id: &str, turn_id: &str) -> Span {
         gait_session_id = %session_id,
         turn_id = %turn_id,
         ok = tracing::field::Empty,
+        error.type = tracing::field::Empty,
         error.code = tracing::field::Empty,
     );
     #[cfg(not(feature = "telemetry"))]
@@ -190,7 +191,9 @@ pub(crate) fn tool_span(tool: &str, session_id: &str, turn_id: &str) -> Span {
 pub(crate) fn tool_outcome_code(
     feedback: &gait_proto::gait::sandbox::v1::Feedback,
 ) -> Option<&'static str> {
-    if feedback.denied.is_some() {
+    if crate::turn::tool_failure::is_killed_feedback(feedback) {
+        Some("gait.tool.killed")
+    } else if feedback.denied.is_some() {
         Some("gait.tool.permission_denied")
     } else if feedback.sandbox_denied.is_some() {
         Some("gait.tool.sandbox_denied")
@@ -208,6 +211,7 @@ pub(crate) fn note_tool_outcome(code: Option<&str>) {
         let span = tracing::Span::current();
         span.record("ok", code.is_none());
         if let Some(code) = code {
+            span.record("error.type", code);
             span.record("error.code", code);
         }
     }
@@ -286,6 +290,8 @@ mod tests {
     use super::tool_outcome_code;
     #[cfg(feature = "telemetry")]
     use super::turn_id_from_baggage;
+    #[cfg(feature = "telemetry")]
+    use super::{note_tool_outcome, tool_span};
     use gait_proto::gait::sandbox::v1::Feedback;
 
     #[test]
@@ -312,6 +318,68 @@ mod tests {
             tool_outcome_code(&denied),
             Some("gait.tool.permission_denied")
         );
+    }
+
+    #[test]
+    fn a_killed_tool_has_its_own_outcome_code() {
+        let feedback = Feedback {
+            result: Some(pbjson_types::Value {
+                kind: Some(pbjson_types::value::Kind::StringValue(format!(
+                    "{} 15 before it finished",
+                    crate::turn::tool_failure::KILLED_PREFIX
+                ))),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(tool_outcome_code(&feedback), Some("gait.tool.killed"));
+    }
+
+    #[cfg(feature = "telemetry")]
+    #[test]
+    #[serial_test::serial]
+    fn a_failed_outcome_sets_error_type_and_code() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
+
+        let span = tool_span("shell", "s-tool", "t-tool");
+        let _enter = span.enter();
+        note_tool_outcome(Some("gait.tool.failed"));
+        drop(_enter);
+        drop(span);
+        let finished = concord_telemetry::testing::spans()
+            .into_iter()
+            .rev()
+            .find(|s| s.name == "gait.tool")
+            .expect("the tool span finished");
+        let value = |key: &str| {
+            finished
+                .attributes
+                .iter()
+                .find(|kv| kv.key.as_str() == key)
+                .map(|kv| kv.value.to_string())
+        };
+        assert_eq!(value("error.type").as_deref(), Some("gait.tool.failed"));
+        assert_eq!(value("error.code").as_deref(), Some("gait.tool.failed"));
+        assert_ne!(value("ok").as_deref(), Some("true"));
+
+        let ok_span = tool_span("shell", "s-tool", "t-tool");
+        let _enter = ok_span.enter();
+        note_tool_outcome(None);
+        drop(_enter);
+        drop(ok_span);
+        let ok_finished = concord_telemetry::testing::spans()
+            .into_iter()
+            .rev()
+            .find(|s| {
+                s.name == "gait.tool"
+                    && s.attributes
+                        .iter()
+                        .any(|kv| kv.key.as_str() == "ok" && kv.value.to_string() == "true")
+            })
+            .expect("the ok tool span finished");
+        assert!(ok_finished
+            .attributes
+            .iter()
+            .all(|kv| kv.key.as_str() != "error.type"));
     }
 
     #[cfg(feature = "telemetry")]
