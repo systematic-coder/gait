@@ -664,7 +664,12 @@ mod tests {
             };
             resolve_credential_lease_with(&platform, "lmstudio")
                 .unwrap()
-                .map(|lease| (lease.credential.api_key().map(str::to_string), lease.location))
+                .map(|lease| {
+                    (
+                        lease.credential.api_key().map(str::to_string),
+                        lease.location,
+                    )
+                })
         };
         let with_key = || {
             HashMap::from([(

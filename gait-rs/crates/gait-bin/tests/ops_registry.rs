@@ -275,8 +275,7 @@ mod session_ops {
             .build()
             .unwrap()
             .block_on(async {
-                let session_dir =
-                    gait_state::session::live::worktree_dir(dir.path(), id);
+                let session_dir = gait_state::session::live::worktree_dir(dir.path(), id);
                 std::fs::create_dir_all(&session_dir).unwrap();
                 let _busy = gait_state::session::SessionLock::acquire(&session_dir).unwrap();
 
@@ -284,9 +283,7 @@ mod session_ops {
                 let reg = registry();
                 let call = reg.call_typed::<ops::Deny>(
                     &ctx,
-                    SessionId {
-                        id: Ref::new(id),
-                    },
+                    SessionId { id: Ref::new(id) },
                     CallOptions::default(),
                 );
                 // While the call waits out the busy-lock retries (which sleep

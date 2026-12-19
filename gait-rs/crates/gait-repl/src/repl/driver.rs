@@ -199,10 +199,7 @@ impl ReplSource {
         // nothing and the saved line would lose each item's config key.
         let pending_keys: Vec<(String, Option<String>)> =
             match gait_ops::permission::pending_unlock_items(&self.gait_dir, &self.session_id) {
-                Ok(items) => items
-                    .into_iter()
-                    .map(|i| (i.id, i.config_key))
-                    .collect(),
+                Ok(items) => items.into_iter().map(|i| (i.id, i.config_key)).collect(),
                 Err(_) => vec![],
             };
         // A parked turn holds the session lock in this process: route via

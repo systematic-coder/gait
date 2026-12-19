@@ -121,8 +121,14 @@ pub enum CodeModeError {
     OutputLimit,
     #[error("Code Mode host-call limit exceeded")]
     HostCallLimit,
-    #[error("Code Mode memory limit exceeded")]
-    MemoryLimit,
+    #[error(
+        "Code Mode ran out of memory: limit {} MB (Limits.max_memory_bytes)",
+        limit_bytes / (1024 * 1024)
+    )]
+    MemoryLimit {
+        limit_bytes: u64,
+        requested_bytes: Option<u64>,
+    },
     #[error("Code Mode timed out")]
     Timeout,
     #[error("Code Mode runtime error: {0}")]

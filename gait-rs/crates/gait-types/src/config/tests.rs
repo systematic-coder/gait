@@ -787,7 +787,9 @@ fn providers_entries_valid_and_invalid_table() {
     };
 
     valid(r#"{"id":"studio","base_url":"http://localhost:8000/v1"}"#);
-    valid(r#"{"id":"a1-b2","base_url":"https://api.example.com/v1","key_env":"A_B","requires_key":false}"#);
+    valid(
+        r#"{"id":"a1-b2","base_url":"https://api.example.com/v1","key_env":"A_B","requires_key":false}"#,
+    );
     // short http URLs (shorter than the https prefix) are valid
     valid(r#"{"id":"s","base_url":"http://a"}"#);
 
@@ -798,23 +800,23 @@ fn providers_entries_valid_and_invalid_table() {
     invalid(r#"{"id":"studio","base_url":"https:// x"}"#, "https:// x");
 
     // bad id
-    invalid(r#"{"id":"Studio","base_url":"https://x.example.com"}"#, "Studio");
-    // `/` in id
     invalid(
-        r#"{"id":"a/b","base_url":"https://x.example.com"}"#,
-        "a/b",
+        r#"{"id":"Studio","base_url":"https://x.example.com"}"#,
+        "Studio",
     );
+    // `/` in id
+    invalid(r#"{"id":"a/b","base_url":"https://x.example.com"}"#, "a/b");
     // uppercase id
-    invalid(r#"{"id":"STUDIO","base_url":"https://x.example.com"}"#, "STUDIO");
+    invalid(
+        r#"{"id":"STUDIO","base_url":"https://x.example.com"}"#,
+        "STUDIO",
+    );
     // non-http url
     invalid(
         r#"{"id":"studio","base_url":"ftp://x.example.com"}"#,
         "ftp://x.example.com",
     );
-    invalid(
-        r#"{"id":"studio","base_url":"not a url"}"#,
-        "not a url",
-    );
+    invalid(r#"{"id":"studio","base_url":"not a url"}"#, "not a url");
     // bad key_env syntax
     invalid(
         r#"{"id":"studio","base_url":"https://x.example.com","key_env":"1BAD"}"#,

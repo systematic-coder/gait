@@ -200,7 +200,9 @@ impl Tool for SpawnAgentTool {
             match serde_json::to_vec_pretty(schema) {
                 Ok(bytes) => {
                     if let Err(e) = std::fs::write(&schema_path, bytes) {
-                        crate::err_line!("[spawn_agent] warning: failed to write result_schema.json: {e}");
+                        crate::err_line!(
+                            "[spawn_agent] warning: failed to write result_schema.json: {e}"
+                        );
                     }
                 }
                 Err(e) => {

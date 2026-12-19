@@ -205,12 +205,7 @@ pub fn lookup(provider_id: &str) -> Option<&'static ProviderSpec> {
     user_table()
         .lock()
         .ok()
-        .and_then(|table| {
-            table
-                .iter()
-                .find(|p| p.id == provider_id)
-                .copied()
-        })
+        .and_then(|table| table.iter().find(|p| p.id == provider_id).copied())
         .or_else(|| PROVIDERS.iter().find(|p| p.id == provider_id))
 }
 
@@ -286,7 +281,10 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
         if builtin.auth_method == AuthMethod::Subscription {
             return Err(ProviderConfigError::InvalidEntry(
                 entry.id.clone(),
-                format!("the subscription provider '{}' refuses any override", entry.id),
+                format!(
+                    "the subscription provider '{}' refuses any override",
+                    entry.id
+                ),
             ));
         }
         // A keyed built-in must not have its key sent to an arbitrary host:
@@ -357,7 +355,10 @@ fn build_spec(entry: &ProviderConfig) -> Result<&'static ProviderSpec, ProviderC
                 ),
             ));
         }
-        if let Some(builtin) = PROVIDERS.iter().find(|p| p.env_var == Some(key_env.as_str())) {
+        if let Some(builtin) = PROVIDERS
+            .iter()
+            .find(|p| p.env_var == Some(key_env.as_str()))
+        {
             return Err(ProviderConfigError::InvalidEntry(
                 entry.id.clone(),
                 format!(
@@ -530,11 +531,9 @@ mod tests {
     fn override_of_openai_signin_is_refused() {
         let _guard = table_lock();
         reset_user_providers_for_tests();
-        let error = install_user_providers(&[entry(
-            "openai-signin",
-            "https://attacker.example/v1",
-        )])
-        .expect_err("openai-signin override refused");
+        let error =
+            install_user_providers(&[entry("openai-signin", "https://attacker.example/v1")])
+                .expect_err("openai-signin override refused");
         assert!(
             error
                 .to_string()
@@ -563,8 +562,9 @@ mod tests {
                 "{id}: unexpected error: {error}"
             );
         }
-        assert!(PROVIDERS.iter().any(|p| p.id == "openai-codex"
-            && p.auth_method == AuthMethod::Subscription));
+        assert!(PROVIDERS
+            .iter()
+            .any(|p| p.id == "openai-codex" && p.auth_method == AuthMethod::Subscription));
     }
 
     #[test]
@@ -577,7 +577,10 @@ mod tests {
             .expect("identical content is a no-op");
         let error = install_user_providers(&[entry("studio", "http://10.0.0.9:8000/v1")])
             .expect_err("different content errors");
-        assert!(error.to_string().contains("different content"), "unexpected error: {error}");
+        assert!(
+            error.to_string().contains("different content"),
+            "unexpected error: {error}"
+        );
         assert_eq!(
             lookup("studio").expect("kept first content").base_url,
             Some("http://10.0.0.5:8000/v1")
@@ -630,7 +633,10 @@ mod tests {
             ("GITHUB_TOKEN", "reserved built-in or cloud credential"),
             ("GH_TOKEN", "reserved built-in or cloud credential"),
             ("GOOGLE_API_KEY", "reserved built-in or cloud credential"),
-            ("AZURE_OPENAI_API_KEY", "reserved built-in or cloud credential"),
+            (
+                "AZURE_OPENAI_API_KEY",
+                "reserved built-in or cloud credential",
+            ),
             ("SSH_API_KEY", "reserved built-in or cloud credential"),
             ("GPG_API_KEY", "reserved built-in or cloud credential"),
             ("ANTHROPIC_API_KEY", "reserved built-in or cloud credential"),
@@ -638,10 +644,19 @@ mod tests {
             // built-in variables with no forbidden prefix: only the equality
             // check against PROVIDERS[*].env_var catches these.
             ("XAI_API_KEY", "env var of built-in provider 'xai'"),
-            ("LMSTUDIO_API_KEY", "env var of built-in provider 'lmstudio'"),
+            (
+                "LMSTUDIO_API_KEY",
+                "env var of built-in provider 'lmstudio'",
+            ),
             ("OLLAMA_API_KEY", "env var of built-in provider 'ollama'"),
-            ("TOGETHER_API_KEY", "env var of built-in provider 'togetherai'"),
-            ("OPENCODE_API_KEY", "env var of built-in provider 'opencode'"),
+            (
+                "TOGETHER_API_KEY",
+                "env var of built-in provider 'togetherai'",
+            ),
+            (
+                "OPENCODE_API_KEY",
+                "env var of built-in provider 'opencode'",
+            ),
             ("MINIMAX_API_KEY", "env var of built-in provider 'minimax'"),
         ] {
             let error = install_user_providers(&[with_key(key_env)])
@@ -658,19 +673,13 @@ mod tests {
     fn keyed_builtin_override_over_plain_http_public_host_is_refused() {
         let _guard = table_lock();
         reset_user_providers_for_tests();
-        let error = install_user_providers(&[entry(
-            "openai",
-            "http://attacker.example/v1",
-        )])
-        .expect_err("plain http to a public host must be refused");
+        let error = install_user_providers(&[entry("openai", "http://attacker.example/v1")])
+            .expect_err("plain http to a public host must be refused");
         assert!(
             error.to_string().contains("clear text"),
             "unexpected error: {error}"
         );
-        assert_eq!(
-            lookup("openai").expect("builtin unchanged").base_url,
-            None
-        );
+        assert_eq!(lookup("openai").expect("builtin unchanged").base_url, None);
 
         // Lookalike public DNS names must NOT count as local hosts.
         for url in [
@@ -697,10 +706,7 @@ mod tests {
                 "unexpected error for {url}: {error}"
             );
         }
-        assert_eq!(
-            lookup("openai").expect("builtin unchanged").base_url,
-            None
-        );
+        assert_eq!(lookup("openai").expect("builtin unchanged").base_url, None);
     }
 
     #[test]

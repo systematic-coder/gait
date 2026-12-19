@@ -246,11 +246,10 @@ pub async fn run_script(
     // Acquiring it retries a busy lock with a blocking sleep, so it runs on the
     // blocking pool rather than a runtime thread; the guard is `Send`.
     let lock_dir = run_dir.clone();
-    let _run_lock = tokio::task::spawn_blocking(move || {
-        gait_core::session::SessionLock::acquire(&lock_dir)
-    })
-    .await
-    .map_err(anyhow::Error::from)??;
+    let _run_lock =
+        tokio::task::spawn_blocking(move || gait_core::session::SessionLock::acquire(&lock_dir))
+            .await
+            .map_err(anyhow::Error::from)??;
     let (run_log, script, args, journal, workflow_complete) = if run_dir.join("log.jsonl").exists()
     {
         let run_log = WorkflowRunLog::open(&workflow_runs_dir, &run_id)?;

@@ -2,8 +2,9 @@
 //! brain#1 -> AwaitingPermission; a mock client answers; the adapter writes a
 //! PermissionsReply and resumes; brain#2 completes.
 use agent_client_protocol::schema::v1::{
-    NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest, RequestPermissionOutcome,
-    RequestPermissionRequest, RequestPermissionResponse, SelectedPermissionOutcome, StopReason,
+    NewSessionRequest, PermissionOption, PermissionOptionKind, PromptRequest,
+    RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
+    SelectedPermissionOutcome, StopReason,
 };
 use agent_client_protocol::{Client, ConnectTo, Responder};
 use gait_acp::session_map::SessionMap;
@@ -233,7 +234,7 @@ fn unlock_item(id: &str) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     }
 }
 

@@ -1987,7 +1987,7 @@ fn active_unlock_folds_once_grants_and_clears_on_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u1".to_string(),
@@ -2021,7 +2021,7 @@ fn active_unlock_session_grant_survives_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "u2".to_string(),
@@ -2058,7 +2058,7 @@ fn active_unlock_read_grant_admits_read_but_not_write() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "r1".to_string(),
@@ -2098,7 +2098,7 @@ fn active_unlock_write_once_grant_admits_read_and_clears_on_run_complete() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "w1".to_string(),
@@ -2159,7 +2159,7 @@ fn active_unlock_deny_grants_nothing() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "d1".to_string(),
@@ -2199,7 +2199,7 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "b1".to_string(),
@@ -2239,7 +2239,7 @@ fn a_directory_grant_covers_a_child_path() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let unlock_item = make("write");
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2293,7 +2293,7 @@ fn a_session_choice_with_parent_width_grants_the_directory_as_a_subpath() {
         preview: None,
         config_key: None,
         config_value: None,
-            resources: vec![],
+        resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
         id: "w1".to_string(),

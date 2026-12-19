@@ -176,8 +176,8 @@ exit 1`, env: { MARKER: gait.wf.run.args[0] } });
             started: &mut started,
             sink: &mut sink,
             observer: &mut NullObserver,
-        exit_on_signal: false,
-            },
+            exit_on_signal: false,
+        },
     )
     .await
     .expect("run_named");

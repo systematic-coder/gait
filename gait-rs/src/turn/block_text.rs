@@ -66,7 +66,7 @@ mod tests {
             preview: None,
             config_key: Some(key.into()),
             config_value: Some(path.into()),
-                resources: vec![],
+            resources: vec![],
         }
     }
 
@@ -101,7 +101,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         };
         let text = block_text(&item, true);
         assert!(text.contains("Ask the user"), "{text}");

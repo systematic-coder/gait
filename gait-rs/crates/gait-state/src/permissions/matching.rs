@@ -865,7 +865,11 @@ mod tests {
     #[test]
     fn unlock_resources_for_a_shell_item_and_a_network_host_are_just_the_resource() {
         assert_eq!(
-            unlock_resources("(shell)", "write", Some(std::path::Path::new("/fixtures/home"))),
+            unlock_resources(
+                "(shell)",
+                "write",
+                Some(std::path::Path::new("/fixtures/home"))
+            ),
             vec!["(shell)"]
         );
         assert_eq!(
@@ -884,6 +888,9 @@ mod tests {
             resource: "/fixtures/workspace/src/main.rs".into(),
             ..Default::default()
         };
-        assert_eq!(item_resources(&item), vec!["/fixtures/workspace/src/main.rs"]);
+        assert_eq!(
+            item_resources(&item),
+            vec!["/fixtures/workspace/src/main.rs"]
+        );
     }
 }
