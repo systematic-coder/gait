@@ -163,7 +163,12 @@ fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> She
             pattern: entry.pattern.clone(),
         });
     }
-    let unix_connect = entry.grants.iter().any(|g| g == "sockets");
+    // `sockets` lifts a root-equivalent deny, so it needs the whole command to
+    // be the whitelisted one: a pipeline matches on its first segment, and the
+    // brain writes the later segments (`allowed-cmd | docker ps`). Without this
+    // the grant would reach any command that begins with the whitelisted one.
+    let unix_connect = entry.grants.iter().any(|g| g == "sockets")
+        && crate::permissions::matching::split_commands(cmd).len() == 1;
     if unix_connect {
         access.unix_connect = true;
         items.push(crate::proto::gait::log::v1::SandboxWhitelistMatchItem {
@@ -1243,6 +1248,29 @@ mod tests {
             items.iter().any(|i| i.dimension == "sockets"),
             "expected a sockets dimension in whitelist match items: {items:?}"
         );
+    }
+
+    #[test]
+    fn a_sockets_grant_does_not_reach_a_pipeline_or_a_chain() {
+        use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
+
+        let mut cfg = SandboxConfig::default();
+        cfg.shell_whitelist.push(SandboxWhitelistEntry {
+            pattern: "run-tests.sh".into(),
+            grants: vec!["sockets".into()],
+        });
+
+        assert!(shell_access_and_whitelist_hit("run-tests.sh", &cfg).unix_connect);
+        for cmd in [
+            "run-tests.sh | docker ps",
+            "run-tests.sh || docker ps",
+            "run-tests.sh && docker ps",
+            "run-tests.sh; docker ps",
+        ] {
+            let grants = shell_access_and_whitelist_hit(cmd, &cfg);
+            assert!(!grants.unix_connect, "{cmd}: sockets must not apply");
+            assert!(!grants.access.unix_connect, "{cmd}: access must not widen");
+        }
     }
 
     #[test]
