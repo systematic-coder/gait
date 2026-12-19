@@ -473,7 +473,10 @@ mod tests {
             delete.to_string().contains("running"),
             "delete must refuse a held lock; got: {delete}"
         );
-        assert!(worktree.exists(), "the session folder must survive a refusal");
+        assert!(
+            worktree.exists(),
+            "the session folder must survive a refusal"
+        );
         assert!(log_path.exists(), "the session log must survive a refusal");
         assert!(
             repo.find_branch("session/sess-lock", git2::BranchType::Local)

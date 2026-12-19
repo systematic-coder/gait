@@ -4,10 +4,10 @@
 //! chunk is lost unless the provider holds `Done` back.
 use futures_util::StreamExt;
 use gait_provider::factory::load_provider_with_credential_and_params;
-use gait_provider::providers::install_user_providers;
-use gait_types::config::ProviderConfig;
 use gait_provider::provider::StreamChunk;
+use gait_provider::providers::install_user_providers;
 use gait_types::config::LlmParamsConfig;
+use gait_types::config::ProviderConfig;
 use gait_types::types::{Message, MessageContent, Usage};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;

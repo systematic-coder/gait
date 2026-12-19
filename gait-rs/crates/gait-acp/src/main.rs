@@ -260,9 +260,7 @@ fn main() -> std::process::ExitCode {
             gait_core::config::ConfigLoadPolicy::Strict,
         ) {
             Ok(cfg) => {
-                if let Err(error) =
-                    gait_core::providers::install_user_providers(&cfg.providers)
-                {
+                if let Err(error) = gait_core::providers::install_user_providers(&cfg.providers) {
                     return fatal(coded_error::into_anyhow(ConfigError::ProvidersInstall(
                         error.to_string(),
                     )));

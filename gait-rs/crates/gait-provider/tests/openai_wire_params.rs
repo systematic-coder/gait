@@ -2,10 +2,10 @@
 //! user provider pointing at a local fake server) sends carries the
 //! `llm_params.openai` fields and the universal ones, and omits them when
 //! unset.
-use gait_provider::providers::install_user_providers;
 use gait_provider::factory::load_provider_with_credential_and_params;
-use gait_types::config::{LlmParamsConfig, OpenAILlmParamsConfig};
+use gait_provider::providers::install_user_providers;
 use gait_types::config::ProviderConfig;
+use gait_types::config::{LlmParamsConfig, OpenAILlmParamsConfig};
 use gait_types::types::{Message, MessageContent, Rec, Tool, ToolDef, ToolError, ToolPermission};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -67,8 +67,9 @@ async fn request_with_tools(
     }])
     .expect("fake provider installs");
     let server = tokio::spawn(capture_one_request(listener));
-    let provider = load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
-        .expect("fake provider loads without a key");
+    let provider =
+        load_provider_with_credential_and_params(&format!("{id}/some-model"), None, &params)
+            .expect("fake provider loads without a key");
     let msgs = vec![Message::User {
         content: MessageContent::Text("hello".into()),
         id: "m1".into(),
@@ -163,7 +164,11 @@ async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
     let body = request_with_tools(params, &tools).await.1;
     let opted_out = &body["tools"][0]["function"];
     assert!(opted_out.get("strict").is_none(), "opted out: {opted_out}");
-    assert_eq!(opted_out["parameters"], open_tool("x").parameters, "schema unchanged");
+    assert_eq!(
+        opted_out["parameters"],
+        open_tool("x").parameters,
+        "schema unchanged"
+    );
     // The control proves strict is on for the same request, so the absence above means the opt-out.
     let control = &body["tools"][1]["function"];
     assert_eq!(control["strict"], true, "control: {control}");

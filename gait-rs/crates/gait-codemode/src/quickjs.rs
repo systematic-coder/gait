@@ -32,7 +32,7 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use wasmtime::{
-    Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits,
+    AsContext, Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits,
     StoreLimitsBuilder, TypedFunc,
 };
 
@@ -131,6 +131,8 @@ struct HostState<'a> {
     memory: Option<Memory>,
     exports: Option<QjsExports>,
     limiter: StoreLimits,
+    /// The run's `max_memory_bytes` limit, reported when guest allocation fails.
+    max_memory_bytes: u64,
 }
 
 /// Which limit regime a single `run_inner` invocation enforces.
@@ -241,7 +243,10 @@ fn write_bytes<'a>(
         .call(&mut *store, (bytes.len() + 1) as i32)
         .map_err(|e| rt(e.to_string()))?;
     if ptr == 0 {
-        return Err(rt("guest allocation failed"));
+        return Err(CodeModeError::MemoryLimit {
+            limit_bytes: store.as_context().data().max_memory_bytes,
+            requested_bytes: Some(bytes.len() as u64),
+        });
     }
     memory
         .write(&mut *store, ptr as usize, bytes)
@@ -275,7 +280,10 @@ fn read_js_string<'a>(
         .call(&mut *store, 4)
         .map_err(|e| rt(e.to_string()))?;
     if len_out == 0 {
-        return Err(rt("guest allocation failed"));
+        return Err(CodeModeError::MemoryLimit {
+            limit_bytes: store.as_context().data().max_memory_bytes,
+            requested_bytes: None,
+        });
     }
     let cstr_ptr = exports
         .qjs_get_string_len
@@ -474,17 +482,25 @@ fn exception_error<'a>(
         .qjs_free_value
         .call(&mut *store, exc)
         .map_err(|e| rt(e.to_string()))?;
-    Ok(classify_message(message))
+    Ok(classify_message(
+        message,
+        store.as_context().data().max_memory_bytes,
+    ))
 }
 
 /// QuickJS-NG raises the `host_interrupt`-driven abort as an ordinary
 /// exception with this message; surface it as the specific timeout variant
 /// rather than a generic runtime error.
-fn classify_message(message: String) -> CodeModeError {
-    if message == "interrupted" {
-        CodeModeError::Timeout
-    } else {
-        rt(message)
+fn classify_message(message: String, limit_bytes: u64) -> CodeModeError {
+    match message.as_str() {
+        "interrupted" => CodeModeError::Timeout,
+        // QuickJS-NG's allocator and string-length guards raise these as
+        // ordinary guest exceptions when a run exceeds its memory limit.
+        "out of memory" | "string too long" => CodeModeError::MemoryLimit {
+            limit_bytes,
+            requested_bytes: None,
+        },
+        _ => rt(message),
     }
 }
 
@@ -924,6 +940,7 @@ async fn run_inner<'a>(
         memory: None,
         exports: None,
         limiter,
+        max_memory_bytes: max_memory_bytes as u64,
     };
     let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limiter);
@@ -1205,7 +1222,10 @@ async fn drive(
                 .qjs_free_value
                 .call(&mut *store, reason)
                 .map_err(|e| rt(e.to_string()))?;
-            return Err(classify_message(message));
+            return Err(classify_message(
+                message,
+                store.as_context().data().max_memory_bytes,
+            ));
         }
 
         if store.data().pending.is_empty() {
@@ -1340,4 +1360,92 @@ fn resolve_exports(
         qjs_set_interrupt_handler: typed!("qjs_set_interrupt_handler"),
         qjs_set_promise_rejection_handler: typed!("qjs_set_promise_rejection_handler"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{ApiSurface, CapabilityHost, CodeModeError, HostError, Limits};
+    use serde_json::Value;
+
+    struct NoHost;
+
+    #[async_trait::async_trait]
+    impl CapabilityHost for NoHost {
+        async fn call(&self, _: &str, _: &str, _: Value) -> Result<Value, HostError> {
+            unreachable!("these scripts make no host calls")
+        }
+    }
+
+    const LIMIT_BYTES: usize = 8 * 1024 * 1024;
+
+    fn limits_of(max_memory_bytes: usize) -> Limits {
+        Limits {
+            max_memory_bytes,
+            ..Limits::default()
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unbounded_allocation_reports_the_memory_limit() {
+        let result = crate::run(
+            "const a = []; for (;;) a.push(new Array(100000).fill(1));",
+            ApiSurface::default(),
+            &NoHost,
+            limits_of(LIMIT_BYTES),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(CodeModeError::MemoryLimit {
+                limit_bytes: LIMIT_BYTES as u64,
+                requested_bytes: None,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_string_too_long_reports_the_memory_limit() {
+        let result = crate::run(
+            "let s = 'x'; for (;;) s = s + s;",
+            ApiSurface::default(),
+            &NoHost,
+            limits_of(LIMIT_BYTES),
+        )
+        .await;
+        assert_eq!(
+            result,
+            Err(CodeModeError::MemoryLimit {
+                limit_bytes: LIMIT_BYTES as u64,
+                requested_bytes: None,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_guest_allocation_names_the_limit_and_size() {
+        let source = format!("/*{}*/ 1", "x".repeat(2 * LIMIT_BYTES));
+        let result = crate::run(
+            &source,
+            ApiSurface::default(),
+            &NoHost,
+            limits_of(LIMIT_BYTES),
+        )
+        .await;
+        match result {
+            Err(CodeModeError::MemoryLimit {
+                limit_bytes,
+                requested_bytes: Some(requested),
+            }) => {
+                assert_eq!(limit_bytes, LIMIT_BYTES as u64);
+                // The guest writes the source wrapped in a prelude, so the
+                // requested size is at least the user's source length.
+                assert!(
+                    requested >= source.len() as u64,
+                    "requested {requested} bytes, source is {} bytes",
+                    source.len()
+                );
+            }
+            other => panic!("expected MemoryLimit with a requested size, got {other:?}"),
+        }
+    }
 }

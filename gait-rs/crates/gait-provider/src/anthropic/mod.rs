@@ -178,24 +178,23 @@ impl Provider for AnthropicProvider {
             .iter()
             .map(|t| {
                 let base = t.parameters().clone();
-                let (schema, strict) =
-                    if want_strict
-                        && t.allows_strict_schema()
-                        && strict_tool_count < MAX_ANTHROPIC_STRICT_TOOLS
-                    {
-                        match crate::strict::to_strict_schema(
-                            &base,
-                            crate::strict::StrictDialect::Anthropic,
-                        ) {
-                            Some(s) => {
-                                strict_tool_count += 1;
-                                (s, Some(true))
-                            }
-                            None => (base, None), // un-strictifiable tool falls back individually
+                let (schema, strict) = if want_strict
+                    && t.allows_strict_schema()
+                    && strict_tool_count < MAX_ANTHROPIC_STRICT_TOOLS
+                {
+                    match crate::strict::to_strict_schema(
+                        &base,
+                        crate::strict::StrictDialect::Anthropic,
+                    ) {
+                        Some(s) => {
+                            strict_tool_count += 1;
+                            (s, Some(true))
                         }
-                    } else {
-                        (base, None)
-                    };
+                        None => (base, None), // un-strictifiable tool falls back individually
+                    }
+                } else {
+                    (base, None)
+                };
                 AnthropicTool {
                     name: t.name().to_string(),
                     description: gait_types::types::render_description(t.as_ref()),

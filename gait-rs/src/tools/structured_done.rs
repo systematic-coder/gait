@@ -31,7 +31,10 @@ struct OutputParamsWithResult {
 /// is told the type it must send. With `result` untyped, some models (DeepSeek)
 /// send an object as a JSON-encoded string, and the retry repeats the string.
 fn parameters_with_result_schema(schema: &Value) -> anyhow::Result<Value> {
-    nest_result_schema(crate::tools::make_schema::<OutputParamsWithResult>(), schema)
+    nest_result_schema(
+        crate::tools::make_schema::<OutputParamsWithResult>(),
+        schema,
+    )
 }
 
 /// Nest `schema` as `properties.result` of `parameters`. `$schema`, `$id` and
@@ -62,7 +65,9 @@ fn nest_result_schema(mut parameters: Value, schema: &Value) -> anyhow::Result<V
     }
     if let Some(root) = parameters.as_object_mut() {
         if let Some(key) = defs.keys().find(|key| root.contains_key(*key)) {
-            anyhow::bail!("the result schema has `{key}`, which structured_done's own parameters already use");
+            anyhow::bail!(
+                "the result schema has `{key}`, which structured_done's own parameters already use"
+            );
         }
         root.extend(defs);
         if let Some(properties) = root.get_mut("properties").and_then(Value::as_object_mut) {
@@ -74,19 +79,37 @@ fn nest_result_schema(mut parameters: Value, schema: &Value) -> anyhow::Result<V
 
 /// Keywords whose value is one subschema, a list of them, or a map of them.
 const SUBSCHEMA: [&str; 12] = [
-    "items", "additionalProperties", "additionalItems", "contains", "propertyNames", "not",
-    "if", "then", "else", "unevaluatedItems", "unevaluatedProperties", "contentSchema",
+    "items",
+    "additionalProperties",
+    "additionalItems",
+    "contains",
+    "propertyNames",
+    "not",
+    "if",
+    "then",
+    "else",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+    "contentSchema",
 ];
 const SUBSCHEMA_LIST: [&str; 4] = ["allOf", "anyOf", "oneOf", "prefixItems"];
 const SUBSCHEMA_MAP: [&str; 6] = [
-    "properties", "patternProperties", "dependentSchemas", "dependencies", "$defs", "definitions",
+    "properties",
+    "patternProperties",
+    "dependentSchemas",
+    "dependencies",
+    "$defs",
+    "definitions",
 ];
 
 /// The first reference in `schema` that points into the schema's own root. Only
 /// schema positions are walked: `default`, `enum`, `examples` and `const` hold
 /// data, and a property *named* `$ref` is a property.
 fn root_reference(schema: &Value) -> Option<String> {
-    let id = schema.get("$id").and_then(Value::as_str).filter(|id| !id.is_empty());
+    let id = schema
+        .get("$id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty());
     find_root_reference(schema, id)
 }
 
@@ -325,7 +348,10 @@ mod tests {
         assert_eq!(result["type"], "object");
         assert_eq!(result["properties"]["clean"]["type"], "boolean");
         assert!(result.get("$schema").is_none() && result.get("title").is_none());
-        assert_eq!(tool.parameters()["required"], serde_json::json!(["message", "result"]));
+        assert_eq!(
+            tool.parameters()["required"],
+            serde_json::json!(["message", "result"])
+        );
     }
 
     #[test]
@@ -348,13 +374,17 @@ mod tests {
     #[test]
     fn without_a_caller_schema_result_stays_untyped() {
         let tool = StructuredDoneTool::new();
-        assert!(tool.parameters()["properties"]["result"].get("type").is_none());
+        assert!(tool.parameters()["properties"]["result"]
+            .get("type")
+            .is_none());
     }
 
     #[test]
     fn a_caller_schema_is_never_rewritten_for_strict_tool_calls() {
         let open_object = serde_json::json!({ "type": "object" });
-        assert!(!StructuredDoneTool::with_schema(open_object).unwrap().allows_strict_schema());
+        assert!(!StructuredDoneTool::with_schema(open_object)
+            .unwrap()
+            .allows_strict_schema());
         assert!(StructuredDoneTool::new().allows_strict_schema());
     }
 
@@ -365,7 +395,10 @@ mod tests {
                 "type": "object",
                 "properties": { "next": { "$ref": reference } }
             });
-            let error = StructuredDoneTool::with_schema(caller).err().unwrap().to_string();
+            let error = StructuredDoneTool::with_schema(caller)
+                .err()
+                .unwrap()
+                .to_string();
             assert!(error.contains(reference), "{error}");
         }
     }
@@ -401,9 +434,14 @@ mod tests {
 
     #[test]
     fn a_definitions_key_the_tool_already_has_is_not_overwritten() {
-        let tool_own = serde_json::json!({ "properties": {}, "$defs": { "own": { "type": "string" } } });
-        let caller = serde_json::json!({ "type": "object", "$defs": { "x": { "type": "string" } } });
-        let error = super::nest_result_schema(tool_own, &caller).err().unwrap().to_string();
+        let tool_own =
+            serde_json::json!({ "properties": {}, "$defs": { "own": { "type": "string" } } });
+        let caller =
+            serde_json::json!({ "type": "object", "$defs": { "x": { "type": "string" } } });
+        let error = super::nest_result_schema(tool_own, &caller)
+            .err()
+            .unwrap()
+            .to_string();
         assert!(error.contains("$defs"), "{error}");
     }
 
@@ -414,7 +452,10 @@ mod tests {
                 "type": "object",
                 "properties": { "next": { keyword: "#" } }
             });
-            assert!(StructuredDoneTool::with_schema(caller).is_err(), "{keyword}");
+            assert!(
+                StructuredDoneTool::with_schema(caller).is_err(),
+                "{keyword}"
+            );
         }
     }
 

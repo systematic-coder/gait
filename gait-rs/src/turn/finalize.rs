@@ -17,8 +17,8 @@
 use crate::git::{build_trace_message, TraceTrailers};
 use crate::proto::events;
 use crate::proto::gait::log::v1 as pb;
-use gait_state::permissions::unlock_resources;
 use crate::types::HookContext;
+use gait_state::permissions::unlock_resources;
 
 use super::persist::Persistence;
 use super::state::{TurnEnv, TurnState};
@@ -160,8 +160,7 @@ pub(crate) async fn finalize(
                 });
             }
             for item in &mut items {
-                item.resources =
-                    unlock_resources(&item.resource, &item.dimension, env.home);
+                item.resources = unlock_resources(&item.resource, &item.dimension, env.home);
             }
             let body = events::sandbox_unlock(&items);
             if let Err(error) =
@@ -711,7 +710,11 @@ mod tests {
             }
             other => panic!("expected a failed turn, got {other:?}"),
         }
-        assert_eq!(fx.emitter.take_buffer().len(), 0, "no unlock request is recorded");
+        assert_eq!(
+            fx.emitter.take_buffer().len(),
+            0,
+            "no unlock request is recorded"
+        );
     }
 
     #[tokio::test]
@@ -733,7 +736,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources: vec![],
+            resources: vec![],
         }];
 
         let result = finalize(

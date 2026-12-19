@@ -351,7 +351,6 @@ mod tests {
         assert_eq!(p.model_id(), "qwen2.5-coder");
     }
 
-
     #[test]
     fn transport_config_for_only_disables_429_retry_for_responses_plan() {
         let default = crate::transport::TransportConfig::default();
@@ -382,8 +381,8 @@ mod tests {
         // behind; the assertion below is about the built-in URL.
         crate::providers::reset_user_providers_for_tests();
         std::env::set_var("LMSTUDIO_BASE_URL", "http://192.168.1.50:11500/v1");
-        let p = load_provider("lmstudio/qwen2.5-coder", None)
-            .expect("lmstudio loads without a key");
+        let p =
+            load_provider("lmstudio/qwen2.5-coder", None).expect("lmstudio loads without a key");
         std::env::remove_var("LMSTUDIO_BASE_URL");
         // The URL the factory actually hands the provider is the spec's, so
         // assert on the provider's own base_url, not just on lookup — that

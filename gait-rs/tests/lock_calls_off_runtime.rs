@@ -54,7 +54,9 @@ fn blank_noise(source: &str) -> String {
             blank(&mut out, i, end);
             i = end;
         } else if b[i] == b'/' && b.get(i + 1) == Some(&b'*') {
-            let end = source[i + 2..].find("*/").map_or(b.len(), |n| i + 2 + n + 2);
+            let end = source[i + 2..]
+                .find("*/")
+                .map_or(b.len(), |n| i + 2 + n + 2);
             blank(&mut out, i, end);
             i = end;
         } else if b[i] == b'"' {
@@ -230,14 +232,24 @@ fn violations(source: &str) -> Vec<(usize, String)> {
         });
         if !wrapped {
             let line = code[..i].matches('\n').count() + 1;
-            found.push((line, source.lines().nth(line - 1).unwrap_or("").trim().to_string()));
+            found.push((
+                line,
+                source
+                    .lines()
+                    .nth(line - 1)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            ));
         }
     }
     found
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else { return };
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
     for entry in entries {
         let path = entry.unwrap().path();
         if path.is_dir() {
@@ -268,7 +280,10 @@ fn no_locking_call_runs_on_a_runtime_thread() {
             report.push_str(&format!("{}:{line}: {text}\n", file.display()));
         }
     }
-    assert!(report.is_empty(), "a locking call on a runtime thread:\n{report}");
+    assert!(
+        report.is_empty(),
+        "a locking call on a runtime thread:\n{report}"
+    );
 }
 
 #[test]

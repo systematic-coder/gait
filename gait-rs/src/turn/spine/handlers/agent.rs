@@ -214,7 +214,9 @@ pub(crate) async fn handle_spawn_agent(
                     #[allow(clippy::print_stderr)]
                     // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                     {
-                        crate::err_line!("[spine] warning: failed to write result_schema.json: {e}");
+                        crate::err_line!(
+                            "[spine] warning: failed to write result_schema.json: {e}"
+                        );
                     }
                 }
             }

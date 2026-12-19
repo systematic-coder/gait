@@ -556,16 +556,18 @@ pub fn validate_providers(providers: &[ProviderConfig]) -> anyhow::Result<()> {
             .next()
             .is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
             || entry.id.contains('/')
-            || !entry.id.chars().all(|c| {
-                c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'
-            })
+            || !entry
+                .id
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
         {
             return Err(invalid(format!(
                 "providers entry {:?}: id must match [a-z0-9][a-z0-9-]* (lowercase, digits and dashes, no '/')",
                 entry.id
             )));
         }
-        let url_ok = entry.base_url.starts_with("http://") || entry.base_url.starts_with("https://");
+        let url_ok =
+            entry.base_url.starts_with("http://") || entry.base_url.starts_with("https://");
         let rest = if entry.base_url.starts_with("https://") {
             &entry.base_url["https://".len()..]
         } else {

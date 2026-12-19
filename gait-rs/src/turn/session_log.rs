@@ -235,7 +235,10 @@ impl SessionLog {
         let target = match &evt.body {
             Some(event::Body::Payload(p)) => return judge(p.kind.as_ref(), "a payload"),
             Some(event::Body::Replace(r)) => {
-                judge(r.replacement.as_ref().and_then(|p| p.kind.as_ref()), "a replacement")?;
+                judge(
+                    r.replacement.as_ref().and_then(|p| p.kind.as_ref()),
+                    "a replacement",
+                )?;
                 &r.target
             }
             Some(event::Body::Redact(r)) => &r.target,
@@ -327,7 +330,9 @@ impl SessionLog {
                 #[allow(clippy::print_stderr)]
                 // tracked debt: durable-confirmation failure is reported on stderr, bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
                 {
-                    crate::err_line!("[gait] input batch is logged; its durable confirmation failed: {e}");
+                    crate::err_line!(
+                        "[gait] input batch is logged; its durable confirmation failed: {e}"
+                    );
                 }
             }
         }
@@ -371,7 +376,9 @@ impl SessionLog {
     fn read_events_or_fail(&self) -> anyhow::Result<Vec<Event>> {
         match self {
             Self::Persistent { log_path, .. } => crate::session::log::read_events(log_path)
-                .map_err(|error| anyhow::anyhow!("cannot read the session log to check a mutation: {error}")),
+                .map_err(|error| {
+                    anyhow::anyhow!("cannot read the session log to check a mutation: {error}")
+                }),
             Self::Ephemeral { events } => Ok(events.lock().unwrap().clone()),
         }
     }
@@ -522,11 +529,7 @@ mod tests {
             ),
             (
                 "ToolCall",
-                crate::proto::events::tool_call(
-                    "c1".into(),
-                    "read".into(),
-                    &serde_json::json!({}),
-                ),
+                crate::proto::events::tool_call("c1".into(), "read".into(), &serde_json::json!({})),
             ),
             (
                 "ToolResult",
@@ -555,24 +558,15 @@ mod tests {
                 k(payload::Kind::AgentUpdate(pb::AgentUpdate::default())),
             ),
             ("Summary", k(payload::Kind::Summary(pb::Summary::default()))),
-            (
-                "Error",
-                crate::proto::events::error("boom".into(), "llm"),
-            ),
+            ("Error", crate::proto::events::error("boom".into(), "llm")),
             ("Raw", k(payload::Kind::Raw(pb::RawEvent::default()))),
             (
                 "SandboxApplied",
                 k(payload::Kind::SandboxApplied(pb::SandboxApplied::default())),
             ),
-            (
-                "HookRun",
-                k(payload::Kind::HookRun(pb::HookRun::default())),
-            ),
+            ("HookRun", k(payload::Kind::HookRun(pb::HookRun::default()))),
             ("Cwd", crate::proto::events::cwd("/code")),
-            (
-                "Toggle",
-                k(payload::Kind::Toggle(pb::Toggle::default())),
-            ),
+            ("Toggle", k(payload::Kind::Toggle(pb::Toggle::default()))),
             (
                 "Inference",
                 k(payload::Kind::Inference(pb::Inference::default())),
@@ -590,10 +584,7 @@ mod tests {
                 "ThinkingBlock",
                 crate::proto::events::thinking_block("hmm".into(), String::new()),
             ),
-            (
-                "SandboxUnlock",
-                crate::proto::events::sandbox_unlock(&[]),
-            ),
+            ("SandboxUnlock", crate::proto::events::sandbox_unlock(&[])),
             (
                 "ProcessStart",
                 k(payload::Kind::ProcessStart(pb::ProcessStart::default())),
@@ -659,7 +650,8 @@ mod tests {
     #[test]
     fn a_brain_cannot_relay_a_spine_or_door_owned_kind() {
         let gait_dir = TempDir::new().unwrap();
-        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "rc1")).unwrap();
+        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "rc1"))
+            .unwrap();
         let log = SessionLog::open(gait_dir.path(), "rc1").unwrap();
         for (name, body) in spine_or_door_owned_kinds() {
             let err = log.relay_event(&envelope_mint(body)).unwrap_err();
@@ -734,7 +726,11 @@ mod tests {
         envelope_only.body = None;
         let err = log.relay_event(&envelope_only).unwrap_err();
         assert!(format!("{err}").contains("no body"), "{err}");
-        assert_eq!(log.events().len(), appended, "a refused body is not appended");
+        assert_eq!(
+            log.events().len(),
+            appended,
+            "a refused body is not appended"
+        );
     }
 
     #[test]
@@ -822,7 +818,10 @@ mod tests {
         ]));
         let err = log.relay_event(&evt).unwrap_err();
         assert!(format!("{err}").contains("repeat"), "{err}");
-        assert!(log.events().is_empty(), "a refused request is never appended");
+        assert!(
+            log.events().is_empty(),
+            "a refused request is never appended"
+        );
     }
 
     #[test]
@@ -853,7 +852,10 @@ mod tests {
         ]));
         let err = log.relay_event(&evt).unwrap_err();
         assert!(format!("{err}").contains("repeat"), "{err}");
-        assert!(log.events().is_empty(), "a refused request is never appended");
+        assert!(
+            log.events().is_empty(),
+            "a refused request is never appended"
+        );
     }
 
     /// The door judges every body that can carry or touch a kind: a payload
@@ -876,9 +878,14 @@ mod tests {
         assert!(format!("{err}").contains("no payload kind"), "{err}");
         // A replacement whose kind is refused, or has none.
         for (name, body) in spine_or_door_owned_kinds() {
-            let event::Body::Payload(p) = body else { panic!("{name} is a payload") };
+            let event::Body::Payload(p) = body else {
+                panic!("{name} is a payload")
+            };
             let err = relayed(replace_with(p.kind, "anything")).unwrap_err();
-            assert!(format!("{err}").contains(name), "a replacement of {name}: {err}");
+            assert!(
+                format!("{err}").contains(name),
+                "a replacement of {name}: {err}"
+            );
         }
         assert!(relayed(replace_with(None, "anything")).is_err());
         assert!(
@@ -899,15 +906,23 @@ mod tests {
             target: spine_event.id.clone(),
             reason: None,
         });
-        let err = ephemeral_with_close.relay_event(&envelope_mint(hide)).unwrap_err();
+        let err = ephemeral_with_close
+            .relay_event(&envelope_mint(hide))
+            .unwrap_err();
         assert!(format!("{err}").contains("RunComplete"), "{err}");
         let rewrite = replace_with(
             Some(payload::Kind::UserText(Default::default())),
             &spine_event.id,
         );
-        let err = ephemeral_with_close.relay_event(&envelope_mint(rewrite)).unwrap_err();
+        let err = ephemeral_with_close
+            .relay_event(&envelope_mint(rewrite))
+            .unwrap_err();
         assert!(format!("{err}").contains("RunComplete"), "{err}");
-        assert_eq!(ephemeral_with_close.events().len(), 1, "nothing was appended");
+        assert_eq!(
+            ephemeral_with_close.events().len(),
+            1,
+            "nothing was appended"
+        );
         assert!(log.events().is_empty(), "nothing was appended");
     }
 
@@ -917,7 +932,8 @@ mod tests {
     fn a_mutation_is_refused_when_the_log_cannot_be_read() {
         use crate::proto::gait::log::v1::Redact;
         let gait_dir = TempDir::new().unwrap();
-        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "ul1")).unwrap();
+        std::fs::create_dir_all(crate::session::live::worktree_dir(gait_dir.path(), "ul1"))
+            .unwrap();
         let log = SessionLog::open(gait_dir.path(), "ul1").unwrap();
         log.relay_event(&envelope_mint(body("one"))).unwrap();
         std::fs::write(
@@ -925,8 +941,14 @@ mod tests {
             b"\xff not an event\n",
         )
         .unwrap();
-        let redact = event::Body::Redact(Redact { target: "x".into(), reason: None });
+        let redact = event::Body::Redact(Redact {
+            target: "x".into(),
+            reason: None,
+        });
         let err = log.relay_event(&envelope_mint(redact)).unwrap_err();
-        assert!(format!("{err}").contains("cannot read the session log"), "{err}");
+        assert!(
+            format!("{err}").contains("cannot read the session log"),
+            "{err}"
+        );
     }
 }
