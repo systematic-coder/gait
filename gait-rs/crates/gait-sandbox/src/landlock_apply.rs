@@ -186,7 +186,7 @@ fn rule_mask(
     read_rights: landlock::BitFlags<landlock::AccessFs>,
     is_dir: bool,
 ) -> landlock::BitFlags<landlock::AccessFs> {
-    use landlock::{Access, AccessFs};
+    use landlock::AccessFs;
     let mut access = match rights {
         crate::landlock_plan::Rights::Read => read_rights,
         // A granted tree must not re-grant a socket the connect deny carved
