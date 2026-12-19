@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use gait_proto::gait::sandbox::v1::{
-    hand_response, network_scope::Mode, HandResponse, Impulse, NetworkScope, OutputCaptureMode,
+    network_scope::Mode, HandResponse, Impulse, NetworkScope, OutputCaptureMode,
     OutputPresentation, Scope,
 };
 use prost::Message;
@@ -59,9 +59,7 @@ macro_rules! skip_unless_supported {
         }
         let abi = landlock_abi();
         if abi < 9 {
-            eprintln!(
-                "skipping: Landlock ABI {abi} < 9 (connect deny needs kernel 6.11+)"
-            );
+            eprintln!("skipping: Landlock ABI {abi} < 9 (connect deny needs kernel 6.11+)");
             return;
         }
     };

@@ -354,14 +354,15 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `result_schema` — JSON Schema that `result` in `structured_done` must conform to. If set, harness validates and retries on mismatch (up to output_schema_retries).
 - `sandbox` — Sandbox policy for shell/process/file execution. Strict-by-default (`on: true`, empty allow-lists, network off) so that engagement is safe unless the user explicitly opts in.
 - `sandbox.deny` — Exact files and directories denied inside `readable`/`writable`. Present in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see spec §3. Every entry is a literal path or directory; a wildcard or relative entry is a config error. Missing sub-fields (not present at all, distinct from an empty array) fall back to `default_deny_paths()` via the function-based serde default above.
+- `sandbox.deny.connect` — Exact socket paths a sealed process may not `connect()` to. Unlike `read`/`write` this list has NO built-in default: absent or empty means nothing is denied, so no existing config changes behaviour. Same path forms as the other deny lists (literal absolute / `~` / `$CODEBASE` paths; no wildcards, no relative entries).
 - `sandbox.deny.read` — Exact files/directories denied within the read scope. This list IS the effective list — no hidden merge with built-in defaults once present in a user's config.
 - `sandbox.deny.write` — Exact files/directories denied within the write scope.
 - `sandbox.network` — Network policy applied to sandboxed processes: `false`/`off` disables, `*` allows all, or an array of hostnames.
 - `sandbox.on` — Whether the sandbox is engaged. Default: true (strict).
 - `sandbox.readable` — Paths the sandbox allows reading from.
 - `sandbox.require` — Fail a tool call instead of running it unsandboxed when the kernel seal cannot be applied (Landlock missing or disabled, or the apply fails). Default: false. Read from the hand's local config only, never from the brain's request.
-- `sandbox.shell_whitelist` — Shell-only command patterns pre-authorized for extra sandbox scope. Grants may also include `unsandbox` to run the matching hand without its kernel seal; the brain remains sandboxed. Only `shell` tool calls are ever checked against this list — see `whitelist_match` in gait-state::permissions::matching.
-- `sandbox.shell_whitelist[].grants` — Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal.
+- `sandbox.shell_whitelist` — Shell-only command patterns pre-authorized for extra sandbox scope. Grants may also include `unsandbox` to run the matching hand without its kernel seal; the brain remains sandboxed. `sockets` lifts the `sandbox.deny.connect` list for that one call only; the seal stays on. Only `shell` tool calls are ever checked against this list — see `whitelist_match` in gait-state::permissions::matching.
+- `sandbox.shell_whitelist[].grants` — Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal; `sockets` lets the matching hand connect to the `sandbox.deny.connect` sockets.
 - `sandbox.shell_whitelist[].pattern` — Shell command pattern to match.
 - `sandbox.tools` — Per-tool overrides of the built-in sandbox floor (see `gait_sandbox::ceiling::access_for_tool` for the defaults each tool gets when not listed here). Unset fields on an entry keep the built-in default for that dimension.
 - `sandbox.tools.<name>.local_bind` — Override whether this tool may use local bind when set.

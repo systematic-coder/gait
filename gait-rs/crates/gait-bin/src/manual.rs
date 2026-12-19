@@ -498,6 +498,8 @@ mod tests {
         let rendered = render_full().unwrap();
         for needle in [
             "`sandbox.deny.read`",
+            "`sandbox.deny.connect`",
+            "`sockets`",
             "`sandbox.shell_whitelist[].pattern`",
             "`sandbox.tools.<name>.reads`",
             "`hooks[].event`",

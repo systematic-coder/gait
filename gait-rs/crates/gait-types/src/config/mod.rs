@@ -188,7 +188,8 @@ pub struct SandboxConfig {
     pub network: NetworkConfig,
     /// Shell-only command patterns pre-authorized for extra sandbox scope.
     /// Grants may also include `unsandbox` to run the matching hand without its
-    /// kernel seal; the brain remains sandboxed.
+    /// kernel seal; the brain remains sandboxed. `sockets` lifts the
+    /// `sandbox.deny.connect` list for that one call only; the seal stays on.
     /// Only `shell` tool calls are ever checked against this list — see
     /// `whitelist_match` in gait-state::permissions::matching.
     #[serde(default)]
@@ -255,7 +256,7 @@ impl Default for DenyConfig {
 pub struct SandboxWhitelistEntry {
     /// Shell command pattern to match.
     pub pattern: String,
-    /// Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal.
+    /// Extra scope granted by a match, e.g. `network`; `unsandbox` runs the matching hand without its kernel seal; `sockets` lets the matching hand connect to the `sandbox.deny.connect` sockets.
     #[serde(default)]
     pub grants: Vec<String>,
 }

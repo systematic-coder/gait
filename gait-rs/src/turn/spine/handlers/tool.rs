@@ -1229,10 +1229,7 @@ mod tests {
         });
 
         let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
-        assert!(
-            grants.unix_connect,
-            "a sockets grant must set unix_connect"
-        );
+        assert!(grants.unix_connect, "a sockets grant must set unix_connect");
         assert!(
             grants.access.unix_connect,
             "a sockets grant must widen the tool access"
@@ -1260,10 +1257,7 @@ mod tests {
 
         let grants = shell_access_and_whitelist_hit("docker ps", &cfg);
         assert!(grants.sandbox_free);
-        assert!(
-            !grants.unix_connect,
-            "unsandbox does not grant sockets"
-        );
+        assert!(!grants.unix_connect, "unsandbox does not grant sockets");
         assert!(!grants.access.unix_connect);
     }
 

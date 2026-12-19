@@ -563,6 +563,22 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             })
         })
         .or_else(|| {
+            // Connect refusal: the kernel answers a denied unix-socket connect
+            // with the same EACCES text as a file write, so the command naming
+            // a `sandbox.deny.connect` socket is what marks it as a connect.
+            let sig = fs_signature?;
+            let path = connect_denied_in_command(&shell_cmd, &seal_scope)?;
+            let resource = path.to_string_lossy().into_owned();
+            Some(crate::proto::gait::log::v1::SandboxDenied {
+                tool_name: "shell".to_string(),
+                resource: resource.clone(),
+                dimension: "connect".to_string(),
+                matched_signature: (*sig).to_string(),
+                hint: None,
+                matched_deny_pattern: Some(resource),
+            })
+        })
+        .or_else(|| {
             fs_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
                 tool_name: "shell".to_string(),
                 resource: shell_cmd.clone(),
@@ -926,6 +942,17 @@ pub fn build_scope_from_impulse(
         },
         write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
     })
+}
+
+/// The first `sandbox.deny.connect` path (as configured) that the shell
+/// command names, if any: the socket a refused connect was aimed at.
+fn connect_denied_in_command(cmd: &str, scope: &SandboxScope) -> Option<PathBuf> {
+    scope
+        .connect_deny
+        .paths
+        .iter()
+        .find(|p| cmd.contains(p.to_string_lossy().as_ref()))
+        .cloned()
 }
 
 /// Build the coaching hint for a network-denied shell command: if it's
