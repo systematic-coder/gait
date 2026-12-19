@@ -133,6 +133,8 @@ struct HostState<'a> {
     limiter: StoreLimits,
     /// The run's `max_memory_bytes` limit, reported when guest allocation fails.
     max_memory_bytes: u64,
+    /// The run's `max_host_result_bytes` cap on a serialized host-call result.
+    max_host_result_bytes: u64,
 }
 
 /// Which limit regime a single `run_inner` invocation enforces.
@@ -904,10 +906,18 @@ async fn run_inner<'a>(
     prelude: Option<String>,
     artifact: &[u8],
 ) -> Result<RunReport, CodeModeError> {
-    let (max_memory_bytes, max_output_bytes, deadline, max_host_calls, cpu_budget) = match mode {
+    let (
+        max_memory_bytes,
+        max_output_bytes,
+        max_host_result_bytes,
+        deadline,
+        max_host_calls,
+        cpu_budget,
+    ) = match mode {
         Mode::Code { limits, deadline } => (
             limits.max_memory_bytes,
             limits.max_output_bytes,
+            limits.max_host_result_bytes,
             Some(deadline),
             Some(limits.max_host_calls),
             None,
@@ -915,6 +925,7 @@ async fn run_inner<'a>(
         Mode::Workflow { limits } => (
             limits.max_memory_bytes,
             limits.max_output_bytes,
+            limits.max_host_result_bytes,
             None,
             None,
             Some(Duration::from_millis(limits.cpu_budget_ms)),
@@ -941,6 +952,7 @@ async fn run_inner<'a>(
         exports: None,
         limiter,
         max_memory_bytes: max_memory_bytes as u64,
+        max_host_result_bytes,
     };
     let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limiter);
@@ -1248,7 +1260,18 @@ async fn drive(
         let (target, arg) = match outcome {
             Ok(value) => {
                 let json = serde_json::to_string(&value).unwrap_or_else(|_| "null".into());
-                (resolve_ptr, new_js_string(store, exports, memory, &json)?)
+                let cap = store.data().max_host_result_bytes;
+                if json.len() as u64 > cap {
+                    // Refuse oversized results as an ordinary guest rejection,
+                    // before they are copied into guest memory.
+                    let message = format!(
+                        "host result of {} bytes exceeds the {cap} byte cap; filter or page it in the script",
+                        json.len()
+                    );
+                    (reject_ptr, new_js_error(store, exports, memory, &message)?)
+                } else {
+                    (resolve_ptr, new_js_string(store, exports, memory, &json)?)
+                }
             }
             Err(err) => {
                 let message = match &err {
@@ -1446,6 +1469,92 @@ mod tests {
                 );
             }
             other => panic!("expected MemoryLimit with a requested size, got {other:?}"),
+        }
+    }
+
+    const MB: usize = 1024 * 1024;
+
+    /// Serves `big.call({ bytes })` with a JSON string of exactly `bytes` chars.
+    struct BigHost;
+
+    #[async_trait::async_trait]
+    impl CapabilityHost for BigHost {
+        async fn call(&self, namespace: &str, _: &str, args: Value) -> Result<Value, HostError> {
+            match namespace {
+                "big" => {
+                    let bytes = args["bytes"].as_u64().unwrap_or(0) as usize;
+                    Ok(Value::String("x".repeat(bytes)))
+                }
+                _ => Err(HostError::Unavailable {
+                    namespace: namespace.to_string(),
+                    method: "call".to_string(),
+                }),
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_40mb_host_result_is_refused_with_both_numbers() {
+        let bytes = 40 * MB;
+        let serialized = serde_json::to_string(&Value::String("x".repeat(bytes)))
+            .unwrap()
+            .len();
+        // Default cap: half of the 64 MB default `max_memory_bytes`.
+        let cap = 32 * MB;
+        let result = crate::run(
+            &format!("return await gait.big.call({{ bytes: {bytes} }});"),
+            ApiSurface::default(),
+            &BigHost,
+            Limits::default(),
+        )
+        .await;
+        match result {
+            Err(CodeModeError::Runtime(message)) => {
+                assert!(
+                    message.contains(&format!(
+                        "host result of {serialized} bytes exceeds the {cap} byte cap; filter or page it in the script"
+                    )),
+                    "unexpected refusal message: {message}"
+                );
+            }
+            other => panic!("expected a refused host result, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn an_8mb_host_result_still_passes() {
+        let result = crate::run(
+            &format!(
+                "const s = await gait.big.call({{ bytes: {} }}); return s.length;",
+                8 * MB
+            ),
+            ApiSurface::default(),
+            &BigHost,
+            Limits::default(),
+        )
+        .await;
+        assert_eq!(result, Ok(Value::from(8 * MB)));
+    }
+
+    #[tokio::test]
+    async fn the_script_can_catch_the_refusal() {
+        let result = crate::run(
+            &format!(
+                "try {{ await gait.big.call({{ bytes: {} }}); return 'delivered'; }} catch (e) {{ return e.message; }}",
+                40 * MB
+            ),
+            ApiSurface::default(),
+            &BigHost,
+            Limits::default(),
+        )
+        .await;
+        match result {
+            Ok(Value::String(message)) => assert!(
+                message.contains("exceeds the")
+                    && message.contains("filter or page it in the script"),
+                "script saw: {message}"
+            ),
+            other => panic!("expected the script to catch the refusal, got {other:?}"),
         }
     }
 }

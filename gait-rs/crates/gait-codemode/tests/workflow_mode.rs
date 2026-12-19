@@ -36,6 +36,7 @@ fn wf_limits(cpu_budget_ms: u64) -> WorkflowLimits {
         cpu_budget_ms,
         max_memory_bytes: 64 * 1024 * 1024,
         max_output_bytes: 4 * 1024 * 1024,
+        max_host_result_bytes: 32 * 1024 * 1024,
     }
 }
 

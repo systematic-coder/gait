@@ -387,6 +387,7 @@ pub async fn run_script(
                 limits: LimitsMode::Workflow(WorkflowLimits {
                     cpu_budget_ms: 60_000,
                     max_memory_bytes: 256 << 20,
+                    max_host_result_bytes: (256 << 20) / 2,
                     max_output_bytes: 8 << 20,
                 }),
             },
@@ -759,6 +760,7 @@ mod tests {
         WorkflowLimits {
             cpu_budget_ms: 5000,
             max_memory_bytes: 64 << 20,
+            max_host_result_bytes: (64 << 20) / 2,
             max_output_bytes: 1 << 20,
         }
     }
