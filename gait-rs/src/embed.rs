@@ -279,7 +279,11 @@ pub async fn run_loop(
         let (trigger, on_durable) = match start {
             TurnStart::SessionUpdate(bodies) => {
                 // Takes the session lock, whose busy-lock retry sleeps: not on the runtime.
-                let (session, dir, id) = (session.clone(), gait_dir.to_path_buf(), session_id.to_owned());
+                let (session, dir, id) = (
+                    session.clone(),
+                    gait_dir.to_path_buf(),
+                    session_id.to_owned(),
+                );
                 tokio::task::spawn_blocking(move || {
                     record_session_update(&session.repos, &dir, &id, bodies)
                 })

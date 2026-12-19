@@ -92,12 +92,9 @@ async fn run_js_with_deadline(
     source: &str,
     exec: Arc<dyn TurnExecutor>,
 ) -> anyhow::Result<WorkflowOutcome> {
-    tokio::time::timeout(
-        Duration::from_secs(5),
-        run_js(tmp, run_id, source, exec),
-    )
-    .await
-    .expect("the run must not hang: a step timeout must fire and cancel the step")
+    tokio::time::timeout(Duration::from_secs(5), run_js(tmp, run_id, source, exec))
+        .await
+        .expect("the run must not hang: a step timeout must fire and cancel the step")
 }
 
 /// Run a script that must be REFUSED at once (a bad-args rejection). Bounded so
@@ -366,7 +363,8 @@ async fn a_timed_out_attempt_is_retried_and_the_next_attempt_wins() {
     inner.script_text("ok");
     let exec = Arc::new(HangOnce::new(inner));
 
-    let res = run_js_with_deadline(&tmp, run_id, source, exec.clone() as Arc<dyn TurnExecutor>).await;
+    let res =
+        run_js_with_deadline(&tmp, run_id, source, exec.clone() as Arc<dyn TurnExecutor>).await;
     assert_completed(res, "the run (attempt 1 timed out, attempt 2 answered)");
 
     assert_eq!(
@@ -419,9 +417,9 @@ async fn a_zero_turn_timeout_is_a_bad_args_error_naming_timeout() {
     // Nothing ran: a rejected step writes no NodeStart.
     let events = log_events(tmp.path(), run_id);
     assert!(
-        !events.iter().any(
-            |k| matches!(k, workflow_event::Kind::NodeStart(ns) if ns.node_id == "zero")
-        ),
+        !events
+            .iter()
+            .any(|k| matches!(k, workflow_event::Kind::NodeStart(ns) if ns.node_id == "zero")),
         "a step rejected before it runs must not write NodeStart: {events:?}"
     );
 }
@@ -465,7 +463,8 @@ async fn shell_timeouts_report_their_code_and_other_shell_failures_report_none()
     );
     let run_id = "turn-timeout-005";
 
-    let res = run_js_with_deadline(&tmp, run_id, &source, Arc::new(ScriptedTurnExecutor::new())).await;
+    let res =
+        run_js_with_deadline(&tmp, run_id, &source, Arc::new(ScriptedTurnExecutor::new())).await;
     assert_completed(res, "the run (both shell failures continued)");
 
     let events = log_events(tmp.path(), run_id);
@@ -513,14 +512,10 @@ async fn a_timed_out_turn_is_cancelled() {
     let run_id = "turn-timeout-007";
 
     let probe = CancelProbe::default();
-    let res =
-        run_js_with_deadline(&tmp, run_id, &source, Arc::new(probe.clone())).await;
+    let res = run_js_with_deadline(&tmp, run_id, &source, Arc::new(probe.clone())).await;
     assert_completed(res, "the run (the timed-out step continued)");
 
-    assert!(
-        probe.started(),
-        "the turn must have been started"
-    );
+    assert!(probe.started(), "the turn must have been started");
     assert!(
         probe.dropped(),
         "a timed-out turn must be cancelled (its future dropped), not left running"
@@ -536,9 +531,11 @@ async fn a_timed_out_shell_child_is_reaped() {
     let tmp = TempDir::new().unwrap();
     init_git_repo(tmp.path());
     let pid_file = tmp.path().join("CHILD_PID");
-    let script =
-        serde_json::to_string(&format!("echo $$ > '{}'; exec sleep 30", pid_file.display()))
-            .unwrap();
+    let script = serde_json::to_string(&format!(
+        "echo $$ > '{}'; exec sleep 30",
+        pid_file.display()
+    ))
+    .unwrap();
     let source = format!(
         r#"
         await gait.wf.config({{ name: "t" }});
@@ -555,7 +552,8 @@ async fn a_timed_out_shell_child_is_reaped() {
     );
     let run_id = "turn-timeout-008";
 
-    let res = run_js_with_deadline(&tmp, run_id, &source, Arc::new(ScriptedTurnExecutor::new())).await;
+    let res =
+        run_js_with_deadline(&tmp, run_id, &source, Arc::new(ScriptedTurnExecutor::new())).await;
     assert_completed(res, "the run (the timed-out shell continued)");
 
     let read_pid = || {
@@ -644,11 +642,7 @@ fn timed_out_is_inclusive_at_the_limit() {
         "past the limit the step has expired"
     );
     assert!(
-        gait_workflow::clock::timed_out(
-            Duration::from_millis(0),
-            Duration::from_millis(25),
-            25
-        ),
+        gait_workflow::clock::timed_out(Duration::from_millis(0), Duration::from_millis(25), 25),
         "the elapsed time is measured from the step's start, not from zero"
     );
 }
@@ -662,7 +656,11 @@ async fn fake_clock_sleep_until_resolves_on_advance() {
     use gait_workflow::clock::{Clock, FakeClock};
 
     let clock = Arc::new(FakeClock::new());
-    assert_eq!(clock.now(), Duration::from_millis(0), "a fake clock starts at zero");
+    assert_eq!(
+        clock.now(),
+        Duration::from_millis(0),
+        "a fake clock starts at zero"
+    );
 
     let sleeper = Arc::clone(&clock);
     let sleep = async move {

@@ -108,7 +108,10 @@ async fn wait_until_locked(gait_dir: &Path, session_id: &str) {
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
-    panic!("timed out waiting for session lock at {}", session_dir.display());
+    panic!(
+        "timed out waiting for session lock at {}",
+        session_dir.display()
+    );
 }
 
 fn init_git_repo(dir: &Path) {

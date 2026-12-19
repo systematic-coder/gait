@@ -68,7 +68,11 @@ async fn sent_body_with(model: &str, params: &LlmParamsConfig, tools: &[Arc<dyn 
         .expect("request has a header end");
     let body: Value = serde_json::from_str(body).expect("request body is JSON");
     assert_eq!(body["model"], model);
-    assert_eq!(body["tools"][0]["name"], tools[0].name(), "the tool was sent");
+    assert_eq!(
+        body["tools"][0]["name"],
+        tools[0].name(),
+        "the tool was sent"
+    );
     body
 }
 
@@ -269,7 +273,11 @@ async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
     let body = sent_body_with("claude-sonnet-4-5", &params, &tools).await;
     let opted_out = &body["tools"][0];
     assert!(opted_out.get("strict").is_none(), "opted out: {opted_out}");
-    assert_eq!(opted_out["input_schema"], closed_tool("x").parameters, "schema unchanged");
+    assert_eq!(
+        opted_out["input_schema"],
+        closed_tool("x").parameters,
+        "schema unchanged"
+    );
     // The control proves strict is on for the same request, so the absence above means the opt-out.
     let control = &body["tools"][1];
     assert_eq!(control["strict"], true, "control: {control}");

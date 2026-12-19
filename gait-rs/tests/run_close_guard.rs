@@ -71,8 +71,8 @@ fn expr_is_cfg_test(expr: &syn::Expr) -> bool {
                 .iter()
                 .map(|s| s.ident.to_string())
                 .collect();
-            let callee_is_all = segments.last().map(String::as_str) == Some("all")
-                && segments.len() <= 2;
+            let callee_is_all =
+                segments.last().map(String::as_str) == Some("all") && segments.len() <= 2;
             callee_is_all && call.args.iter().any(expr_is_cfg_test)
         }
         syn::Expr::Path(p) => p.path.is_ident("test"),
@@ -280,8 +280,12 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
         /// narrow `RunResult` allowance.
         fn direct_closing_build(&self, arg: &syn::Expr) -> bool {
             match arg {
-                syn::Expr::Struct(e) => segment_is_closing(self.imports, &last_segment(&e.path).unwrap_or_default()),
-                syn::Expr::Path(p) => segment_is_closing(self.imports, &last_segment(&p.path).unwrap_or_default()),
+                syn::Expr::Struct(e) => {
+                    segment_is_closing(self.imports, &last_segment(&e.path).unwrap_or_default())
+                }
+                syn::Expr::Path(p) => {
+                    segment_is_closing(self.imports, &last_segment(&p.path).unwrap_or_default())
+                }
                 syn::Expr::Call(c) => {
                     let syn::Expr::Path(p) = &*c.func else {
                         return false;
@@ -296,7 +300,9 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
                     let last_is_closing = closing_kind(last) || closing_ctor(last);
                     let prev_is_closing = segments.len() >= 2
                         && segment_is_closing(self.imports, &segments[segments.len() - 2]);
-                    last_is_closing || (prev_is_closing && last.chars().next().is_some_and(|c| c.is_lowercase()))
+                    last_is_closing
+                        || (prev_is_closing
+                            && last.chars().next().is_some_and(|c| c.is_lowercase()))
                 }
                 _ => false,
             }
@@ -377,8 +383,10 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
             if self.label.ends_with("src/turn/run_machine.rs") || self.line_is_test(line) {
                 return;
             }
-            self.bad
-                .push(format!("{}:{}: `{}` outside `close_run`", self.label, line, what));
+            self.bad.push(format!(
+                "{}:{}: `{}` outside `close_run`",
+                self.label, line, what
+            ));
         }
         fn is_state_ctor_call(func: &syn::Expr) -> bool {
             let syn::Expr::Path(p) = func else {
@@ -726,14 +734,7 @@ fn classify_from(file: &Path, is_test: bool, out: &mut HashMap<PathBuf, bool>) {
                     } else {
                         dir.join(stem)
                     };
-                    walk_items(
-                        inner,
-                        &base,
-                        true,
-                        &m.ident.to_string(),
-                        mod_is_test,
-                        out,
-                    );
+                    walk_items(inner, &base, true, &m.ident.to_string(), mod_is_test, out);
                 }
                 None => {
                     let name = m.ident.to_string();
@@ -811,8 +812,8 @@ fn violations() -> Vec<String> {
         // through `[[test]]` roots; anything else there stays non-test.
         // `crates/*/tests/` and `tests/` are test code regardless of whether
         // the module walk reaches them through a `[[test]]` root.
-        let is_test = classified.get(&file).copied().unwrap_or(false)
-            || path_is_in_tests_dir(&file);
+        let is_test =
+            classified.get(&file).copied().unwrap_or(false) || path_is_in_tests_dir(&file);
         bad.extend(violations_in(&file.to_string_lossy(), &source, is_test));
     }
     bad.sort();
@@ -850,7 +851,8 @@ fn a_split_across_lines_literal_is_flagged() {
 fn a_bare_type_after_use_is_flagged() {
     // `use` brings the kind in bare; a literal spelled without the prefix is
     // still a build, even though the file also mentions it as a type.
-    let source = "use pb::RunComplete;\nfn f() -> pb::RunComplete { let _ = RunComplete { }; todo!() }";
+    let source =
+        "use pb::RunComplete;\nfn f() -> pb::RunComplete { let _ = RunComplete { }; todo!() }";
     let bad = violations_in("src/turn/elsewhere.rs", source, false);
     assert_eq!(bad.len(), 1, "{bad:?}");
 }
@@ -951,7 +953,8 @@ fn fold_all(events: &[Event]) -> Vec<pb::run_result::State> {
     let bad = violations_in("src/turn/run_lifecycle.rs", source, false);
     assert!(bad.is_empty(), "{bad:?}");
     // Outside the narrow allowance, a closing build is still flagged.
-    let loose = "fn f() { let _ = pb::run_result::State::Complete(g(pb::RunComplete::default())); }";
+    let loose =
+        "fn f() { let _ = pb::run_result::State::Complete(g(pb::RunComplete::default())); }";
     let bad = violations_in("src/turn/run_lifecycle.rs", loose, false);
     assert_eq!(bad.len(), 1, "{bad:?}");
 }
@@ -1158,38 +1161,33 @@ fn the_module_walk_classifies_plain_mod_tests_files_as_non_test() {
     // `#[path]` child of a cfg(test) module is test, a cfg(test) mod inside
     // a named-module file is test transitively, and an unreached file
     // defaults to non-test.
-    let dir = std::env::temp_dir().join(format!(
-        "gait-close-guard-walk-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("gait-close-guard-walk-{}", std::process::id()));
     let src = dir.join("src");
     fs::create_dir_all(&src).unwrap();
-    fs::write(src.join("lib.rs"), "mod foo_tests;\n#[cfg(test)] mod bar;\nmod host;\n").unwrap();
+    fs::write(
+        src.join("lib.rs"),
+        "mod foo_tests;\n#[cfg(test)] mod bar;\nmod host;\n",
+    )
+    .unwrap();
     fs::write(src.join("foo_tests.rs"), "").unwrap();
     fs::write(src.join("bar.rs"), "").unwrap();
     fs::write(src.join("unreached.rs"), "").unwrap();
     // `host.rs` declares a cfg(test) submodule AND a plain submodule;
     // children of a named-module file live under `host/`.
     fs::create_dir_all(src.join("host")).unwrap();
-    fs::write(
-        src.join("host.rs"),
-        "#[cfg(test)] mod inner;\nmod plain;\n",
-    )
-    .unwrap();
+    fs::write(src.join("host.rs"), "#[cfg(test)] mod inner;\nmod plain;\n").unwrap();
     fs::write(src.join("host").join("inner.rs"), "").unwrap();
     fs::write(src.join("host").join("plain.rs"), "").unwrap();
 
     let mut classified = HashMap::new();
     classify_from(&src.join("lib.rs"), false, &mut classified);
-    let is_test = |name: &str| {
-        classified
-            .get(&src.join(name))
-            .copied()
-            .unwrap_or(false)
-    };
+    let is_test = |name: &str| classified.get(&src.join(name)).copied().unwrap_or(false);
     assert!(!is_test("foo_tests.rs"), "plain mod is not test");
     assert!(is_test("bar.rs"), "cfg(test) mod is test");
-    assert!(is_test("host/inner.rs"), "cfg(test) inside named file is test");
+    assert!(
+        is_test("host/inner.rs"),
+        "cfg(test) inside named file is test"
+    );
     assert!(
         !is_test("host/plain.rs"),
         "plain mod inside named file is not test"
@@ -1200,4 +1198,3 @@ fn the_module_walk_classifies_plain_mod_tests_files_as_non_test() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
-

@@ -60,7 +60,10 @@ fn gait_min_doc_build_commands_are_exact_and_work() {
 
     for cmd in &expected {
         let check = cmd.replacen("cargo build", "cargo check", 1);
-        assert_ne!(&check, cmd, "the documented command starts with `cargo build`");
+        assert_ne!(
+            &check, cmd,
+            "the documented command starts with `cargo build`"
+        );
         let mut parts = check.split_whitespace();
         let bin = parts.next().expect("non-empty command");
         let args: Vec<&str> = parts.collect();

@@ -563,7 +563,9 @@ fn settle_turn(
     let after = crate::turn::run_machine::transition_or_err(
         before.clone(),
         crate::turn::run_machine::input_of_outcome(
-            turn.outcome.as_ref().expect("durable turn always has outcome"),
+            turn.outcome
+                .as_ref()
+                .expect("durable turn always has outcome"),
         ),
     )?;
     log.append_body(
@@ -592,11 +594,7 @@ fn settle_turn(
             let command =
                 crate::turn::run_machine::close_command(&log.events(), started.run.index)?;
             crate::turn::run_machine::close_run(
-                &crate::turn::run_machine::CloseRunCtx {
-                    log,
-                    git,
-                    codebase,
-                },
+                &crate::turn::run_machine::CloseRunCtx { log, git, codebase },
                 command,
             )?;
         }

@@ -798,13 +798,9 @@ impl<'a> StepEngine<'a> {
                 // Each attempt gets its own deadline, counted from its start.
                 let outcome = match opts.timeout {
                     None => self.turns.run_turn(req.clone()).await,
-                    Some(ms) => within(
-                        self.clock.as_ref(),
-                        ms,
-                        self.turns.run_turn(req.clone()),
-                    )
-                    .await
-                    .unwrap_or_else(|| Err(coded_error::into_anyhow(TurnError::TimedOut(ms)))),
+                    Some(ms) => within(self.clock.as_ref(), ms, self.turns.run_turn(req.clone()))
+                        .await
+                        .unwrap_or_else(|| Err(coded_error::into_anyhow(TurnError::TimedOut(ms)))),
                 };
                 match outcome {
                     Ok(outcome) => break Ok(outcome),
@@ -1092,7 +1088,9 @@ impl<'a> StepEngine<'a> {
         };
         if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.before.as_deref()) {
             let env = hook_env("")?;
-            let (exit, _) = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+            let (exit, _) = self
+                .run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None)
+                .await;
             if exit != 0 {
                 if crate::live_stop::is_stopping() {
                     return Err(StepError::ShellFailure(self.log_stopped(&id)?));
@@ -1100,7 +1098,9 @@ impl<'a> StepEngine<'a> {
                 let message = format!("before hook failed with exit code {exit}");
                 if let Some(error_cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = self.run_hook(error_cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self
+                        .run_hook(error_cmd, &env, opts.timeout.unwrap_or(120_000), None)
+                        .await;
                 }
                 let log_result = if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     self.run_log
@@ -1190,7 +1190,9 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.after.as_deref()) {
                     let env = hook_env("")?;
-                    let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self
+                        .run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None)
+                        .await;
                 }
                 serde_json::to_value(&res).map_err(|e| StepError::LogWrite(e.into()))
             }
@@ -1203,7 +1205,9 @@ impl<'a> StepEngine<'a> {
                 if opts.on_fail == Some(crate::step::OnFail::Continue) {
                     if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                         let env = hook_env(&id)?;
-                        let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                        let _ = self
+                            .run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None)
+                            .await;
                     }
                     let log_result = self
                         .run_log
@@ -1231,7 +1235,9 @@ impl<'a> StepEngine<'a> {
                 self.observer.borrow_mut().on_event(&ev);
                 if let Some(cmd) = opts.hooks.as_ref().and_then(|h| h.error.as_deref()) {
                     let env = hook_env(&id)?;
-                    let _ = self.run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None).await;
+                    let _ = self
+                        .run_hook(cmd, &env, opts.timeout.unwrap_or(120_000), None)
+                        .await;
                 }
                 Err(StepError::ShellFailure(message))
             }

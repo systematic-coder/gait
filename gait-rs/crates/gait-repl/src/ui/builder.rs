@@ -890,11 +890,8 @@ mod tests {
     fn seed_unlock_pause(gait_dir: &std::path::Path, sid: &str, items: &[pb::SandboxUnlockItem]) {
         let log = gait_core::session::live::log_path(gait_dir, sid);
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-        gait_core::proto::wire::append(
-            &log,
-            gait_core::proto::events::sandbox_unlock(items),
-        )
-        .unwrap();
+        gait_core::proto::wire::append(&log, gait_core::proto::events::sandbox_unlock(items))
+            .unwrap();
         std::fs::write(
             gait_dir.join("gait.jsonc"),
             r#"{

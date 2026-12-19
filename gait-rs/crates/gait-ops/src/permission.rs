@@ -43,7 +43,10 @@ pub(crate) fn lock_session(
     };
     match gait_state::session::SessionLock::acquire(&session_dir) {
         Ok(lock) => Ok(lock),
-        Err(e) if e.downcast_ref::<gait_state::session::lock::AlreadyRunning>().is_some() => {
+        Err(e)
+            if e.downcast_ref::<gait_state::session::lock::AlreadyRunning>()
+                .is_some() =>
+        {
             Err(session_in_use())
         }
         Err(e) => Err(e),
@@ -171,7 +174,10 @@ pub fn reply_answers_request(
     // "incomplete" (it leaves the real pending item unanswered too).
     for c in choices {
         if !pending.contains(c.id.as_str()) {
-            return Err(ReplyRuleError::UnknownId(c.id.clone(), session_id.to_string()));
+            return Err(ReplyRuleError::UnknownId(
+                c.id.clone(),
+                session_id.to_string(),
+            ));
         }
     }
 
@@ -196,9 +202,7 @@ pub fn reply_answers_request(
         if c.decision == pb::Decision::Allow && c.pattern.is_none() {
             return Err(ReplyRuleError::AllowWithoutPattern(c.id.clone()));
         }
-        if c.decision == pb::Decision::Deny
-            && c.scope == GrantScope::Session
-            && c.pattern.is_none()
+        if c.decision == pb::Decision::Deny && c.scope == GrantScope::Session && c.pattern.is_none()
         {
             return Err(ReplyRuleError::SessionDenyWithoutPattern(c.id.clone()));
         }
@@ -258,10 +262,12 @@ pub fn unlock_answers_request(
     // keeps its own resource (exact, the last entry of its list).
     let resolved = items
         .iter()
-        .map(|item| match chosen.iter().find(|(it, _)| it.id == item.id) {
-            Some((_, resource)) => (item.clone(), resource.clone()),
-            None => (item.clone(), item.resource.clone()),
-        })
+        .map(
+            |item| match chosen.iter().find(|(it, _)| it.id == item.id) {
+                Some((_, resource)) => (item.clone(), resource.clone()),
+                None => (item.clone(), item.resource.clone()),
+            },
+        )
         .collect();
     Ok(resolved)
 }
@@ -680,7 +686,9 @@ pub fn reply_for_items_locked_by_caller(
         let item = if v.decision == pb::Decision::Allow {
             let pattern = v.pattern.expect("validator guarantees an Allow pattern");
             let (choice, scope_tag) = match v.scope {
-                GrantScope::Global => (PermissionChoice::Global(pattern.clone()), pb::Scope::Global),
+                GrantScope::Global => {
+                    (PermissionChoice::Global(pattern.clone()), pb::Scope::Global)
+                }
                 GrantScope::Mode => (PermissionChoice::Mode(pattern.clone()), pb::Scope::Mode),
                 GrantScope::Session => (
                     PermissionChoice::Session(pattern.clone()),
@@ -701,7 +709,9 @@ pub fn reply_for_items_locked_by_caller(
             // persists via save_choice (log-only, see DenySession's doc
             // comment), and carries the pattern in `text` so the
             // ActivePermissions fold picks it up into `deny_session`.
-            let pattern = v.pattern.expect("validator guarantees a session-deny pattern");
+            let pattern = v
+                .pattern
+                .expect("validator guarantees a session-deny pattern");
             save_choice(
                 &PermissionChoice::DenySession(pattern.clone()),
                 gait_dir,
@@ -822,8 +832,7 @@ pub fn unlock(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
 /// with a Conflict when another process holds the lock and acquires it when
 /// the lock is free.
 pub fn unlock_auto(params: UnlockParams) -> anyhow::Result<UnlockOutcome> {
-    let session_dir =
-        gait_state::session::live::worktree_dir(&params.gait_dir, &params.session_id);
+    let session_dir = gait_state::session::live::worktree_dir(&params.gait_dir, &params.session_id);
     match gait_state::session::SessionLock::assume_held(&session_dir) {
         Ok(lock) => unlock_locked_by_caller(params, &lock),
         Err(_) => unlock(params),
@@ -1402,7 +1411,7 @@ mod tests {
             preview: None,
             config_key: None,
             config_value: None,
-                resources,
+            resources,
         }
     }
 
@@ -2174,9 +2183,9 @@ mod tests {
             .rev()
             .find_map(|e| match &e.body {
                 Some(gait_state::proto::gait::log::v1::event::Body::Payload(p)) => match &p.kind {
-                    Some(gait_state::proto::gait::log::v1::payload::Kind::SandboxUnlockReply(r)) => {
-                        Some(r.clone())
-                    }
+                    Some(gait_state::proto::gait::log::v1::payload::Kind::SandboxUnlockReply(
+                        r,
+                    )) => Some(r.clone()),
                     _ => None,
                 },
                 _ => None,
@@ -2213,10 +2222,26 @@ mod tests {
         );
         assert_eq!(out.persisted, vec!["u1".to_string(), "u2".to_string()]);
         let sb = reload_config(ws.path()).sandbox;
-        assert!(sb.writable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.writable);
-        assert!(!sb.writable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.writable);
-        assert!(sb.readable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.readable);
-        assert!(!sb.readable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.readable);
+        assert!(
+            sb.writable.iter().any(|p| p == "/tmp/a.txt"),
+            "{:?}",
+            sb.writable
+        );
+        assert!(
+            !sb.writable.iter().any(|p| p == "/etc/hosts"),
+            "{:?}",
+            sb.writable
+        );
+        assert!(
+            sb.readable.iter().any(|p| p == "/etc/hosts"),
+            "{:?}",
+            sb.readable
+        );
+        assert!(
+            !sb.readable.iter().any(|p| p == "/tmp/a.txt"),
+            "{:?}",
+            sb.readable
+        );
     }
 
     #[test]
@@ -2248,8 +2273,16 @@ mod tests {
             ]
         );
         let sb = reload_config(ws.path()).sandbox;
-        assert!(sb.writable.iter().any(|p| p == "/tmp/a.txt"), "{:?}", sb.writable);
-        assert!(!sb.writable.iter().any(|p| p == "/etc/hosts"), "{:?}", sb.writable);
+        assert!(
+            sb.writable.iter().any(|p| p == "/tmp/a.txt"),
+            "{:?}",
+            sb.writable
+        );
+        assert!(
+            !sb.writable.iter().any(|p| p == "/etc/hosts"),
+            "{:?}",
+            sb.writable
+        );
     }
 
     #[test]
@@ -2417,7 +2450,7 @@ mod telemetry_tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
-                    resources: vec![],
+                resources: vec![],
             }]),
         )
         .unwrap();
@@ -2453,5 +2486,6 @@ mod telemetry_tests {
         )
         .unwrap_err();
         let events = capture.events_where::<ev::PermissionDecided>(|e| e.gait_session_id == sid);
-        assert!(events.is_empty());    }
+        assert!(events.is_empty());
+    }
 }

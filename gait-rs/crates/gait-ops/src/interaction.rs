@@ -50,7 +50,11 @@ pub fn reply(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Resu
 /// [`gait_state::session::SessionLock::assume_held`] proof; every other
 /// caller takes the locking [`reply`], which refuses with a Conflict when
 /// another process holds the lock and acquires it when the lock is free.
-pub fn reply_auto(gait_dir: &Path, session_id: &str, message: String) -> anyhow::Result<ReplyOutcome> {
+pub fn reply_auto(
+    gait_dir: &Path,
+    session_id: &str,
+    message: String,
+) -> anyhow::Result<ReplyOutcome> {
     let session_dir = gait_state::session::live::worktree_dir(gait_dir, session_id);
     match gait_state::session::SessionLock::assume_held(&session_dir) {
         Ok(lock) => reply_locked_by_caller(gait_dir, session_id, &lock, message),

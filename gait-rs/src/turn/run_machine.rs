@@ -5,9 +5,9 @@
 use state_graph::{machine, Machine};
 
 use crate::proto::gait::log::v1 as pb;
-use crate::proto::gait::log::v1::Event;
 #[cfg(test)]
 use crate::proto::gait::log::v1::payload;
+use crate::proto::gait::log::v1::Event;
 
 machine! {
     name: RunLifecycle;
@@ -163,9 +163,12 @@ pub(crate) fn walk(events: &[Event]) -> anyhow::Result<State> {
         let input = match crate::turn::event_kind(event) {
             Some(payload::Kind::RunStart(_)) => Input::RunOpened(RunOpened),
             Some(payload::Kind::TurnStart(_)) => Input::BeginTurn(BeginTurn),
-            Some(payload::Kind::TurnResult(result)) => input_of_outcome(result.outcome.as_ref().ok_or_else(|| {
-                anyhow::anyhow!("TurnResult {} has no outcome", event.id)
-            })?),
+            Some(payload::Kind::TurnResult(result)) => input_of_outcome(
+                result
+                    .outcome
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("TurnResult {} has no outcome", event.id))?,
+            ),
             Some(payload::Kind::RunComplete(_))
             | Some(payload::Kind::RunCancelled(_))
             | Some(payload::Kind::RunFailed(_)) => Input::RunClosed(RunClosed),
@@ -255,7 +258,8 @@ pub(crate) fn close_command(events: &[Event], run: u32) -> anyhow::Result<CloseR
         other => {
             // Not an ending: the machine's own refusal for that state +
             // RunClosed (Paused + RunClosed gives no_run_to_close).
-            let refused = match RunLifecycle::transition(state.clone(), Input::RunClosed(RunClosed)) {
+            let refused = match RunLifecycle::transition(state.clone(), Input::RunClosed(RunClosed))
+            {
                 state_graph::Step::Moved(_) => {
                     unreachable!("{} + RunClosed is never a move", other.name())
                 }
@@ -274,12 +278,13 @@ pub(crate) fn close_command(events: &[Event], run: u32) -> anyhow::Result<CloseR
         })?;
     let ending = match outcome {
         pb::turn_result::Outcome::Done(done) => Ending::Done(done.clone()),
-        pb::turn_result::Outcome::Cancelled(cancelled) => {
-            Ending::Cancelled(cancelled.clone())
-        }
+        pb::turn_result::Outcome::Cancelled(cancelled) => Ending::Cancelled(cancelled.clone()),
         pb::turn_result::Outcome::Failed(failed) => Ending::Failed(failed.clone()),
         pb::turn_result::Outcome::Pause(_) => {
-            anyhow::bail!("run {} is in an ending state but its final turn outcome is a Pause", run)
+            anyhow::bail!(
+                "run {} is in an ending state but its final turn outcome is a Pause",
+                run
+            )
         }
     };
     // The machine's own RunClosed transition decides the move.
@@ -372,9 +377,11 @@ pub(crate) fn close_run(ctx: &CloseRunCtx<'_>, command: CloseRun) -> anyhow::Res
     match command.ending {
         Ending::Done(_) => {
             let changes = match (baseline_checkpoint.as_deref(), checkpoint.as_deref()) {
-                (Some(baseline), Some(final_checkpoint)) => {
-                    ctx.git.diff_between(baseline, final_checkpoint).ok().flatten()
-                }
+                (Some(baseline), Some(final_checkpoint)) => ctx
+                    .git
+                    .diff_between(baseline, final_checkpoint)
+                    .ok()
+                    .flatten(),
                 _ => None,
             };
             let summary = crate::turn::run_summary::build(
@@ -882,12 +889,13 @@ mod replay_tests {
     }
 
     fn latest_run_index(events: &[Event]) -> Option<u32> {
-        events.iter().rev().find_map(|event| {
-            match crate::turn::event_kind(event) {
+        events
+            .iter()
+            .rev()
+            .find_map(|event| match crate::turn::event_kind(event) {
                 Some(payload::Kind::RunStart(start)) => Some(start.index),
                 _ => None,
-            }
-        })
+            })
     }
 
     #[test]
@@ -908,7 +916,8 @@ mod replay_tests {
                     panic!("{} prefix {n}: state_of_events failed: {e}", path.display())
                 });
                 assert_eq!(
-                    from_walk, from_state,
+                    from_walk,
+                    from_state,
                     "{} prefix {n}: walk and state_of_events disagree",
                     path.display()
                 );
@@ -946,9 +955,7 @@ mod replay_tests {
                         .iter()
                         .filter(|event| event.run == Some(run))
                         .filter_map(|event| match crate::turn::event_kind(event) {
-                            Some(payload::Kind::TurnResult(result)) => {
-                                result.outcome.clone()
-                            }
+                            Some(payload::Kind::TurnResult(result)) => result.outcome.clone(),
                             _ => None,
                         })
                         .next_back()
@@ -973,7 +980,10 @@ mod replay_tests {
                         pb::turn_result::Outcome::Cancelled(_) => "Cancelled",
                         pb::turn_result::Outcome::Failed(_) => "Failed",
                         pb::turn_result::Outcome::Pause(_) => {
-                            panic!("{} prefix {n}: a closed run's final turn is a Pause", path.display())
+                            panic!(
+                                "{} prefix {n}: a closed run's final turn is a Pause",
+                                path.display()
+                            )
                         }
                     };
                     assert_eq!(
@@ -990,7 +1000,8 @@ mod replay_tests {
                     pb::run_result::State::Failed(_) => State::Failed(Failed),
                 };
                 assert_eq!(
-                    from_state, folded_state,
+                    from_state,
+                    folded_state,
                     "{} prefix {n}: machine and fold_run_result disagree",
                     path.display()
                 );
@@ -1115,12 +1126,12 @@ mod replay_tests {
 
 #[cfg(test)]
 mod close_tests {
-    use super::{close_command, Ending, CloseRunCtx};
-    use crate::proto::gait::log::v1 as pb;
+    use super::{close_command, CloseRunCtx, Ending};
     use crate::proto::envelope::EventScope;
+    use crate::proto::gait::log::v1 as pb;
     use crate::proto::gait::log::v1::Event;
-    use std::path::Path;
     use static_assertions::assert_not_impl_any;
+    use std::path::Path;
 
     /// Guard, not a behaviour test: it passes on its first run. If someone
     /// later adds `Clone`, `Copy` or `Default` to `CloseRun` — or a public
@@ -1175,14 +1186,17 @@ mod close_tests {
         for state in ["Opened", "Running"] {
             let log = crate::turn::run_lifecycle::tests::log_in_state(state);
             let before = log.events().len();
-            let err =
-                close_command(&log.events(), 0).expect_err("a non-ending state is refused");
+            let err = close_command(&log.events(), 0).expect_err("a non-ending state is refused");
             assert_eq!(
                 coded_error::facts_anyhow(&err).code,
                 "gait.run_lifecycle.no_run_to_close",
                 "{state} is refused with the machine's own refusal: {err}"
             );
-            assert_eq!(log.events().len(), before, "a refused close appends nothing");
+            assert_eq!(
+                log.events().len(),
+                before,
+                "a refused close appends nothing"
+            );
         }
     }
 
@@ -1201,21 +1215,28 @@ mod close_tests {
             "gait.run_lifecycle.not_the_open_run",
             "the run mismatch wins over the Paused state check: {err}"
         );
-        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        assert_eq!(
+            log.events().len(),
+            before,
+            "a refused close appends nothing"
+        );
     }
 
     #[test]
     fn a_paused_run_cannot_be_closed() {
         let log = log_in_ending("Paused");
         let before = log.events().len();
-        let err =
-            close_command(&log.events(), 0).expect_err("a Paused run is resumed, not closed");
+        let err = close_command(&log.events(), 0).expect_err("a Paused run is resumed, not closed");
         assert_eq!(
             coded_error::facts_anyhow(&err).code,
             "gait.run_lifecycle.no_run_to_close",
             "Paused + RunClosed is the machine's no_run_to_close refusal: {err}"
         );
-        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        assert_eq!(
+            log.events().len(),
+            before,
+            "a refused close appends nothing"
+        );
     }
 
     #[test]
@@ -1237,14 +1258,18 @@ mod close_tests {
         .unwrap();
 
         let before = log.events().len();
-        let err = close_command(&log.events(), 0)
-            .expect_err("a closed run has no open run to close");
+        let err =
+            close_command(&log.events(), 0).expect_err("a closed run has no open run to close");
         assert_eq!(
             coded_error::facts_anyhow(&err).code,
             "gait.run_lifecycle.no_run_to_close",
             "a second close is the machine's no_run_to_close refusal: {err}"
         );
-        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        assert_eq!(
+            log.events().len(),
+            before,
+            "a refused close appends nothing"
+        );
     }
 
     #[test]
@@ -1305,7 +1330,11 @@ mod close_tests {
             "gait.run_lifecycle.not_the_open_run",
             "a run mismatch is not_the_open_run: {err}"
         );
-        assert_eq!(log.events().len(), before, "a refused close appends nothing");
+        assert_eq!(
+            log.events().len(),
+            before,
+            "a refused close appends nothing"
+        );
         // The open run itself can still be closed, for the right index; the
         // token carries the RunStart's seq as the summary window's start.
         let token = close_command(&log.events(), 1).unwrap();
@@ -1338,7 +1367,11 @@ mod close_tests {
         let second = close_command(&snapshot, 0).unwrap();
 
         super::close_run(
-            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+            },
             first,
         )
         .unwrap();
@@ -1349,7 +1382,11 @@ mod close_tests {
         );
 
         let err = super::close_run(
-            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+            },
             second,
         )
         .expect_err("the second token is refused: its run is no longer open");
@@ -1381,9 +1418,9 @@ mod close_tests {
         let mut events = Vec::new();
         let mut prev = None;
         let push = |body: crate::proto::gait::log::v1::event::Body,
-                        scope: EventScope,
-                        events: &mut Vec<Event>,
-                        prev: &mut Option<Event>| {
+                    scope: EventScope,
+                    events: &mut Vec<Event>,
+                    prev: &mut Option<Event>| {
             let evt = crate::proto::envelope::mint(body, prev.as_ref(), scope);
             *prev = Some(evt.clone());
             events.push(evt);
@@ -1426,7 +1463,11 @@ mod close_tests {
         // refused before its first side effect.
         let log = crate::turn::SessionLog::ephemeral(Vec::new());
         let err = super::close_run(
-            &CloseRunCtx { log: &log, git: &git, codebase: path },
+            &CloseRunCtx {
+                log: &log,
+                git: &git,
+                codebase: path,
+            },
             token,
         )
         .expect_err("a token from a hand-built snapshot is refused");
@@ -1451,13 +1492,13 @@ mod close_tests {
             // Normal path: the spine appended the final TurnResult, then mints
             // the token from the log (`close_command`) and closes.
             let log = log_in_ending(ending);
-                let token = close_command(&log.events(), 0).unwrap();
+            let token = close_command(&log.events(), 0).unwrap();
             super::close_run(
                 &CloseRunCtx {
                     log: &log,
                     git: &git,
                     codebase: path,
-                    },
+                },
                 token,
             )
             .unwrap();
