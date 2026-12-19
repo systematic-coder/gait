@@ -11,7 +11,8 @@ use serde_json::Value;
 struct ShellParams {
     /// Shell command to execute
     cmd: String,
-    /// Why this command is needed
+    /// Why this command is needed (optional)
+    #[serde(default)]
     reason: String,
     /// Working directory for this call only (relative to the codebase root).
     cwd: Option<String>,

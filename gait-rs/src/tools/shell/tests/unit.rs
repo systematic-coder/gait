@@ -71,6 +71,25 @@ fn schema_has_parse_array_field() {
     );
 }
 
+#[test]
+fn a_shell_call_without_a_reason_is_valid() {
+    let tool = ShellTool::new(ToolCtx::new(
+        std::path::PathBuf::from("/tmp"),
+        std::path::PathBuf::from("/tmp"),
+        "test".into(),
+    ));
+    let params = tool.parameters();
+    let required = params["required"].as_array().unwrap();
+    assert!(
+        !required.iter().any(|v| v.as_str() == Some("reason")),
+        "reason should not be required: {required:?}"
+    );
+    serde_json::from_value::<crate::tools::shell::ShellParams>(serde_json::json!({
+        "cmd": "true"
+    }))
+    .expect("a shell call without a reason should deserialize");
+}
+
 #[tokio::test]
 async fn missing_required_argument_is_invalid_params_not_internal() {
     let tool = ShellTool::new(ToolCtx::new(
