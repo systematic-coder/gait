@@ -48,6 +48,9 @@ pub struct Limits {
     pub max_memory_bytes: usize,
     pub max_host_calls: u32,
     pub max_output_bytes: usize,
+    /// Cap on the serialized size of one host-call result. A larger result
+    /// rejects that call's promise instead of entering the guest.
+    pub max_host_result_bytes: u64,
 }
 impl Default for Limits {
     fn default() -> Self {
@@ -56,6 +59,8 @@ impl Default for Limits {
             max_memory_bytes: 64 * 1024 * 1024,
             max_host_calls: 128,
             max_output_bytes: 4 * 1024 * 1024,
+            // Half of the default `max_memory_bytes`.
+            max_host_result_bytes: 32 * 1024 * 1024,
         }
     }
 }
@@ -76,6 +81,9 @@ pub struct WorkflowLimits {
     pub cpu_budget_ms: u64,
     pub max_memory_bytes: usize,
     pub max_output_bytes: usize,
+    /// Cap on the serialized size of one host-call result (see
+    /// [`Limits::max_host_result_bytes`]).
+    pub max_host_result_bytes: u64,
 }
 
 /// Options for [`run_with`]: an optional prelude evaluated before the user

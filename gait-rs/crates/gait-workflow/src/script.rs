@@ -388,6 +388,7 @@ pub async fn run_script(
                     cpu_budget_ms: 60_000,
                     max_memory_bytes: 256 << 20,
                     max_output_bytes: 8 << 20,
+                    max_host_result_bytes: 128 << 20,
                 }),
             },
         );
@@ -760,6 +761,7 @@ mod tests {
             cpu_budget_ms: 5000,
             max_memory_bytes: 64 << 20,
             max_output_bytes: 1 << 20,
+            max_host_result_bytes: 32 << 20,
         }
     }
 

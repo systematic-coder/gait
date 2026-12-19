@@ -36,6 +36,7 @@ fn wf_limits(cpu_budget_ms: u64) -> WorkflowLimits {
         cpu_budget_ms,
         max_memory_bytes: 64 * 1024 * 1024,
         max_output_bytes: 4 * 1024 * 1024,
+        max_host_result_bytes: 32 * 1024 * 1024,
     }
 }
 
@@ -61,6 +62,10 @@ impl CapabilityHost for FakeHost {
     async fn call(&self, namespace: &str, method: &str, args: Value) -> Result<Value, HostError> {
         match (namespace, method) {
             ("echo", "call") => Ok(args),
+            ("big", "call") => {
+                let bytes = args["bytes"].as_u64().unwrap_or(0) as usize;
+                Ok(Value::String("x".repeat(bytes)))
+            }
             ("sleep", "call") => {
                 let ms = args["ms"].as_u64().unwrap_or(400);
                 tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -121,6 +126,32 @@ async fn workflow_mode_does_not_count_host_wait_time() {
 
 /// Pure JavaScript spin must trip the workflow CPU budget and be reported
 /// as a timeout, promptly.
+#[tokio::test]
+async fn a_workflow_node_host_result_over_the_cap_is_refused() {
+    let bytes = 40 * 1024 * 1024;
+    let err = gait_codemode::run_with(
+        &format!("return await gait.big.call({{ bytes: {bytes} }});"),
+        ApiSurface::default(),
+        &FakeHost::new(),
+        wf_opts(5_000),
+    )
+    .await
+    .expect_err("a 40 MB host result must be refused in workflow mode");
+    // The serialized result is the JSON string: the characters plus two quotes.
+    let expected = format!(
+        "host result of {} bytes exceeds the {} byte cap",
+        bytes + 2,
+        32 * 1024 * 1024
+    );
+    match err {
+        CodeModeError::Runtime(message) => assert!(
+            message.contains(&expected),
+            "message should name both numbers, got {message:?}"
+        ),
+        other => panic!("expected a guest rejection, got {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn workflow_mode_cpu_budget_trips_on_busy_loop() {
     let host = FakeHost::new();
