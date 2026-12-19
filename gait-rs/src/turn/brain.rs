@@ -914,7 +914,10 @@ mod tests {
             .expect("the brain must have installed the config's provider");
         assert_eq!(spec.base_url, Some("http://127.0.0.1:9/v1"));
         assert_eq!(spec.wire, gait_provider::providers::Wire::OpenAI);
-        assert!(!spec.requires_auth, "requires_key: false must carry through");
+        assert!(
+            !spec.requires_auth,
+            "requires_key: false must carry through"
+        );
     }
 
     #[test]

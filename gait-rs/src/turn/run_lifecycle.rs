@@ -50,13 +50,7 @@ pub(crate) fn begin_turn(
         // The repair mints the close token itself, from the log: it appends
         // the failed TurnResult, re-reads the events, and closes through
         // close_command (the ONE door to a token).
-        repair_incomplete_tail(
-            log,
-            git,
-            codebase,
-            &active,
-            &FailureCause::recovery(),
-        )?;
+        repair_incomplete_tail(log, git, codebase, &active, &FailureCause::recovery())?;
         events = log.events();
         // The repair changed the log (failed TurnResult + closing event);
         // re-read the state from it rather than carrying the stale one.
@@ -98,11 +92,9 @@ pub(crate) fn begin_turn(
                 start_seq: start.seq,
             }
         }
-        State::Opened(_) | State::Paused(_) => {
-            latest_active_run(&events)?.ok_or_else(|| {
-                anyhow::anyhow!("resumable state {state:?} but the log holds no open run")
-            })?
-        }
+        State::Opened(_) | State::Paused(_) => latest_active_run(&events)?.ok_or_else(|| {
+            anyhow::anyhow!("resumable state {state:?} but the log holds no open run")
+        })?,
         other => anyhow::bail!("run cannot begin a turn from state {other:?}"),
     };
     state = transition_or_err(state, Input::BeginTurn(BeginTurn))?;
@@ -183,9 +175,8 @@ pub(crate) fn fail_open_turn(
     let State::Running(_) = state else {
         return Ok(None);
     };
-    let active = latest_active_run(&events)?.ok_or_else(|| {
-        anyhow::anyhow!("running state but the log holds no open run")
-    })?;
+    let active = latest_active_run(&events)?
+        .ok_or_else(|| anyhow::anyhow!("running state but the log holds no open run"))?;
     let Some(unmatched) = &active.unmatched_turn else {
         return Ok(None);
     };
@@ -241,11 +232,11 @@ pub(crate) fn repair_incomplete_tail(
             ..Default::default()
         };
         log.append_body(
-                crate::proto::events::turn_result(result.clone()),
-                EventScope::Turn {
-                    run: active.index,
-                    turn: unmatched.index,
-                },
+            crate::proto::events::turn_result(result.clone()),
+            EventScope::Turn {
+                run: active.index,
+                turn: unmatched.index,
+            },
         )?;
     } else {
         // No unmatched TurnStart: the tail's final turn already wrote its own
@@ -261,11 +252,7 @@ pub(crate) fn repair_incomplete_tail(
     // an ending, and the machine's own RunClosed transition happened.
     let command = crate::turn::run_machine::close_command(&log.events(), active.index)?;
     crate::turn::run_machine::close_run(
-        &crate::turn::run_machine::CloseRunCtx {
-            log,
-            git,
-            codebase,
-        },
+        &crate::turn::run_machine::CloseRunCtx { log, git, codebase },
         command,
     )
 }
@@ -863,8 +850,8 @@ pub(crate) mod tests {
                 let mut result = turn(
                     0,
                     pb::turn_result::Outcome::Pause(pb::TurnPause {
-                    reason: pb::PauseReason::Clarify as i32,
-                    request_event_id: "q".into(),
+                        reason: pb::PauseReason::Clarify as i32,
+                        request_event_id: "q".into(),
                     }),
                     1,
                 );
@@ -1203,10 +1190,7 @@ pub(crate) mod tests {
                         }),
                         other => unreachable!("{other}"),
                     };
-                    push(
-                        events::turn_result(turn(0, outcome, 1)),
-                        turn_scope(0),
-                    );
+                    push(events::turn_result(turn(0, outcome, 1)), turn_scope(0));
                 }
             }
             other => unreachable!("unknown state {other}"),

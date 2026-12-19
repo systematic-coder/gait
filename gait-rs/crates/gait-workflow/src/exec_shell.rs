@@ -22,7 +22,10 @@ impl KillGroup {
     fn new(pid: Option<u32>) -> Self {
         Self(pid.map(|pid| {
             let pgid = pid as i32;
-            (pgid, crate::live_stop::register(crate::live_stop::Live::Group(pgid)))
+            (
+                pgid,
+                crate::live_stop::register(crate::live_stop::Live::Group(pgid)),
+            )
         }))
     }
 }

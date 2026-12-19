@@ -70,7 +70,10 @@ async fn a_user_provider_model_reaches_the_configured_url_with_no_environment_va
         .await
         .expect("the fake server got a request")
         .unwrap();
-    assert!(head.starts_with("post /v1/chat/completions"), "head: {head}");
+    assert!(
+        head.starts_with("post /v1/chat/completions"),
+        "head: {head}"
+    );
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["model"], "some-model", "body: {body}");
 }

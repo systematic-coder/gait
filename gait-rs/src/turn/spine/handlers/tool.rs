@@ -1264,7 +1264,7 @@ mod tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
-                    resources: vec![],
+                resources: vec![],
             }]),
         )
         .unwrap();
@@ -1603,7 +1603,7 @@ mod tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
-                    resources: vec![],
+                resources: vec![],
             }]),
         )
         .unwrap();
@@ -1777,7 +1777,7 @@ mod tests {
                 preview: None,
                 config_key: None,
                 config_value: None,
-                    resources: vec![],
+                resources: vec![],
             }]),
         )
         .unwrap();

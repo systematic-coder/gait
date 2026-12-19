@@ -7,8 +7,8 @@ use gait_auth::SubscriptionCredential;
 use gait_provider::anthropic::AnthropicProvider;
 use gait_provider::codex::CodexResponsesProvider;
 use gait_provider::provider::Provider;
-use gait_provider::transport::ProviderTransport;
 use gait_provider::telemetry::{with_call, CallContext};
+use gait_provider::transport::ProviderTransport;
 use gait_types::config::LlmParamsConfig;
 use gait_types::types::{Message, MessageContent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -264,8 +264,14 @@ async fn an_anthropic_call_emits_one_span_with_usage_and_timing() {
     // input includes the cached and cache-written tokens, as on the chat wire.
     assert_eq!(a("gen_ai.usage.input_tokens").as_deref(), Some("960"));
     assert_eq!(a("gen_ai.usage.output_tokens").as_deref(), Some("20"));
-    assert_eq!(a("gen_ai.usage.cache_read.input_tokens").as_deref(), Some("900"));
-    assert_eq!(a("gen_ai.usage.cache_creation.input_tokens").as_deref(), Some("50"));
+    assert_eq!(
+        a("gen_ai.usage.cache_read.input_tokens").as_deref(),
+        Some("900")
+    );
+    assert_eq!(
+        a("gen_ai.usage.cache_creation.input_tokens").as_deref(),
+        Some("50")
+    );
     assert_eq!(
         a("gen_ai.response.finish_reasons").as_deref(),
         Some("end_turn")
@@ -288,8 +294,14 @@ async fn a_responses_call_emits_one_span_with_usage_and_timing() {
     check_common(&a, "openai-codex", "gpt-test", "gpt-served");
     assert_eq!(a("gen_ai.usage.input_tokens").as_deref(), Some("3000"));
     assert_eq!(a("gen_ai.usage.output_tokens").as_deref(), Some("40"));
-    assert_eq!(a("gen_ai.usage.cache_read.input_tokens").as_deref(), Some("2688"));
-    assert_eq!(a("gen_ai.usage.cache_creation.input_tokens").as_deref(), Some("100"));
+    assert_eq!(
+        a("gen_ai.usage.cache_read.input_tokens").as_deref(),
+        Some("2688")
+    );
+    assert_eq!(
+        a("gen_ai.usage.cache_creation.input_tokens").as_deref(),
+        Some("100")
+    );
     assert_eq!(a("gait.usage.reasoning_tokens").as_deref(), Some("9"));
     assert_eq!(
         a("gen_ai.response.finish_reasons").as_deref(),

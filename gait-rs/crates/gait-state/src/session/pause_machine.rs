@@ -6,8 +6,8 @@
 use state_graph::{machine, Machine};
 
 use crate::proto::gait::log::v1 as pb;
-use crate::session::log::SessionState;
 use crate::proto::gait::log::v1::Event;
+use crate::session::log::SessionState;
 
 machine! {
     name: PauseRequests;
@@ -88,13 +88,15 @@ pub fn input_of_event(event: &Event) -> Option<Input> {
             Some(Kind::Clarify(_)) => Some(Input::ClarifyAsked(ClarifyAsked)),
             Some(Kind::Inform(_)) => Some(Input::InformAsked(InformAsked)),
             Some(Kind::SandboxUnlock(_)) => Some(Input::UnlockAsked(UnlockAsked)),
-            Some(Kind::PermissionsReply(_)) => Some(Input::PermissionsAnswered(PermissionsAnswered)),
+            Some(Kind::PermissionsReply(_)) => {
+                Some(Input::PermissionsAnswered(PermissionsAnswered))
+            }
             Some(Kind::ClarifyReply(_)) => Some(Input::ClarifyAnswered(ClarifyAnswered)),
             Some(Kind::InformReply(_)) => Some(Input::InformAnswered(InformAnswered)),
             Some(Kind::SandboxUnlockReply(_)) => Some(Input::UnlockAnswered(UnlockAnswered)),
-            Some(Kind::RunComplete(_))
-            | Some(Kind::RunCancelled(_))
-            | Some(Kind::RunFailed(_)) => Some(Input::RunEnded(RunEnded)),
+            Some(Kind::RunComplete(_)) | Some(Kind::RunCancelled(_)) | Some(Kind::RunFailed(_)) => {
+                Some(Input::RunEnded(RunEnded))
+            }
             _ => None,
         },
         _ => None,
@@ -184,12 +186,14 @@ fn session_state_of_machine_state(state: &State, items: Option<&pb::event::Body>
                 _ => Vec::new(),
             },
         },
-        State::AwaitingSandboxUnlock(AwaitingSandboxUnlock) => SessionState::AwaitingSandboxUnlock {
-            items: match kind {
-                Some(Kind::SandboxUnlock(u)) => u.items.clone(),
-                _ => Vec::new(),
-            },
-        },
+        State::AwaitingSandboxUnlock(AwaitingSandboxUnlock) => {
+            SessionState::AwaitingSandboxUnlock {
+                items: match kind {
+                    Some(Kind::SandboxUnlock(u)) => u.items.clone(),
+                    _ => Vec::new(),
+                },
+            }
+        }
     }
 }
 
@@ -237,11 +241,11 @@ mod tests {
                     run: last_run.unwrap_or(0),
                     turn: result.index,
                 },
-                Some(Kind::RunComplete(_)) | Some(Kind::RunCancelled(_)) | Some(Kind::RunFailed(_)) => {
-                    crate::proto::envelope::EventScope::Run {
-                        run: last_run.unwrap_or(0),
-                    }
-                }
+                Some(Kind::RunComplete(_))
+                | Some(Kind::RunCancelled(_))
+                | Some(Kind::RunFailed(_)) => crate::proto::envelope::EventScope::Run {
+                    run: last_run.unwrap_or(0),
+                },
                 _ => match (last_run, last_turn) {
                     (Some(run), Some(turn)) => {
                         crate::proto::envelope::EventScope::Turn { run, turn }
@@ -250,11 +254,7 @@ mod tests {
                     (None, _) => crate::proto::envelope::EventScope::Session,
                 },
             };
-            let ev = crate::proto::envelope::mint(
-                body.clone(),
-                prev.as_ref(),
-                scope,
-            );
+            let ev = crate::proto::envelope::mint(body.clone(), prev.as_ref(), scope);
             let json = serde_json::to_string(&ev).unwrap();
             use std::io::Write;
             let mut file = std::fs::OpenOptions::new()
@@ -571,16 +571,8 @@ mod tests {
             "ClarifyAnswered",
             "AwaitingPermission",
         ),
-        (
-            "AwaitingPermission",
-            "InformAnswered",
-            "AwaitingPermission",
-        ),
-        (
-            "AwaitingPermission",
-            "UnlockAnswered",
-            "AwaitingPermission",
-        ),
+        ("AwaitingPermission", "InformAnswered", "AwaitingPermission"),
+        ("AwaitingPermission", "UnlockAnswered", "AwaitingPermission"),
         ("AwaitingPermission", "RunEnded", "Idle"),
         ("AwaitingClarify", "PermissionsAsked", "AwaitingPermission"),
         ("AwaitingClarify", "ClarifyAsked", "AwaitingClarify"),
@@ -662,9 +654,9 @@ mod tests {
                 let refused = step.refusal().is_some();
                 let to = state_name_of(step.into_state());
                 assert!(
-                    ALLOWED_MOVES.iter().any(|(f, i, t)| {
-                        *f == from_name && *i == input_name && *t == to
-                    }),
+                    ALLOWED_MOVES
+                        .iter()
+                        .any(|(f, i, t)| { *f == from_name && *i == input_name && *t == to }),
                     "{from_name} + {input_name} -> {to} is not an allowed move"
                 );
                 assert!(
@@ -722,47 +714,53 @@ mod tests {
             OnceLock::new();
         TABLE
             .get_or_init(|| {
-            let idle: &[(usize, &'static str)] = &[(0, "Idle")];
-            vec![
-                ("built-clarify-pause.jsonl", &[(0, "Idle"), (3, "AwaitingClarify")]),
-                ("built-inform-pause.jsonl", &[(0, "Idle"), (3, "AwaitingInform")]),
-                (
-                    "built-permissions-answered-then-run-closed.jsonl",
-                    &[(0, "Idle"), (4, "AwaitingPermission"), (6, "Idle")],
-                ),
-                (
-                    "built-unlock-pause.jsonl",
-                    &[(0, "Idle"), (2, "AwaitingSandboxUnlock")],
-                ),
-                (
-                    "built-unlock-answered-permission-open.jsonl",
-                    &[
-                        (0, "Idle"),
-                        (2, "AwaitingSandboxUnlock"),
-                        (3, "Idle"),
-                        (4, "AwaitingPermission"),
-                    ],
-                ),
-                ("session-s1d887e7b.jsonl", idle),
-                ("session-s3953b425.jsonl", idle),
-                ("session-s5572da43.jsonl", idle),
-                ("session-s965891f1.jsonl", idle),
-                ("session-s998c4d7d.jsonl", idle),
-                ("session-sc57df458.jsonl", idle),
-                ("session-sf24f2235.jsonl", idle),
-                (
-                    "session-sf45eee3e.jsonl",
-                    &[
-                        (0, "Idle"),
-                        (9, "AwaitingPermission"),
-                        (11, "Idle"),
-                        (21, "AwaitingPermission"),
-                        (23, "Idle"),
-                        (38, "AwaitingPermission"),
-                        (40, "Idle"),
-                    ],
-                ),
-            ]
+                let idle: &[(usize, &'static str)] = &[(0, "Idle")];
+                vec![
+                    (
+                        "built-clarify-pause.jsonl",
+                        &[(0, "Idle"), (3, "AwaitingClarify")],
+                    ),
+                    (
+                        "built-inform-pause.jsonl",
+                        &[(0, "Idle"), (3, "AwaitingInform")],
+                    ),
+                    (
+                        "built-permissions-answered-then-run-closed.jsonl",
+                        &[(0, "Idle"), (4, "AwaitingPermission"), (6, "Idle")],
+                    ),
+                    (
+                        "built-unlock-pause.jsonl",
+                        &[(0, "Idle"), (2, "AwaitingSandboxUnlock")],
+                    ),
+                    (
+                        "built-unlock-answered-permission-open.jsonl",
+                        &[
+                            (0, "Idle"),
+                            (2, "AwaitingSandboxUnlock"),
+                            (3, "Idle"),
+                            (4, "AwaitingPermission"),
+                        ],
+                    ),
+                    ("session-s1d887e7b.jsonl", idle),
+                    ("session-s3953b425.jsonl", idle),
+                    ("session-s5572da43.jsonl", idle),
+                    ("session-s965891f1.jsonl", idle),
+                    ("session-s998c4d7d.jsonl", idle),
+                    ("session-sc57df458.jsonl", idle),
+                    ("session-sf24f2235.jsonl", idle),
+                    (
+                        "session-sf45eee3e.jsonl",
+                        &[
+                            (0, "Idle"),
+                            (9, "AwaitingPermission"),
+                            (11, "Idle"),
+                            (21, "AwaitingPermission"),
+                            (23, "Idle"),
+                            (38, "AwaitingPermission"),
+                            (40, "Idle"),
+                        ],
+                    ),
+                ]
             })
             .as_slice()
     }
@@ -773,8 +771,8 @@ mod tests {
     /// (the old backward walk's answer, recorded before its deletion).
     #[test]
     fn every_prefix_of_every_recorded_log_has_its_recorded_state() {
-        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/logs");
+        let fixtures =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/logs");
         let table = recorded_state_table();
         let mut seen = 0;
         for (name, transitions) in table {
@@ -783,7 +781,9 @@ mod tests {
             let events = read_events(&path).expect("the log reads");
             let mut boundaries = transitions.iter();
             let (mut at, mut want) = {
-                let first = boundaries.next().expect("a table starts at the empty prefix");
+                let first = boundaries
+                    .next()
+                    .expect("a table starts at the empty prefix");
                 (first.0, first.1)
             };
             let mut current = want;
@@ -806,7 +806,8 @@ mod tests {
                     SessionState::AwaitingSandboxUnlock { .. } => "AwaitingSandboxUnlock",
                 };
                 assert_eq!(
-                    got, current,
+                    got,
+                    current,
                     "{} prefix {n}: machine and recorded state disagree",
                     path.display()
                 );
@@ -824,8 +825,8 @@ mod tests {
         if std::env::var_os("GAIT_WRITE_BUILT_LOGS").is_none() {
             return;
         }
-        let fixtures = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/logs");
+        let fixtures =
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/logs");
         let logs: &[(&str, Vec<pb::event::Body>)] = &[
             (
                 "built-clarify-pause",

@@ -224,17 +224,18 @@ mod tests {
     use super::*;
     use crate::git::trace::{GitTraceRepo, TraceRepo};
     use crate::proto::{events, wire};
-    use gait_state::proto::gait::log::v1::SandboxUnlockItem;
     use crate::test_utils::init_git_repo;
+    use gait_state::proto::gait::log::v1::SandboxUnlockItem;
     use tempfile::TempDir;
 
     /// A committed session branch whose log is `bodies`; returns the temp dir.
-    fn session_with(id: &str, bodies: Vec<gait_state::proto::gait::log::v1::event::Body>) -> TempDir {
+    fn session_with(
+        id: &str,
+        bodies: Vec<gait_state::proto::gait::log::v1::event::Body>,
+    ) -> TempDir {
         let ws = TempDir::new().unwrap();
         init_git_repo(ws.path());
-        GitTraceRepo
-            .create_session_worktree(ws.path(), id)
-            .unwrap();
+        GitTraceRepo.create_session_worktree(ws.path(), id).unwrap();
         let tx = crate::session::live::log_path(ws.path(), id);
         std::fs::create_dir_all(tx.parent().unwrap()).unwrap();
         for body in bodies {
@@ -286,10 +287,7 @@ mod tests {
     async fn a_session_awaiting_unlock_lists_as_unlock() {
         let ws = session_with(
             "sunlockpause1",
-            vec![
-                events::sandbox_unlock(&[unlock_item()]),
-                turn_result(),
-            ],
+            vec![events::sandbox_unlock(&[unlock_item()]), turn_result()],
         );
         assert_eq!(status_of(&ws).await.as_deref(), Some("unlock"));
     }

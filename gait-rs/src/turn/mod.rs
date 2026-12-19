@@ -802,7 +802,7 @@ fn check_own_tool_scope(
                 preview: None,
                 config_key: None,
                 config_value: None,
-                    resources: vec![],
+                resources: vec![],
             });
         }
     }

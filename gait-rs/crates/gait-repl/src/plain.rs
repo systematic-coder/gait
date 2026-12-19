@@ -1340,10 +1340,11 @@ mod tests {
         .unwrap();
         let sid = format!("plainkey-{}", std::process::id());
         let buf = Rc::new(RefCell::new(Vec::<u8>::new()));
-        let reader = Rc::new(RefCell::new(
-            Box::new(crate::repl::ScriptedReader::lines(&["/unlock global"]))
-                as Box<dyn LineReader>,
-        ));
+        let reader =
+            Rc::new(RefCell::new(
+                Box::new(crate::repl::ScriptedReader::lines(&["/unlock global"]))
+                    as Box<dyn LineReader>,
+            ));
         let shared: Shared = Rc::new(RefCell::new(PlainState {
             control: None,
             sandbox_on: true,

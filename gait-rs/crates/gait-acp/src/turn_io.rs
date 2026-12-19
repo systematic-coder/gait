@@ -893,30 +893,28 @@ impl TurnSource for AcpTurnSource {
                 if self.cancel.is_cancelled() {
                     return None;
                 }
-                let session_dir = gait_state::session::live::worktree_dir(&self.gait_dir, &self.sid);
-                let answered =
-                    match gait_state::session::SessionLock::assume_held(&session_dir) {
-                        Ok(lock) => gait_ops::permission::reply_for_items_locked_by_caller(
-                            &self.gait_dir,
-                            &self.sid,
-                            &lock,
-                            items,
-                            choices,
-                        ),
-                        // No live turn of this process holds the lock: the
-                        // locking door may sleep on a busy lock, so it runs
-                        // off the runtime thread.
-                        Err(_) => {
-                            let gait_dir = self.gait_dir.clone();
-                            let sid = self.sid.clone();
-                            in_blocking(move || {
-                                gait_ops::permission::reply_for_items(
-                                    &gait_dir, &sid, items, choices,
-                                )
-                            })
-                            .await
-                        }
-                    };
+                let session_dir =
+                    gait_state::session::live::worktree_dir(&self.gait_dir, &self.sid);
+                let answered = match gait_state::session::SessionLock::assume_held(&session_dir) {
+                    Ok(lock) => gait_ops::permission::reply_for_items_locked_by_caller(
+                        &self.gait_dir,
+                        &self.sid,
+                        &lock,
+                        items,
+                        choices,
+                    ),
+                    // No live turn of this process holds the lock: the
+                    // locking door may sleep on a busy lock, so it runs
+                    // off the runtime thread.
+                    Err(_) => {
+                        let gait_dir = self.gait_dir.clone();
+                        let sid = self.sid.clone();
+                        in_blocking(move || {
+                            gait_ops::permission::reply_for_items(&gait_dir, &sid, items, choices)
+                        })
+                        .await
+                    }
+                };
                 match answered {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -941,8 +939,10 @@ impl TurnSource for AcpTurnSource {
                 // the locking door (which would self-conflict).
                 let gait_dir = self.gait_dir.clone();
                 let sid = self.sid.clone();
-                match in_blocking(move || gait_ops::interaction::reply_auto(&gait_dir, &sid, answer))
-                    .await
+                match in_blocking(move || {
+                    gait_ops::interaction::reply_auto(&gait_dir, &sid, answer)
+                })
+                .await
                 {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -965,8 +965,10 @@ impl TurnSource for AcpTurnSource {
                 // Same parked-turn lock as the clarify arm above.
                 let gait_dir = self.gait_dir.clone();
                 let sid = self.sid.clone();
-                match in_blocking(move || gait_ops::interaction::reply_auto(&gait_dir, &sid, answer))
-                    .await
+                match in_blocking(move || {
+                    gait_ops::interaction::reply_auto(&gait_dir, &sid, answer)
+                })
+                .await
                 {
                     Ok(_) => Some(TurnStart::Resume),
                     Err(_) => None,
@@ -1568,16 +1570,20 @@ mod tests {
         let path = dir.path().join("session.jsonl");
         gait_state::proto::wire::append(
             &path,
-            gait_state::proto::events::permissions(&[gait_core::proto::gait::log::v1::PermissionItem {
-                id: "p1".into(),
-                cmd: "ls".into(),
-                ..Default::default()
-            }]),
+            gait_state::proto::events::permissions(&[
+                gait_core::proto::gait::log::v1::PermissionItem {
+                    id: "p1".into(),
+                    cmd: "ls".into(),
+                    ..Default::default()
+                },
+            ]),
         )
         .unwrap();
         gait_state::proto::wire::append(
             &path,
-            gait_state::proto::events::run_failed(gait_core::proto::gait::log::v1::RunFailed::default()),
+            gait_state::proto::events::run_failed(
+                gait_core::proto::gait::log::v1::RunFailed::default(),
+            ),
         )
         .unwrap();
         assert!(

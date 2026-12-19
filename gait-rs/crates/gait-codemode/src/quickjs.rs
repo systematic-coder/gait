@@ -32,9 +32,13 @@ use serde_json::Value;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use wasmtime::{
-    Caller, Config, Engine, Instance, Linker, Memory, Module, Store, StoreLimits,
-    StoreLimitsBuilder, TypedFunc,
+    Caller, Engine, Instance, Linker, Memory, Module, Store, StoreLimits, StoreLimitsBuilder,
+    TypedFunc,
 };
+
+#[path = "engine_config.rs"]
+mod engine_config;
+pub(crate) use engine_config::engine_config;
 
 /// Cranelift compilation of the ~636KB QuickJS-NG guest is the dominant cost
 /// of a Code Mode run (single-digit seconds in an unoptimized build; still
@@ -43,16 +47,6 @@ use wasmtime::{
 /// reuse the `Engine`/`Module` across every `run()` call; only the `Store`
 /// (and everything reachable from `HostState`) is created fresh per call.
 static COMPILED_GUEST: OnceLock<Result<(Engine, Module), String>> = OnceLock::new();
-
-/// Build the wasmtime engine config for this process.
-pub(crate) fn engine_config() -> Config {
-    // Unix signals, not Mach ports, for guest traps on macOS: wasmtime's Mach-port
-    // handler thread aborts the whole process when any signal (e.g. SIGCHLD from a
-    // shell step) interrupts it, and Mach ports do not survive fork().
-    let mut config = Config::new();
-    config.macos_use_mach_ports(false);
-    config
-}
 
 fn compiled_guest(artifact: &[u8]) -> Result<(&'static Engine, &'static Module), CodeModeError> {
     let result = COMPILED_GUEST.get_or_init(|| {
@@ -1340,4 +1334,20 @@ fn resolve_exports(
         qjs_set_interrupt_handler: typed!("qjs_set_interrupt_handler"),
         qjs_set_promise_rejection_handler: typed!("qjs_set_promise_rejection_handler"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{engine_config, Engine, Module};
+
+    #[test]
+    fn the_build_script_output_deserializes_with_the_runtime_engine() {
+        static PRECOMPILED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/guest.cwasm"));
+        assert!(!PRECOMPILED.is_empty());
+        let engine = Engine::new(&engine_config()).expect("runtime engine");
+        // SAFETY: these bytes were produced by this crate's build.rs from the
+        // pinned guest with the same `engine_config()` this engine uses.
+        unsafe { Module::deserialize(&engine, PRECOMPILED) }
+            .expect("build-script output deserializes");
+    }
 }

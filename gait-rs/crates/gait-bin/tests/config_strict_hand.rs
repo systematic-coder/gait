@@ -1101,7 +1101,11 @@ fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
     );
 
     // Control: `.env.example` next to it is allowed by all four.
-    let read_ok = f.call("read", serde_json::json!({"file_path": ".env.example"}), true);
+    let read_ok = f.call(
+        "read",
+        serde_json::json!({"file_path": ".env.example"}),
+        true,
+    );
     assert!(
         format!("{read_ok:?}").contains("MARKER-AGREE-PLAIN"),
         "read must allow .env.example: {read_ok:?}"

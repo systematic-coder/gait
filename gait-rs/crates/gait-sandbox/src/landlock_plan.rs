@@ -18,8 +18,8 @@
 //! - Write denies inside the writable tree remove create/remove rights from
 //!   the ancestors of the denied path.
 
-use std::path::{Path, PathBuf};
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use crate::sandbox::{resolve_links, write_allows_within_denies, NetworkPolicy, SandboxScope};
 
