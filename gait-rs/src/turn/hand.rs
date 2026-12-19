@@ -295,6 +295,8 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     // Apply the seal BEFORE any tool I/O. The hand enforces the kernel sandbox
     // itself — this is irreversible.
     let seal_status = if config.seal {
+        // The applier reads this to fail closed only when require demands it.
+        crate::sandbox::set_sandbox_require(local_config.sandbox.require);
         let applied = crate::sandbox::platform_sandbox().apply(&seal_scope);
         tmark!("seal_applied");
         match settle_seal(local_config.sandbox.require, applied) {

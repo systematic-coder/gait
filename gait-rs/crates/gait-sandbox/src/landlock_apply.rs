@@ -180,6 +180,7 @@ fn handled_fs(abi: landlock::ABI, with_connect: bool) -> landlock::BitFlags<land
 /// stay unconfined, so callers seal before starting any other thread.
 pub(crate) fn apply_with_probe(
     scope: &SandboxScope,
+    require: bool,
     probe: &AbiProbe,
 ) -> anyhow::Result<SandboxStatus> {
     use landlock::{
@@ -209,13 +210,14 @@ pub(crate) fn apply_with_probe(
 
     // ResolveUnix is handled only when the plan carries a connect carve and
     // the ABI supports it; the carve keeps non-denied sockets connectable.
-    // Below ABI 9 the deny cannot be enforced at all, so the seal fails
-    // closed (`sandbox.require` then rejects the tool call) instead of
-    // running with a socket deny it would silently drop.
-    if !plan.connect.is_empty() && found < 9 {
+    // Below ABI 9 the deny cannot be enforced at all: with `sandbox.require`
+    // the seal fails closed (the caller then rejects the tool call); without
+    // it the seal is still applied — filesystem and network keep their cover
+    // and the status notes name the dropped connect deny.
+    let with_connect = !plan.connect.is_empty() && found >= 9;
+    if !plan.connect.is_empty() && found < 9 && require {
         return unavailable(SealError::ConnectDenyUnsupported(found));
     }
-    let with_connect = !plan.connect.is_empty();
     let abi = ABI::from(found.min(MAX_ABI));
     let handled = handled_fs(abi, with_connect);
     let read_rights = AccessFs::from_read(abi) & !AccessFs::Execute;
@@ -369,10 +371,10 @@ mod tests {
             (libc::EOPNOTSUPP, "EOPNOTSUPP"),
             (libc::EPERM, "EPERM"),
         ] {
-            let r = reason(apply_with_probe(&scope, &move || Err(errno)).unwrap());
+            let r = reason(apply_with_probe(&scope, true, &move || Err(errno)).unwrap());
             assert!(r.contains(name), "reason {r:?} must name {name}");
         }
-        let r = reason(apply_with_probe(&scope, &|| Err(99)).unwrap());
+        let r = reason(apply_with_probe(&scope, true, &|| Err(99)).unwrap());
         assert!(r.contains("99"), "unknown errno is still named: {r:?}");
     }
 
@@ -495,10 +497,66 @@ mod tests {
     }
 
     #[test]
+    fn a_writable_tree_does_not_regrant_a_denied_socket() {
+        // A scope with a writable tree under a connect deny: the write rule
+        // masks `ResolveUnix` out (the WriteRight match arm), so a granted
+        // tree never re-grants a socket the deny carved away.
+        let tmp = tempfile::tempdir().unwrap();
+        let sockets = tmp.path().join("sockets");
+        std::fs::create_dir_all(&sockets).unwrap();
+        let scope = SandboxScope {
+            read_all: true,
+            writable: vec![tmp.path().join("w")],
+            connect_deny: crate::sandbox::DenyPaths {
+                paths: vec![sockets.join("agent.sock")],
+            },
+            ..Default::default()
+        };
+        let plan = crate::landlock_plan::plan(&scope);
+        assert!(!plan.connect.is_empty(), "the connect deny must carve");
+        // Nothing in the write rules covers the denied socket.
+        for rule in &plan.write {
+            assert!(
+                !sockets.join("agent.sock").starts_with(&rule.path)
+                    || rule.rights == crate::landlock_plan::Rights::List,
+                "a write rule on {rule:?} would re-grant the denied socket"
+            );
+        }
+    }
+
+    #[test]
+    fn an_abi_below_9_with_a_connect_deny_is_noted_and_fails_closed_when_required() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sock = tmp.path().join("agent.sock");
+        std::fs::write(&sock, b"").unwrap();
+        let scope = SandboxScope {
+            read_all: true,
+            connect_deny: crate::sandbox::DenyPaths { paths: vec![sock] },
+            ..Default::default()
+        };
+        // Required: the seal is Unavailable and the reason names the ABI.
+        let status = apply_with_probe(&scope, true, &|| Ok(8)).unwrap();
+        let r = reason(status);
+        assert!(r.contains("connect deny not enforced"), "{r}");
+        assert!(r.contains("ABI 8"), "{r}");
+        assert!(r.contains("needs 9"), "{r}");
+        // Not required: the seal applies; only the connect deny is dropped.
+        let status = apply_with_probe(&scope, false, &|| Ok(8)).unwrap();
+        match status {
+            SandboxStatus::ActiveWithNotes { notes } => {
+                let n = joined(notes);
+                assert!(n.contains("connect deny not enforced"), "{n}");
+                assert!(n.contains("ABI 8") && n.contains("needs 9"), "{n}");
+            }
+            other => panic!("require=false must still seal, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn an_abi_below_three_is_unavailable_and_named() {
         let scope = SandboxScope::default();
         for abi in [0, 1, 2] {
-            let r = reason(apply_with_probe(&scope, &move || Ok(abi)).unwrap());
+            let r = reason(apply_with_probe(&scope, true, &move || Ok(abi)).unwrap());
             assert!(
                 r.contains(&format!("ABI {abi}")),
                 "reason {r:?} must name the ABI"
@@ -599,7 +657,7 @@ mod tests {
                 ..Default::default()
             },
         };
-        let status = apply_with_probe(&scope, &probe_abi).unwrap();
+        let status = apply_with_probe(&scope, true, &probe_abi).unwrap();
         println!("LL-STATUS:{status:?}");
         if mode == "scope" {
             let last_errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);

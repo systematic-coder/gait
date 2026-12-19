@@ -183,7 +183,11 @@ impl Sandbox for LandlockSandbox {
     fn apply(&self, scope: &SandboxScope) -> anyhow::Result<SandboxStatus> {
         #[cfg(target_os = "linux")]
         {
-            crate::landlock_apply::apply_with_probe(scope, &crate::landlock_apply::probe_abi)
+            crate::landlock_apply::apply_with_probe(
+                scope,
+                crate::sandbox::sandbox_require(),
+                &crate::landlock_apply::probe_abi,
+            )
         }
         #[cfg(not(target_os = "linux"))]
         {
@@ -287,6 +291,22 @@ pub fn platform_sandbox() -> Box<dyn Sandbox> {
     } else {
         Box::new(NoopSandbox)
     }
+}
+
+/// Whether the seal is required (`sandbox.require`). Set once by the hand (and
+/// the brain, which always needs its seal) before `apply()`; the Landlock
+/// applier reads it to decide fail-closed vs. best-effort when a requested
+/// restriction (e.g. the connect deny below ABI 9) cannot be enforced.
+static SANDBOX_REQUIRE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Record whether the seal is required. Call before `platform_sandbox().apply()`.
+pub fn set_sandbox_require(require: bool) {
+    SANDBOX_REQUIRE.store(require, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the seal is required (see [`set_sandbox_require`]).
+pub fn sandbox_require() -> bool {
+    SANDBOX_REQUIRE.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 // ── brain_scope ───────────────────────────────────────────────────────────────
