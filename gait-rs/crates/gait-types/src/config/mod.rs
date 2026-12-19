@@ -191,9 +191,8 @@ pub struct SandboxConfig {
     /// kernel seal; the brain remains sandboxed. `sockets` lifts the
     /// `sandbox.deny.connect` list for that one call only; the seal stays on.
     /// A grant applies only to one simple command: a pipe, chain, substitution
-    /// or newline in the command carries no grant at all.
-    /// Only `shell` tool calls are ever checked against this list — see
-    /// `whitelist_match` in gait-state::permissions::matching.
+    /// or newline in the command carries no grant at all. Only `shell` tool
+    /// calls are checked against this list.
     #[serde(default)]
     pub shell_whitelist: Vec<SandboxWhitelistEntry>,
     /// Per-tool overrides of the built-in sandbox floor (see
