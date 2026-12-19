@@ -89,12 +89,7 @@ mod tests {
     fn default_deny_paths_are_literal_credential_dirs() {
         assert_eq!(
             default_deny_paths(),
-            vec![
-                "~/.ssh",
-                "~/.aws",
-                "~/.config/gh",
-                "~/Library/Keychains",
-            ]
+            vec!["~/.ssh", "~/.aws", "~/.config/gh", "~/Library/Keychains",]
         );
     }
 

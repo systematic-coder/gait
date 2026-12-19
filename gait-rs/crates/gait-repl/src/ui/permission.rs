@@ -505,7 +505,8 @@ mod tests {
         let err = reply_through_door_auto(dir.path(), "rg-held", &[item()], &[Global("ls".into())])
             .unwrap_err();
         assert!(
-            err.to_string().contains("another turn or reply is using session"),
+            err.to_string()
+                .contains("another turn or reply is using session"),
             "got {err:?}"
         );
         assert!(!has_permissions_reply(&log), "no reply was written");

@@ -126,14 +126,20 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         }
         _ => false,
     });
-    assert!(!finished, "a stopped shell step must not be logged as finished: {res:?}");
+    assert!(
+        !finished,
+        "a stopped shell step must not be logged as finished: {res:?}"
+    );
     let cancelled = events.iter().any(|e| match &e.kind {
         Some(workflow_event::Kind::NodeError(ne)) => {
             ne.node_id == "long" && ne.kind == NodeErrorKind::Cancelled as i32
         }
         _ => false,
     });
-    assert!(cancelled, "a stopped shell step is logged as cancelled: {res:?}");
+    assert!(
+        cancelled,
+        "a stopped shell step is logged as cancelled: {res:?}"
+    );
     let pid = read_pid().expect("pid recorded");
     assert!(
         wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
@@ -162,7 +168,10 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
     )
     .await;
     assert!(
-        matches!(resumed, Ok(gait_workflow::outcome::WorkflowOutcome::Completed)),
+        matches!(
+            resumed,
+            Ok(gait_workflow::outcome::WorkflowOutcome::Completed)
+        ),
         "continuing a stopped run re-runs the stopped step: {resumed:?}"
     );
     let events = WorkflowRunLog::open(&tmp.path().join("workflow-runs"), "signal-stop-001")
@@ -209,7 +218,10 @@ fn a_step_registered_after_a_stop_is_stopped_at_once() {
     gait_workflow::live_stop::join_pending();
     let mut child = child;
     let status = child.wait().unwrap();
-    assert!(!status.success(), "the late group was killed, not left to sleep");
+    assert!(
+        !status.success(),
+        "the late group was killed, not left to sleep"
+    );
     gait_workflow::live_stop::reset();
 }
 
@@ -295,7 +307,12 @@ async fn a_shell_that_traps_the_stop_and_exits_143_is_cancelled() {
     });
     let res = tokio::time::timeout(
         Duration::from_secs(20),
-        run_source(tmp.path(), "stop-143", &source, Arc::new(ScriptedTurnExecutor::new())),
+        run_source(
+            tmp.path(),
+            "stop-143",
+            &source,
+            Arc::new(ScriptedTurnExecutor::new()),
+        ),
     )
     .await
     .expect("the stopped shell step must end, not hang");
@@ -367,7 +384,13 @@ async fn a_hook_that_fails_during_a_stop_cancels_its_step() {
             await {step};
         "#
         );
-        let _ = run_source(tmp.path(), run_id, &source, Arc::new(ScriptedTurnExecutor::new())).await;
+        let _ = run_source(
+            tmp.path(),
+            run_id,
+            &source,
+            Arc::new(ScriptedTurnExecutor::new()),
+        )
+        .await;
         assert_only_cancelled(tmp.path(), run_id, "h");
     }
 }

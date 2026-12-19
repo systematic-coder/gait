@@ -187,7 +187,10 @@ mod tests {
         let first = SessionLock::acquire(dir.path()).unwrap();
         drop(first);
         assert!(is_free_soon(dir.path()));
-        assert!(dir.path().join("lock").exists(), "the file is never deleted");
+        assert!(
+            dir.path().join("lock").exists(),
+            "the file is never deleted"
+        );
         assert!(SessionLock::acquire(dir.path()).is_ok());
     }
 

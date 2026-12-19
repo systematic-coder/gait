@@ -34,7 +34,11 @@ fn init_git_repo(dir: &Path) {
             .env("GIT_COMMITTER_EMAIL", "test@test.com")
             .output()
             .expect("git runs");
-        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            out.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
     };
     run(&["init"]);
     run(&["commit", "--allow-empty", "-m", "init"]);
@@ -50,7 +54,11 @@ fn brains_of(home: &Path) -> Vec<i32> {
     let want = format!("GAIT_HOME={}", home.display());
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
-        let Some(pid) = entry.file_name().to_str().and_then(|n| n.parse::<i32>().ok()) else {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|n| n.parse::<i32>().ok())
+        else {
             continue;
         };
         let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe")) else {
@@ -81,7 +89,11 @@ async fn a_dropped_turn_takes_its_brain_with_it() {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(repo.join(".gaitref"), format!("gaitdir: {}\n", gait_dir.display())).unwrap();
+    std::fs::write(
+        repo.join(".gaitref"),
+        format!("gaitdir: {}\n", gait_dir.display()),
+    )
+    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -90,8 +102,8 @@ async fn a_dropped_turn_takes_its_brain_with_it() {
     .unwrap();
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#).unwrap();
 
-    use gait_core::proto::gait::log::v1::{stream_item, Event, StreamItem};
-    use gait_proto::gait::sandbox::v1::{signal, Signal, StreamForward};
+    use gait_core::proto::gait::log::v1::{Event, StreamItem, stream_item};
+    use gait_proto::gait::sandbox::v1::{Signal, StreamForward, signal};
     let assistant = Event {
         body: Some(gait_core::proto::events::assistant_text("working".into())),
         ..Default::default()
@@ -141,7 +153,19 @@ async fn a_dropped_turn_takes_its_brain_with_it() {
             gone.elapsed() < Duration::from_secs(10),
             "the brain {:?} is still running after its turn was dropped: {}",
             brains_of(&gait_dir),
-            brains_of(&gait_dir).iter().map(|p| std::fs::read_to_string(format!("/proc/{p}/status")).unwrap_or_default().lines().filter(|l| l.starts_with("State") || l.starts_with("PPid") || l.starts_with("NSpgid") || l.starts_with("SigIgn")).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>().join(" | ")
+            brains_of(&gait_dir)
+                .iter()
+                .map(|p| std::fs::read_to_string(format!("/proc/{p}/status"))
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|l| l.starts_with("State")
+                        || l.starts_with("PPid")
+                        || l.starts_with("NSpgid")
+                        || l.starts_with("SigIgn"))
+                    .collect::<Vec<_>>()
+                    .join(" "))
+                .collect::<Vec<_>>()
+                .join(" | ")
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }

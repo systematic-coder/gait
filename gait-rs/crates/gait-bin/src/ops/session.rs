@@ -615,11 +615,10 @@ pub async fn deny(
     // blocking sleep: run it on the blocking pool, not a runtime thread.
     let gait_dir = dir(ctx)?;
     let session_id = params.id.as_raw().to_owned();
-    let out = tokio::task::spawn_blocking(move || {
-        gait_ops::permission::deny(&gait_dir, &session_id)
-    })
-    .await
-    .map_err(|error| anyhow::anyhow!("deny thread: {error}"))??;
+    let out =
+        tokio::task::spawn_blocking(move || gait_ops::permission::deny(&gait_dir, &session_id))
+            .await
+            .map_err(|error| anyhow::anyhow!("deny thread: {error}"))??;
     Ok(DenyResult {
         session_id: params.id.as_raw().to_owned(),
         denied_count: out.reply_items.len(),

@@ -1004,7 +1004,9 @@ pub fn act_on_one(gait_dir: &Path, id: &str, verb: BulkVerb) -> anyhow::Result<O
                 skipped: Vec::new(),
             };
             // One session: not a bulk operation, so `force` is not needed.
-            let outcome = bulk_act(gait_dir, &plan, /* confirmed */ true, /* force */ true)?;
+            let outcome = bulk_act(
+                gait_dir, &plan, /* confirmed */ true, /* force */ true,
+            )?;
             Ok(refusal_of(&outcome))
         }
     }
@@ -1790,7 +1792,10 @@ mod tests {
                 "verb {verb:?}"
             );
             assert!(gait_state::session::live::worktree_dir(ws.path(), "sone1").exists());
-            assert_eq!(act_on_one(ws.path(), "sone2", verb).unwrap(), OneOutcome::Done);
+            assert_eq!(
+                act_on_one(ws.path(), "sone2", verb).unwrap(),
+                OneOutcome::Done
+            );
             assert!(!gait_state::session::live::worktree_dir(ws.path(), "sone2").exists());
         }
     }

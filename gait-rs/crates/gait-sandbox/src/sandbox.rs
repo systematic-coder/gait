@@ -493,7 +493,9 @@ mod tests {
         std::fs::create_dir_all(&denied).unwrap();
         std::fs::create_dir_all(&outside).unwrap();
         std::os::unix::fs::symlink(&outside, denied.join("codebase")).unwrap();
-        let deny = DenyPaths { paths: vec![denied.clone()] };
+        let deny = DenyPaths {
+            paths: vec![denied.clone()],
+        };
 
         // The kernel resolves the link first, so the real file is outside the deny.
         let through_link = denied.join("codebase/new_file.rs");
@@ -512,7 +514,9 @@ mod tests {
         let denied = tmp.path().join("denied");
         std::fs::create_dir_all(&denied).unwrap();
         std::os::unix::fs::symlink(&denied, tmp.path().join("shortcut")).unwrap();
-        let deny = DenyPaths { paths: vec![denied.clone()] };
+        let deny = DenyPaths {
+            paths: vec![denied.clone()],
+        };
 
         let hit = deny.covering(&tmp.path().join("shortcut/secret"), &[]);
         assert_eq!(hit, Some(DenyHit::Path(denied.as_path())));
@@ -526,7 +530,9 @@ mod tests {
         std::fs::create_dir_all(&real).unwrap();
         let entry = tmp.path().join("entry");
         std::os::unix::fs::symlink(&real, &entry).unwrap();
-        let deny = DenyPaths { paths: vec![entry.clone()] };
+        let deny = DenyPaths {
+            paths: vec![entry.clone()],
+        };
 
         assert!(deny.covering(&real.join("k"), &[]).is_some());
         assert!(deny.covering(&entry.join("k"), &[]).is_some());
@@ -1542,12 +1548,8 @@ mod tests {
             "~/.ssh/**".to_string(),
             "$CODEBASE/s".to_string(),
         ];
-        let err = super::ceiling::deny_paths_with_home(
-            &patterns,
-            None,
-            std::path::Path::new("/c"),
-        )
-        .unwrap_err();
+        let err = super::ceiling::deny_paths_with_home(&patterns, None, std::path::Path::new("/c"))
+            .unwrap_err();
         assert_eq!(err.entry, "~/.ssh/**");
     }
 
@@ -1560,12 +1562,9 @@ mod tests {
         ];
         // The entries are taken literally: a wildcard entry is kept as written
         // (config refuses it before it gets here).
-        let split = super::ceiling::deny_paths_with_home(
-            &patterns,
-            None,
-            std::path::Path::new("/c"),
-        )
-        .unwrap();
+        let split =
+            super::ceiling::deny_paths_with_home(&patterns, None, std::path::Path::new("/c"))
+                .unwrap();
         assert_eq!(
             split.paths,
             vec![
@@ -1695,8 +1694,7 @@ pub(crate) mod sbpl {
     /// Escape a string for embedding in an SBPL double-quoted literal.
     /// Escapes backslash and double-quote (the only SBPL-significant chars in a path).
     pub(crate) fn sbpl_escape_str(s: &str) -> String {
-        s.replace('\\', "\\\\")
-            .replace('"', "\\\"")
+        s.replace('\\', "\\\\").replace('"', "\\\"")
     }
 
     /// Build a macOS Seatbelt SBPL profile string from a [`SandboxScope`].

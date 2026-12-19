@@ -14,6 +14,8 @@ export CARGO_SLOT
 # No clippy here: on the current toolchain `clippy -D warnings` fails on
 # lints in generated code (gait-proto's pbjson output) and on async_trait fns,
 # before any hand-written code. `make lint` keeps the clippy gate.
+# Formatting is part of the gate: the lane formats the whole workspace after every try, so main must already be clean.
+"$CARGO_SLOT" cargo fmt --all -- --check
 "$CARGO_SLOT" cargo check --workspace --all-targets
 # The linter is keyed on the concord-lint (else concord-telemetry) rev in
 # Cargo.lock: the lookup script ships with concord-telemetry, is found through
