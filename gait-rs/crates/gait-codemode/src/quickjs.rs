@@ -94,6 +94,7 @@ fn compiled_guest(
 }
 
 /// How the process-wide guest module was loaded.
+#[cfg(test)]
 pub(crate) fn guest_source() -> GuestSource {
     match compiled_guest(crate::GuestArtifact::embedded().bytes()) {
         Ok((_, _, source)) => source,
