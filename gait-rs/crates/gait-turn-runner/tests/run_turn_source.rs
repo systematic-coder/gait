@@ -14,7 +14,7 @@
 // `uuid::Uuid::new_v4()`); this test only proves they're accepted, not that
 // they flow anywhere.
 //
-// Requires `--features dev-harness` to build (wires up `mock_brain` and
+// Requires `--features dev-harness` to build (wires up `mock_brain_turn_runner` and
 // `env!("CARGO_BIN_EXE_mock_brain_turn_runner")`), same as Task 1 found for
 // `gait-cli`/`gait-repl`.
 
