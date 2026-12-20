@@ -22,16 +22,22 @@ use std::path::Path;
 use gait_repl::dev_harness::{run_script_fresh, Frame, Script, Turn};
 
 fn main() {
+    let started = std::time::Instant::now();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .expect("build tokio runtime");
+    let mut passed = 0usize;
     rt.block_on(three_turn_script_produces_an_ordered_annotated_transcript());
     println!("test three_turn_script_produces_an_ordered_annotated_transcript ... ok");
+    passed += 1;
     rt.block_on(structured_only_completion_renders_the_done_message());
     println!("test structured_only_completion_renders_the_done_message ... ok");
+    passed += 1;
     rt.block_on(repl_two_messages_reuse_one_session());
     println!("test repl_two_messages_reuse_one_session ... ok");
+    passed += 1;
+    println!("\ntest result: ok. {passed} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in {:.2}s\n", started.elapsed().as_secs_f64());
 }
 
 // Characterization test (gait-min-composition plan, Task 1): a multi-turn
