@@ -214,6 +214,14 @@ mod tests {
         assert!(!p.contains("<user"));
     }
 
+    #[test]
+    fn harness_tells_the_model_to_read_cut_output_files() {
+        let gait = tempfile::TempDir::new().unwrap();
+        let p = compose_system_prompt(gait.path(), None, None, "structured_done");
+        assert!(p.contains("[full output:"), "got: {p}");
+        assert!(p.contains("read"), "got: {p}");
+    }
+
     /// Task 7: `min` and `full` builds share exactly one harness file/prompt —
     /// there is no second `gait-min-harness.md`. This only exercises harness
     /// sharing (`compose_system_prompt` never calls `build_dynamic_system_
