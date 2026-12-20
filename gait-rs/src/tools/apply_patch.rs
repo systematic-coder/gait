@@ -314,10 +314,17 @@ pub fn apply(patch: &Patch, old: Option<&str>) -> anyhow::Result<Applied> {
                             )
                         })?;
                 }
-                let matches = find_all(&result, &before, start);
+                // Exact matches win; only when none exist does the search fall
+                // back to ignoring indentation and trailing whitespace.
+                let mut tolerant = false;
+                let mut matches = find_all(&result, &before, start, false);
+                if matches.is_empty() {
+                    matches = find_all(&result, &before, start, true);
+                    tolerant = !matches.is_empty();
+                }
                 let must_be_unique = index == 0 && hunk.anchor.is_none();
                 let at = match matches.as_slice() {
-                    [] => anyhow::bail!(missing_context_error(&result, &before, start)),
+                    [] => anyhow::bail!(missing_context_error(&before, start)),
                     [only] => *only,
                     [first, rest @ ..] if !must_be_unique => {
                         // Applied silently, a lookalike further down would land
@@ -342,14 +349,36 @@ pub fn apply(patch: &Patch, old: Option<&str>) -> anyhow::Result<Applied> {
                     }
                     many => anyhow::bail!(ambiguous_context_error(&before, many)),
                 };
-                let replacement: Vec<String> = hunk
-                    .lines
-                    .iter()
-                    .filter_map(|l| match l {
-                        HunkLine::Context(s) | HunkLine::Insert(s) => Some(s.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                let replacement: Vec<String> = if tolerant {
+                    // Context keeps the file's own text (indentation and all);
+                    // deletions drop out; inserts are written as the patch has them.
+                    let mut pushed = Vec::new();
+                    let mut f = at;
+                    for line in &hunk.lines {
+                        match line {
+                            HunkLine::Context(_) => {
+                                pushed.push(result[f].clone());
+                                f += 1;
+                            }
+                            HunkLine::Delete(_) => f += 1,
+                            HunkLine::Insert(s) => pushed.push(s.clone()),
+                        }
+                    }
+                    debug_assert_eq!(f - at, before.len());
+                    notes.push(format!(
+                        "note: hunk {} matched ignoring whitespace differences",
+                        index + 1
+                    ));
+                    pushed
+                } else {
+                    hunk.lines
+                        .iter()
+                        .filter_map(|l| match l {
+                            HunkLine::Context(s) | HunkLine::Insert(s) => Some(s.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                };
                 cursor = at + replacement.len();
                 result.splice(at..at + before.len(), replacement);
             }
@@ -369,12 +398,21 @@ fn parse_anchor(header: &str) -> Option<String> {
     (!text.is_empty() && !is_range).then(|| text.to_string())
 }
 
-fn find_all(lines: &[String], needle: &[String], start: usize) -> Vec<usize> {
+fn find_all(lines: &[String], needle: &[String], start: usize, trimmed: bool) -> Vec<usize> {
     if needle.len() > lines.len() {
         return vec![];
     }
     (start..=lines.len() - needle.len())
-        .filter(|&i| lines[i..i + needle.len()] == needle[..])
+        .filter(|&i| {
+            needle.iter().enumerate().all(|(k, want)| {
+                let have = &lines[i + k];
+                if trimmed {
+                    have.trim() == want.trim()
+                } else {
+                    have == want
+                }
+            })
+        })
         .collect()
 }
 
@@ -408,29 +446,11 @@ fn ambiguous_context_error(before: &[String], matches: &[usize]) -> String {
     )
 }
 
-fn missing_context_error(lines: &[String], before: &[String], start: usize) -> String {
-    let first = before[0].trim();
-    let near: Vec<usize> = (start..lines.len())
-        .filter(|&i| !first.is_empty() && lines[i].trim() == first)
-        .collect();
-    let hint = match near.as_slice() {
-        [] => String::new(),
-        [one] => format!(
-            " The first context line matches line {} except for whitespace — copy its \
-             indentation exactly.",
-            one + 1
-        ),
-        many => format!(
-            " The first context line matches lines {} except for whitespace — copy the \
-             indentation exactly.",
-            line_list(many)
-        ),
-    };
+fn missing_context_error(before: &[String], start: usize) -> String {
     format!(
-        "hunk context is missing: no location{} matches it (matching is exact — every \
-         character, including leading/trailing whitespace and indentation, must match the \
-         current file content verbatim; re-read the file and copy the context lines \
-         exactly).{hint} First lines of this hunk's context/deletion block:\n{}",
+        "hunk context is missing: no location{} matches it, even ignoring leading and \
+         trailing whitespace; re-read the file and copy the context lines exactly. First \
+         lines of this hunk's context/deletion block:\n{}",
         if start > 0 {
             format!(" at or after line {}", start + 1)
         } else {
@@ -465,7 +485,7 @@ impl Tool for ApplyPatchTool {
         "apply_patch"
     }
     fn description(&self) -> &str {
-        "Apply an Add or Update patch to one relative file. The patch must use the Begin/End markers. Use one call per file; multiple calls may be made in one response. `@@ <line>` anchors a hunk: its context is searched for at or after that line. Each hunk after the first takes the first match after the previous hunk; an unanchored first hunk must match exactly once. When a hunk's context also matches further down, the result says where it was applied."
+        "Apply an Add or Update patch to one relative file. The patch must use the Begin/End markers. Use one call per file; multiple calls may be made in one response. `@@ <line>` anchors a hunk: its context is searched for at or after that line. Each hunk after the first takes the first match after the previous hunk; an unanchored first hunk must match exactly once. When a hunk's context also matches further down, the result says where it was applied. Context lines match exactly; if none match, indentation and trailing whitespace are ignored."
     }
     fn parameters(&self) -> &Value {
         &self.parameters
@@ -708,16 +728,47 @@ mod tests {
         assert!(msg.contains("@@"), "should suggest an anchor: {msg}");
     }
     #[test]
-    fn missing_context_points_at_a_whitespace_only_near_miss() {
-        let old = "fn f() {\n        let v = 1;\n}";
-        let p = patch("@@\n-    let v = 1;\n+    let v = 2;");
+    fn whitespace_only_difference_applies_and_keeps_file_indentation() {
+        // The patch is indented with spaces, the file with a tab; the context
+        // line must keep the file's tab, and the note must say so.
+        let old = "fn f() {\n\tlet v = 1;\n\tlet w = 2;\n}";
+        let p = patch("@@\n     let v = 1;\n-    let w = 2;\n+    let w = 3;");
+        let applied = apply(&p, Some(old)).unwrap();
+        assert_eq!(applied.text, "fn f() {\n\tlet v = 1;\n    let w = 3;\n}");
+        assert_eq!(applied.notes.len(), 1, "{:?}", applied.notes);
+        assert!(
+            applied.notes[0].contains("hunk 1 matched ignoring whitespace differences"),
+            "{:?}",
+            applied.notes
+        );
+    }
+    #[test]
+    fn exact_match_is_preferred_over_a_whitespace_match() {
+        // Line 2 matches the context only after trimming; line 4 matches exactly.
+        let old = "x\n\tv = 1;\ny\n    v = 1;\nz";
+        let p = patch("@@\n-    v = 1;\n+    v = 2;");
+        let applied = apply(&p, Some(old)).unwrap();
+        assert_eq!(applied.text, "x\n\tv = 1;\ny\n    v = 2;\nz");
+        assert!(applied.notes.is_empty(), "{:?}", applied.notes);
+    }
+    #[test]
+    fn whitespace_tolerant_ambiguity_is_still_refused() {
+        let old = "a\n\tx\nb\n    x\nc";
+        let p = patch("@@\n-x\n+y");
+        let msg = apply(&p, Some(old)).unwrap_err().to_string();
+        assert!(msg.contains("ambiguous"), "{msg}");
+        assert!(msg.contains("lines 2, 4"), "{msg}");
+    }
+    #[test]
+    fn a_real_mismatch_still_reports_missing_context() {
+        let old = "fn f() {\n    let v = 1;\n}";
+        let p = patch("@@\n-    let v = 9;\n+    let v = 2;");
         let msg = apply(&p, Some(old)).unwrap_err().to_string();
         assert!(msg.contains("missing"), "{msg}");
         assert!(
-            msg.contains("line 2"),
-            "should point at the near miss: {msg}"
+            msg.contains("ignoring leading and trailing whitespace"),
+            "{msg}"
         );
-        assert!(msg.contains("whitespace"), "{msg}");
     }
     #[test]
     fn unified_diff_range_header_is_not_an_anchor() {
