@@ -19,6 +19,9 @@ wasmtime = { version = "29", default-features = false, features = ["cranelift", 
 futures = "0.3"
 tokio = { version = "1", features = ["time", "macros"] }
 
+[build-dependencies]
+wasmtime = { version = "29", default-features = false, features = ["cranelift", "runtime"] }
+
 [dev-dependencies]
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
