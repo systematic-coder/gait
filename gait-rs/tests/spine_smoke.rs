@@ -158,7 +158,7 @@ async fn mock_terminated_reaches_sink_and_records_persistence() {
 /// its stdout pipe closes without ever sending a `Terminated` signal, the
 /// relay loop must still surface a `Failed` `TurnResult` — not silently drop
 /// the turn as if it succeeded. A single `Diagnostic` frame and nothing else
-/// makes `mock_brain` emit one ping then exit, which is exactly a
+/// makes `mock_brain_core` emit one ping then exit, which is exactly a
 /// mid-turn pipe-closed-without-Terminated crash (as opposed to the brain
 /// never getting going at all — see `silent_brain_runs_to_process_exit_not_
 /// watchdog_kill` in spine_watchdog.rs, which is deliberately NOT a failure).

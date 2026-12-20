@@ -22,17 +22,17 @@ async fn main() -> anyhow::Result<()> {
     // `CARGO_BIN_EXE_<name>` is only set by Cargo for integration tests and
     // benchmarks, not for examples (see Cargo's env-var docs) — so unlike
     // `tests/repl_drive_e2e.rs`, this example can't use `env!(...)` for it.
-    // `mock_brain` is a `[[bin]]` of this same package, so its executable is
+    // `mock_brain_core` is a `[[bin]]` of this same package, so its executable is
     // a sibling of this example's own binary: `target/debug/examples/repl_drive`
-    // -> `target/debug/mock_brain`.
+    // -> `target/debug/mock_brain_core`.
     let mut mock_brain = std::env::current_exe()?;
     mock_brain.pop(); // examples/
     mock_brain.pop(); // debug/ (or release/)
-    mock_brain.push("mock_brain");
+    mock_brain.push("mock_brain_core");
     anyhow::ensure!(
         mock_brain.exists(),
-        "expected mock_brain binary at {mock_brain:?} (built alongside this example); \
-         run `cargo build -p gait-core --bin mock_brain` first if it's missing"
+        "expected mock_brain_core binary at {mock_brain:?} (built alongside this example); \
+         run `cargo build -p gait-core --bin mock_brain_core` first if it's missing"
     );
 
     let (_tempdir, transcript) = run_script_fresh(&script, &mock_brain).await?;

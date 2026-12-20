@@ -19,6 +19,7 @@ gait-turn-runner = { path = "../gait-turn-runner" }
 gait-proto   = { path = "../gait-proto" }
 prost        = "0.13"
 pbjson-types = "0.7"
+libc         = { version = "0.2", optional = true }
 
 clap = { version = "4", features = ["derive", "env"] }
 tokio = { version = "1", features = ["full"] }
@@ -32,7 +33,9 @@ git2 = "0.20"
 [features]
 default = ["workflow"]
 local = ["dep:gait-local"]
-dev-harness = []
+# `dev-harness` builds the `mock_brain_cli` bin, which compiles gait-testkit's
+# mock brain source directly and so needs `libc` for its signal handling.
+dev-harness = ["dep:libc"]
 # `gait workflow` subcommand (real JavaScript workflow runs). Ordinary CLI turns
 # (`cli::run::cmd_run`) no longer need `gait-workflow` at all (Task 3) — only
 # `cli::workflow` does. Default-on so today's full `gait` binary (which builds
@@ -49,7 +52,7 @@ path = "../gait-workflow"
 optional = true
 
 [[bin]]
-name = "mock_brain"
+name = "mock_brain_cli"
 path = "../../src/bin/mock_brain.rs"
 required-features = ["dev-harness"]
 

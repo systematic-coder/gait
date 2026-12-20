@@ -335,7 +335,7 @@ async fn run_mock_turn_workflow(
     for (n, blob) in frames.iter().enumerate() {
         std::fs::write(gait_dir.join(format!("mock_frames.{n}.bin")), blob).unwrap();
     }
-    std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain"));
+    std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain_core"));
 
     let wf_dir = gait_dir.join("workflows");
     std::fs::create_dir_all(&wf_dir).unwrap();

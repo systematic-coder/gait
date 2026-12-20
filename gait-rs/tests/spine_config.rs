@@ -184,7 +184,7 @@ async fn a_turn_with_a_broken_gait_jsonc_is_refused_before_anything_happens() {
     let durable = Arc::new(Mutex::new(false));
     let driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
-        gait_bin: std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain")),
+        gait_bin: std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core")),
     };
     let mut driver = ErrorSpy {
         inner: driver,

@@ -225,7 +225,7 @@ async fn a_brain_gone_before_its_init_names_its_exit() {
     let mut sink = gait_core::embed::RecordingSink::default();
     let mut driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
-        gait_bin: std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain")),
+        gait_bin: std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core")),
     };
     // More input than a pipe holds, so writing the init has to fail.
     let input = gait_core::proto::events::user_text("x".repeat(2 << 20));

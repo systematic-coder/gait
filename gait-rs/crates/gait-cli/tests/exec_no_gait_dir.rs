@@ -1,5 +1,5 @@
 // crates/gait-cli/tests/exec_no_gait_dir.rs
-// NOTE: this test requires a mock brain (via CARGO_BIN_EXE_mock_brain env hook) and
+// NOTE: this test requires a mock brain (via CARGO_BIN_EXE_mock_brain_cli env hook) and
 // a real gait binary as current_exe(). It is ignored until that infrastructure is wired
 // up (see spine_ephemeral.rs for the correct integration test path).
 #[tokio::test]
@@ -37,7 +37,7 @@ async fn run_one_off_resolves_named_inference_from_gait_dir() {
 // Characterization test (see the gait-min-composition plan's Task 1):
 // drives `gait_cli::cli::run::cmd_run` — the real `gait run --task ...`
 // entry point — end to end against a fresh git-inited temp gait-dir, with
-// `GAIT_BRAIN_EXE` pointed at the `mock_brain` dev-harness binary wired up
+// `GAIT_BRAIN_EXE` pointed at the `mock_brain_cli` dev-harness binary wired up
 // in `Cargo.toml` (requires `--features dev-harness`; see that file's
 // `[[bin]]`/`[features]` entries). Asserts the resulting session log holds
 // exactly one `UserText` event and one completed `TurnResult`, read back via
@@ -149,7 +149,7 @@ mod full_one_shot {
         std::env::set_var("GAIT_HOME", &auth_home);
         std::env::set_var(
             "GAIT_BRAIN_EXE",
-            PathBuf::from(env!("CARGO_BIN_EXE_mock_brain")),
+            PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_cli")),
         );
 
         let session_id = "s00000001".to_string();

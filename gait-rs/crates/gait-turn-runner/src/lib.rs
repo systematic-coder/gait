@@ -65,7 +65,7 @@ impl TurnDriver for SealedTurnDriver {
         config: &gait_core::config::GaitConfig,
     ) -> anyhow::Result<BrainLaunch> {
         // `GAIT_BRAIN_EXE` overrides the brain binary — the seam that lets an
-        // integration test point the spine at `mock_brain` instead of a real
+        // integration test point the spine at `mock_brain_turn_runner` instead of a real
         // `gait __brain`. Unset in production: both supported production
         // binaries — `gait` and `gait-acp` — answer to the sealed role
         // tokens `is_role_argv` checks for, so `current_exe() __brain ...` is

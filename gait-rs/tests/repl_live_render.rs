@@ -8,7 +8,7 @@
 //! ended — the reply never rendered live.
 //!
 //! This drives the real script-engine path end-to-end (`launch::run_named`)
-//! with `mock_brain` (via the `GAIT_BRAIN_EXE` seam) emitting one streamed
+//! with `mock_brain_core` (via the `GAIT_BRAIN_EXE` seam) emitting one streamed
 //! delta. The sink writes an empty marker file the instant a delta is replayed
 //! onto it, and the *next* script step (`probe`) polls for that marker. If the
 //! delta only drains after the run ends, the probe times out and the run fails
@@ -140,7 +140,7 @@ async fn workflow_turn_reply_renders_live_not_after_the_run_ends() {
             common::terminated_ok("done"),
         ],
     );
-    std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain"));
+    std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain_core"));
 
     // The workflow: the chat turn streams the reply (sink touches the marker),
     // then the sandboxed `probe` step polls for the marker. If nothing drains

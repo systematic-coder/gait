@@ -26,7 +26,7 @@ async fn run_one_without_cascade(
     signals: &[Signal],
 ) -> (gait_core::embed::RecordingSink, Calls) {
     write_frames(gait_dir, signals);
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let calls = Calls::default();
     let session = std::sync::Arc::new(Session {
         id: session_id.into(),
@@ -324,7 +324,7 @@ async fn stopped_without_finalize_records_the_sinks_cancel_cause() {
         assigned_by: None,
         repos: mock_repos(&calls),
     });
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let mut driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
         gait_bin: mock,
@@ -405,7 +405,7 @@ async fn stopped_brain_signal_gets_the_sinks_cancel_cause() {
         assigned_by: None,
         repos: mock_repos(&calls),
     });
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let mut driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
         gait_bin: mock,
@@ -495,7 +495,7 @@ async fn a_stop_requested_before_the_turn_spawns_no_brain() {
         assigned_by: None,
         repos: mock_repos(&calls),
     });
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let mut driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
         gait_bin: mock,
@@ -549,7 +549,7 @@ async fn a_stop_between_the_durable_trigger_and_the_spawn_spawns_no_brain() {
         assigned_by: None,
         repos: mock_repos(&calls),
     });
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let mut driver = MockDriver {
         codebase: tmp.path().to_path_buf(),
         gait_bin: mock,

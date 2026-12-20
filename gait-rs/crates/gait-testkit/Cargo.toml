@@ -14,9 +14,3 @@ pbjson-types = "0.7"
 
 [features]
 default = []
-mock-brain = []
-
-[[bin]]
-name = "mock_brain"
-path = "src/bin/mock_brain.rs"
-required-features = ["mock-brain"]

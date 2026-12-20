@@ -59,7 +59,7 @@ async fn run_with_spy(
     error_called: Rc<RefCell<bool>>,
 ) {
     write_frames(gait_dir, signals);
-    let mock = PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let calls = Calls::default();
     let session = std::sync::Arc::new(gait_core::embed::Session {
         id: session_id.into(),

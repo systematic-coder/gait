@@ -75,7 +75,7 @@ async fn concurrent_turn_blocked_while_held() {
 
     // Drive a second `run_loop` against the same session dir. We expect the spine to bail on
     // `SessionLock::acquire` (src/turn/spine.rs:273) and route to on_turn_error → Diag::Error.
-    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let calls = Calls::default();
     let session = std::sync::Arc::new(gait_core::embed::Session {
         id: "l2".into(),

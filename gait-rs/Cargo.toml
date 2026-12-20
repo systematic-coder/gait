@@ -136,7 +136,7 @@ syn = { version = "2", features = ["full", "visit"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 
 [[bin]]
-name = "mock_brain"
+name = "mock_brain_core"
 path = "src/bin/mock_brain.rs"
 
 # All integration tests that share no process-global state are modules of this

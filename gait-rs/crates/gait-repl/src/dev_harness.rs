@@ -1,6 +1,6 @@
 //! Drives the real REPL turn-engine path (`gait_turn_runner::run_turn_source`,
 //! the same call `chat.rs` makes) through a scripted, multi-turn conversation
-//! — input lines via `ScriptedReader`, canned brain responses via `mock_brain`
+//! — input lines via `ScriptedReader`, canned brain responses via `mock_brain_repl`
 //! — and returns the annotated transcript (see `ui::annotate`) of what would
 //! have rendered. `run_script` drives an existing gait-dir; `run_script_fresh`
 //! additionally spins one up in a temp dir.
@@ -16,7 +16,7 @@ pub use crate::turn_script::{Frame, Script, Turn};
 
 /// Drives `script` through the real interactive REPL path against an
 /// already-set-up `gait_dir` (git-inited, `GAIT_BRAIN_EXE` already pointed at
-/// `mock_brain`) and returns the annotated transcript of everything that
+/// `mock_brain_repl`) and returns the annotated transcript of everything that
 /// would have rendered.
 ///
 /// NOTE: this future is `!Send` — `ReplSource` uses `#[async_trait(?Send)]`

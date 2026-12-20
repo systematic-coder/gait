@@ -265,7 +265,7 @@ pub async fn run_one_with_cascade(
     cascade: &CascadeKillHandle,
 ) -> (RecordingSink, Calls) {
     write_frames(gait_dir, signals);
-    let mock = PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock = PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_core"));
     let calls = Calls::default();
     let session = Arc::new(Session {
         id: session_id.into(),

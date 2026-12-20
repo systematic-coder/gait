@@ -1840,6 +1840,7 @@ dependencies = [
  "gait-turn-runner",
  "gait-workflow",
  "git2",
+ "libc",
  "pbjson-types",
  "prost 0.13.5",
  "serde",

@@ -33,7 +33,7 @@ pub mod turn_script;
 // ReplSource / ReplSink stack (`chat.rs`'s own path) so it can capture and
 // annotate what the rich renderer would have painted — not meaningful
 // without `rich-tui`. The plain REPL has its own, simpler turn-engine test
-// harness in `plain.rs` that only needs `dev-harness` (for `mock_brain`).
+// harness in `plain.rs` that only needs `dev-harness` (for `mock_brain_repl`).
 #[cfg(all(feature = "dev-harness", feature = "rich-tui"))]
 pub mod dev_harness;
 
