@@ -741,6 +741,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_429_false_makes_single_request() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = http_error_server(429, None, 1).await;
         let error = match stream_error(tiny_retry_config(false), url).await {
             Err(error) => error,
@@ -753,6 +754,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_429_default_still_retries() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = http_error_server(429, None, 3).await;
         let error = match stream_error(
             TransportConfig {
@@ -774,6 +776,7 @@ mod tests {
 
     #[tokio::test]
     async fn retry_503_still_retries_when_429_disabled() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = http_error_server(503, None, 3).await;
         let error = match stream_error(tiny_retry_config(false), url).await {
             Err(error) => error,
@@ -786,6 +789,7 @@ mod tests {
 
     #[tokio::test]
     async fn http_error_carries_request_id() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = http_error_server(400, Some("req_123"), 1).await;
         let error = match stream_error(tiny_retry_config(true), url).await {
             Err(error) => error,
@@ -815,6 +819,7 @@ mod tests {
 
     #[tokio::test]
     async fn request_id_is_truncated_to_128_bytes() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let long_id = "r".repeat(300);
         let (url, count, server) = http_error_server(400, Some(&long_id), 1).await;
         let error = match stream_error(tiny_retry_config(true), url).await {
@@ -1120,6 +1125,7 @@ mod tests {
     // event plus the remainder of the stream.
     #[tokio::test(start_paused = true)]
     async fn first_event_timeout_zero_bytes_retries_then_succeeds() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::stream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1174,6 +1180,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn connect_error_retries_then_delivers_one_sequence() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::stream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1211,6 +1218,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn stream_error_after_first_event_is_never_replayed() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::stream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1289,6 +1297,7 @@ mod tests {
     // reconnection, connect is called exactly once.
     #[tokio::test(start_paused = true)]
     async fn first_event_real_error_is_terminal_no_retry() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::stream;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -1336,6 +1345,7 @@ mod tests {
     // must be bounded by ttfb_timeout and exhausted via retries, not hang forever.
     #[tokio::test(start_paused = true)]
     async fn connect_hang_is_bounded_not_infinite() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let cfg = TransportConfig {
             ttfb_timeout: Duration::from_millis(20),
             max_attempts: 2,
@@ -1399,6 +1409,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_connection_before_any_response_is_retried_then_succeeds() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = dropped_connection_stub(2, 3).await;
         let cfg = TransportConfig {
             max_attempts: 3,
@@ -1431,6 +1442,7 @@ mod tests {
 
     #[tokio::test]
     async fn dropped_connection_every_time_exhausts_retries_as_transient() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (url, count, server) = dropped_connection_stub(3, 3).await;
         let cfg = TransportConfig {
             max_attempts: 3,

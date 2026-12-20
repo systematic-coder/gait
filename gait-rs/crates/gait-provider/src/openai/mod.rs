@@ -1060,6 +1060,7 @@ mod tests {
 
     #[tokio::test]
     async fn session_header_reaches_the_wire_only_when_set() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         assert_eq!(
             wire_session_header(Some("sess-1".into())).await.as_deref(),
             Some("sess-1")

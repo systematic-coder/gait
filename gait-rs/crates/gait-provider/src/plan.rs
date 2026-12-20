@@ -389,6 +389,7 @@ mod tests {
 
     #[tokio::test]
     async fn sends_bearer_only_headers() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (base, recorded, _, task) = stub(
             200,
             "event: response.completed\ndata: {\"response\":{}}\n\n",
@@ -424,6 +425,7 @@ mod tests {
 
     #[tokio::test]
     async fn body_has_store_false_stream_true() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (base, recorded, _, task) = stub(
             200,
             "event: response.completed\ndata: {\"response\":{}}\n\n",
@@ -453,6 +455,7 @@ mod tests {
 
     #[tokio::test]
     async fn usage_limit_429_is_one_request() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (base, _, count, task) = stub_sequence(vec![Canned {
             status: 429,
             headers: "x-request-id: req_429\r\n",
@@ -499,6 +502,7 @@ mod tests {
 
     #[tokio::test]
     async fn responses_plan_503_still_retries() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         let (base, _, count, task) = stub_sequence(vec![
             Canned {
                 status: 503,

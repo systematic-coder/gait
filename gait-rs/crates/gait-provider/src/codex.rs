@@ -432,6 +432,7 @@ mod tests {
 
     #[tokio::test]
     async fn retries_retryable_status_before_first_event() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::StreamExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
@@ -531,6 +532,7 @@ mod tests {
 
     #[tokio::test]
     async fn turn_state_from_the_first_response_is_replayed_on_the_next_request() {
+        let _capture = concord_telemetry::testing::capture_exclusive();
         use futures_util::StreamExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
