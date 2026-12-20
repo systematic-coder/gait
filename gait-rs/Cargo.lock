@@ -1837,6 +1837,7 @@ dependencies = [
  "gait-ops",
  "gait-proto",
  "gait-state",
+ "gait-testkit",
  "gait-turn-runner",
  "gait-workflow",
  "git2",

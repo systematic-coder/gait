@@ -32,7 +32,7 @@ git2 = "0.20"
 [features]
 default = ["workflow"]
 local = ["dep:gait-local"]
-dev-harness = []
+dev-harness = ["dep:gait-testkit"]
 # `gait workflow` subcommand (real JavaScript workflow runs). Ordinary CLI turns
 # (`cli::run::cmd_run`) no longer need `gait-workflow` at all (Task 3) — only
 # `cli::workflow` does. Default-on so today's full `gait` binary (which builds
@@ -48,9 +48,13 @@ optional = true
 path = "../gait-workflow"
 optional = true
 
+[dependencies.gait-testkit]
+path = "../gait-testkit"
+optional = true
+
 [[bin]]
-name = "mock_brain"
-path = "../../src/bin/mock_brain.rs"
+name = "mock_brain_cli"
+path = "src/bin/mock_brain_cli.rs"
 required-features = ["dev-harness"]
 
 # All gait-cli integration tests that share no process-global state are

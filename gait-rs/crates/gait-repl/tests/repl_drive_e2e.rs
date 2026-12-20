@@ -1,5 +1,5 @@
 //! End-to-end proof that the dev-harness drives the real REPL turn-engine
-//! path (gait_turn_runner::run_turn_source, via ScriptedReader + mock_brain)
+//! path (gait_turn_runner::run_turn_source, via ScriptedReader + mock_brain_repl)
 //! through a multi-turn script and produces an annotated transcript — see
 //! docs/superpowers/specs/2026-07-20-repl-drive-harness-design.md.
 //!
@@ -49,9 +49,10 @@ async fn repl_two_messages_reuse_one_session() {
         "turns:\n  - input: \"first task\"\n    frames:\n      - delta: \"first reply\\n\"\n      - terminated_ok: \"done\"\n  - input: \"second task\"\n    frames:\n      - delta: \"second reply\\n\"\n      - terminated_ok: \"done\"\n  - input: \"/q\"\n",
     )
     .unwrap();
-    let (_ws, transcript) = run_script_fresh(&script, Path::new(env!("CARGO_BIN_EXE_mock_brain")))
-        .await
-        .unwrap();
+    let (_ws, transcript) =
+        run_script_fresh(&script, Path::new(env!("CARGO_BIN_EXE_mock_brain_repl")))
+            .await
+            .unwrap();
     let first_at = transcript
         .find("first reply")
         .unwrap_or_else(|| panic!("turn 1's reply must appear in the transcript: {transcript}"));
@@ -87,7 +88,7 @@ async fn structured_only_completion_renders_the_done_message() {
         }],
     };
 
-    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_repl"));
     let (_tempdir, transcript) = run_script_fresh(&script, &mock_brain)
         .await
         .expect("run_script_fresh");
@@ -130,7 +131,7 @@ async fn three_turn_script_produces_an_ordered_annotated_transcript() {
         ],
     };
 
-    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_repl"));
     let (_tempdir, transcript) = run_script_fresh(&script, &mock_brain)
         .await
         .expect("run_script_fresh");

@@ -1,5 +1,5 @@
 // crates/gait-cli/tests/exec_no_gait_dir.rs
-// NOTE: this test requires a mock brain (via CARGO_BIN_EXE_mock_brain env hook) and
+// NOTE: this test requires a mock brain (via CARGO_BIN_EXE_mock_brain_cli env hook) and
 // a real gait binary as current_exe(). It is ignored until that infrastructure is wired
 // up (see spine_ephemeral.rs for the correct integration test path).
 #[tokio::test]
@@ -149,7 +149,7 @@ mod full_one_shot {
         std::env::set_var("GAIT_HOME", &auth_home);
         std::env::set_var(
             "GAIT_BRAIN_EXE",
-            PathBuf::from(env!("CARGO_BIN_EXE_mock_brain")),
+            PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_cli")),
         );
 
         let session_id = "s00000001".to_string();

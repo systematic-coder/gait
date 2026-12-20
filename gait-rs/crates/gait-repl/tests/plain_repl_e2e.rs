@@ -1,7 +1,7 @@
 //! End-to-end proof that the plain REPL's real entry point
 //! (`gait_repl::plain::run_plain_repl`'s inner `run_plain_loop`, exercised
 //! here via the test-only `run_plain_script_fresh` wrapper) drives a real
-//! turn through `gait_turn_runner::run_turn_source` and a real `mock_brain`
+//! turn through `gait_turn_runner::run_turn_source` and a real `mock_brain_repl`
 //! process — with `rich-tui` off. Companion to `repl_drive_e2e.rs` (the rich
 //! REPL's own mock-brain e2e test, which additionally requires `rich-tui`
 //! since it renders through the themed `ReplBuilder`); this file only needs
@@ -28,7 +28,7 @@ async fn plain_repl_drives_a_real_turn_through_mock_brain_and_exits_cleanly() {
         ],
     };
 
-    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_repl"));
     let (_ws, output) = run_plain_script_fresh(&script, &mock_brain)
         .await
         .expect("run_plain_script_fresh must complete the scripted session and exit on /q");
@@ -74,7 +74,7 @@ async fn plain_repl_verified_goal_snapshot_preserves_startup_config() {
         ],
     };
 
-    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain"));
+    let mock_brain = std::path::PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_repl"));
     let (ws, _output) = run_plain_script_fresh(&script, &mock_brain)
         .await
         .expect("run_plain_script_fresh must complete the scripted session");

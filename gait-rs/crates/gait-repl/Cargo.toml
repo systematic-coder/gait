@@ -63,8 +63,8 @@ default = ["workflow", "rich-tui"]
 # Default features still enable both, so shipping compositions
 # (`full` = both on, `min` = both off) are unaffected.
 rich-tui = ["dep:termimad", "dep:termbg", "dep:syntect", "dep:unicode-width", "dep:nu-ansi-term"]
-# The `mock_brain` binary (a canned brain process for scripted turn tests)
-# and its deps. Deliberately does NOT imply `rich-tui`: `mock_brain` itself
+# The `mock_brain_repl` binary (a canned brain process for scripted turn tests)
+# and its deps. Deliberately does NOT imply `rich-tui`: `mock_brain_repl` itself
 # only needs `gait-testkit`, so the plain REPL's own turn-engine tests can
 # drive a real turn (via `gait_turn_runner::run_turn_source` + this binary)
 # under `--features dev-harness` with `rich-tui` off. `src/dev_harness.rs`
@@ -101,7 +101,7 @@ workflow = ["dep:gait-workflow", "gait-core/code-mode"]
 telemetry = ["gait-ops/telemetry"]
 
 [[bin]]
-name = "mock_brain"
+name = "mock_brain_repl"
 path = "src/bin/mock_brain.rs"
 required-features = ["dev-harness"]
 
@@ -129,8 +129,8 @@ required-features = ["dev-harness", "rich-tui"]
 
 # Companion to repl_drive_e2e above, but for the plain REPL: proves
 # gait_repl::plain::run_plain_script_fresh drives a real turn through
-# gait_turn_runner::run_turn_source + a real mock_brain process with
-# "rich-tui" off. Only needs "dev-harness" (mock_brain's own deps) — no
+# gait_turn_runner::run_turn_source + a real mock_brain_repl process with
+# "rich-tui" off. Only needs "dev-harness" (mock_brain_repl's own deps) — no
 # raw-fd capture here (plain.rs's writers are already an in-memory buffer),
 # so the default libtest harness is fine.
 [[test]]

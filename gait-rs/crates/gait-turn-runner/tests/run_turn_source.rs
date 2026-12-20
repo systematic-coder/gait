@@ -4,7 +4,7 @@
 // gait-min-composition Task 2. Drives `run_turn_source` (via a one-turn
 // source, exactly the shape a live ACP/REPL source degenerates to for a
 // single turn) and `run_single_prompt` (the CLI-shaped literal-task entry
-// point) against a real gait-dir + `GAIT_BRAIN_EXE=mock_brain`, and asserts
+// point) against a real gait-dir + `GAIT_BRAIN_EXE=mock_brain_turn_runner`, and asserts
 // the runner (a) emits a final, completed `TurnRunOutcome` and (b) honors
 // the caller-supplied `session_id` — the field an earlier draft of this
 // extraction reportedly dropped. `run_id`/`continue_session` are accepted on
@@ -15,7 +15,7 @@
 // they flow anywhere.
 //
 // Requires `--features dev-harness` to build (wires up `mock_brain` and
-// `env!("CARGO_BIN_EXE_mock_brain")`), same as Task 1 found for
+// `env!("CARGO_BIN_EXE_mock_brain_turn_runner")`), same as Task 1 found for
 // `gait-cli`/`gait-repl`.
 
 use std::path::PathBuf;
@@ -119,7 +119,7 @@ fn setup_gait_dir_with_jsonc(jsonc: &str) -> tempfile::TempDir {
     std::env::set_var("GAIT_HOME", &auth_home);
     std::env::set_var(
         "GAIT_BRAIN_EXE",
-        PathBuf::from(env!("CARGO_BIN_EXE_mock_brain")),
+        PathBuf::from(env!("CARGO_BIN_EXE_mock_brain_turn_runner")),
     );
 
     ws

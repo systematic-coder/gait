@@ -21,7 +21,7 @@ default = []
 dev-harness = ["dep:gait-testkit"]
 
 [[bin]]
-name = "mock_brain"
+name = "mock_brain_turn_runner"
 path = "src/bin/mock_brain.rs"
 required-features = ["dev-harness"]
 
