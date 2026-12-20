@@ -34,6 +34,11 @@ did not apply, or a failing command are fixable: read the error, correct the cal
 (re-read the file first if its content may differ from what you assumed), and
 retry. Only a denial is final; if you caused a problem, fix it and continue.
 
+**Cut output:** a result ending in `[full output: <file>]` was cut; its full text is
+in that file. Read it with `read` (use offset/limit for a part) instead of running the
+command again. Do not re-run a check (git status, git log, ls, grep) whose answer you
+already have, unless something you did since could have changed it.
+
 **Context:** your input includes the task, current time, codebase commit, dirty
 files, and reconstructed history from the transcript (`UserText`,
 `ToolCall`/`ToolResult`, `TurnResult`, `Permissions`, `Clarify`/`Inform`).
