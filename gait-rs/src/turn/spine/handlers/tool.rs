@@ -1122,10 +1122,12 @@ mod tests {
     }
 
     #[test]
-    fn a_large_killed_message_keeps_the_killed_mark_in_the_preview() {
+    fn a_full_size_killed_message_keeps_the_killed_mark_in_the_preview() {
         let gait_dir = tempfile::TempDir::new().unwrap();
         let caller = crate::types::OutputPresentation::ModelPreview;
-        let partial = "x".repeat(40 * 1024);
+        // The most the spool tail can contribute (16 KiB), still under the 40 KiB
+        // model preview limit, so the preview is the message itself.
+        let partial = "x".repeat(16 * 1024);
         let feedback = super::super::output::finalize_feedback(
             error_feedback(&killed_message(9, &partial), caller),
             gait_dir.path(),
