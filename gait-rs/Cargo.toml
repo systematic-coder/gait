@@ -21,7 +21,7 @@ concord-telemetry-proto = { git = "https://github.com/systematic-coder/concord-t
 identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "1e073808191f5f32c0d08a013284ea99753efd65" }
 identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "1e073808191f5f32c0d08a013284ea99753efd65" }
 message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "3b7bac4942a88345f98ecac06e71a75cf487143b" }
-op-registry = { git = "https://github.com/systematic-coder/op-registry.git", rev = "a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3", default-features = false, features = ["manual"] }
+op-registry = { git = "https://github.com/systematic-coder/op-registry.git", rev = "92d540e74cc690bab7fa0d9459fa2515d005a252", default-features = false, features = ["manual"] }
 
 # Full debug info + macOS's split-debuginfo=unpacked means every one of this
 # workspace's ~57 test binaries pays a real dSYM-generation cost at link time.
