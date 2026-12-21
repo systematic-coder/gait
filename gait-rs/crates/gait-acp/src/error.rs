@@ -266,6 +266,16 @@ mod tests {
     }
 
     #[test]
+    fn bad_signature_wire_message_carries_the_detail() {
+        let err = coded_error::into_anyhow(PromptError::AttestationBadSignature(
+            "bad delivery signature".into(),
+        ));
+        let wire = acp_error(&err, LOAD_SESSION);
+        assert_eq!(wire.message, "bad signature: bad delivery signature");
+        assert_eq!(wire.data.as_ref().unwrap()["class"], "logical");
+    }
+
+    #[test]
     fn infrastructure_error_message_is_redacted_to_request_failed() {
         let err = coded_error::into_anyhow(PromptError::ReplayFailed("secret".into()));
         let wire = acp_error(&err, LOAD_SESSION);

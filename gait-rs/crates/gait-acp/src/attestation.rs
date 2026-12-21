@@ -319,8 +319,9 @@ fn map_attestation_error(error: anyhow::Error, replay_path: &Path) -> anyhow::Er
             PromptError::AttestationUnknownDeliverer(who.clone())
         }
         // One code for every signature failure, with the library's own text as
-        // the detail so the record says which check failed (the wire reply
-        // stays redacted).
+        // the detail so the record says which check failed. The text also
+        // reaches the peer (a logical error keeps its message); it describes
+        // the peer's own delivery and holds nothing local.
         Some(
             failure @ (AttestationError::BadSignature
             | AttestationError::DelivererDevice(_)
