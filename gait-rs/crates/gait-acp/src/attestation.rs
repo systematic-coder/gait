@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn a_signature_failure_keeps_the_library_text_as_detail() {
         let error = mapped(AttestationError::BadSignature);
-        assert_eq!(code(&error), "attestation_bad_signature");
+        assert_eq!(code(&error), "gait.acp.prompt.attestation_bad_signature");
         assert!(
             error
                 .to_string()
