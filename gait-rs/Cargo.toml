@@ -13,14 +13,14 @@ repository = "https://github.com/systematic-coder/gait"
 # (gait-local and gait-watch need them off), so a member that wants `anyhow`
 # lists it.
 [workspace.dependencies]
-coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "390ba468540b62e1e90a3dce76dfa0dbcf44fee4", default-features = false }
+coded-error = { git = "https://github.com/systematic-coder/coded-error.git", rev = "ad7215039514a765872e9fa9a98e3c1a29dc1e9e", default-features = false }
 state-graph = { git = "https://github.com/systematic-coder/state-graph.git", rev = "0350f527e6570283395ef3ccf6469beeafc06f54" }
 state-graph-diagram = { git = "https://github.com/systematic-coder/state-graph.git", rev = "0350f527e6570283395ef3ccf6469beeafc06f54" }
-concord-telemetry = { git = "https://github.com/systematic-coder/concord-telemetry.git", rev = "061772505a0c8c18104c03cc65e9e5b0333c6287" }
+concord-telemetry = { git = "https://github.com/systematic-coder/concord-telemetry.git", rev = "12639b719c212ec9325137deef0fd00942c9911d" }
 concord-telemetry-proto = { git = "https://github.com/systematic-coder/concord-telemetry-proto.git", rev = "3d8f871946d8326980a262a4882709c170d8bfe1" }
-identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "be916bb998fd4a90c257380cfd3324ef14c216a0" }
-identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "be916bb998fd4a90c257380cfd3324ef14c216a0" }
-message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "529d14fba8a506d3d58e107a9552c7aea2f3d899" }
+identity-crypto = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "1e073808191f5f32c0d08a013284ea99753efd65" }
+identity-keyfile = { git = "https://github.com/systematic-coder/identity-crypto.git", rev = "1e073808191f5f32c0d08a013284ea99753efd65" }
+message-attestation = { git = "https://github.com/systematic-coder/message-attestation.git", rev = "3b7bac4942a88345f98ecac06e71a75cf487143b" }
 op-registry = { git = "https://github.com/systematic-coder/op-registry.git", rev = "a1a4aef88fa343a2e621acd7ccbb1cbe29f2fcf3", default-features = false, features = ["manual"] }
 
 # Full debug info + macOS's split-debuginfo=unpacked means every one of this

@@ -123,7 +123,6 @@ def main():
                             "--ready-file", os.path.join(work, "port")])
     try:
         port = wait_for_port(os.path.join(work, "port"))
-        env["LMSTUDIO_BASE_URL"] = "http://127.0.0.1:%d/v1" % port
         cfg_path = os.path.join(gd, "gait.jsonc")
         cfg = open(cfg_path).read()
         cfg = re.sub(r'"base_url":\s*"[^"]*"', '"base_url": "http://127.0.0.1:%d/v1"' % port, cfg)

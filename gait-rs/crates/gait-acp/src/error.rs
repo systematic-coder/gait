@@ -33,9 +33,9 @@ pub enum PromptError {
     #[error("delivery is stale: {0}")]
     #[coded(code = "attestation_stale", class = Logical)]
     AttestationStale(String),
-    #[error("bad signature")]
+    #[error("bad signature: {0}")]
     #[coded(code = "attestation_bad_signature", class = Logical)]
-    AttestationBadSignature,
+    AttestationBadSignature(String),
     #[error("own device is not a recipient")]
     #[coded(code = "attestation_not_recipient", class = Logical)]
     AttestationNotRecipient,

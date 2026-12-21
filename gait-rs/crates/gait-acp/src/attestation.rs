@@ -318,12 +318,15 @@ fn map_attestation_error(error: anyhow::Error, replay_path: &Path) -> anyhow::Er
         Some(AttestationError::UnknownDeliverer(who)) => {
             PromptError::AttestationUnknownDeliverer(who.clone())
         }
+        // One code for every signature failure, with the library's own text as
+        // the detail so the record says which check failed (the wire reply
+        // stays redacted).
         Some(
-            AttestationError::BadSignature
+            failure @ (AttestationError::BadSignature
             | AttestationError::DelivererDevice(_)
             | AttestationError::MessageSignature { .. }
-            | AttestationError::WrongBodyType { .. },
-        ) => PromptError::AttestationBadSignature,
+            | AttestationError::WrongBodyType { .. }),
+        ) => PromptError::AttestationBadSignature(failure.to_string()),
         Some(AttestationError::NotARecipient) => PromptError::AttestationNotRecipient,
         Some(AttestationError::WrongRecipient) => PromptError::AttestationRecipientIdMismatch,
         Some(AttestationError::WrongAudience { index }) => {
@@ -396,6 +399,18 @@ mod tests {
             coded_error::into_anyhow(error),
             Path::new("/state/attestation/p256:aa/replay.json"),
         )
+    }
+
+    #[test]
+    fn a_signature_failure_keeps_the_library_text_as_detail() {
+        let error = mapped(AttestationError::BadSignature);
+        assert_eq!(code(&error), "attestation_bad_signature");
+        assert!(
+            error
+                .to_string()
+                .contains(&AttestationError::BadSignature.to_string()),
+            "{error}"
+        );
     }
 
     #[test]
