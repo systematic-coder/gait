@@ -658,6 +658,13 @@ pub fn llm_params_from_proto(p: &pb::LlmParams) -> anyhow::Result<crate::config:
                     },
                 }),
                 strict_tools: a.strict_tools,
+                tool_choice: match pb::AnthropicToolChoice::try_from(a.tool_choice)
+                    .unwrap_or(pb::AnthropicToolChoice::Unspecified)
+                {
+                    pb::AnthropicToolChoice::Any => Some(cfg::AnthropicToolChoice::Any),
+                    pb::AnthropicToolChoice::Auto => Some(cfg::AnthropicToolChoice::Auto),
+                    pb::AnthropicToolChoice::Unspecified => None,
+                },
             });
         }
         Some(ProviderParams::Openai(o)) => {
@@ -724,6 +731,11 @@ fn anthropic_llm_params_to_proto(
             display: thinking_display_to_proto(t.display.as_deref()) as i32,
         }),
         strict_tools: a.strict_tools,
+        tool_choice: match a.tool_choice {
+            Some(crate::config::AnthropicToolChoice::Any) => pb::AnthropicToolChoice::Any,
+            Some(crate::config::AnthropicToolChoice::Auto) => pb::AnthropicToolChoice::Auto,
+            None => pb::AnthropicToolChoice::Unspecified,
+        } as i32,
     }
 }
 

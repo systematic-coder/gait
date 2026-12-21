@@ -10,32 +10,6 @@ use crate::anthropic::types::{
 use crate::provider::{ChunkStream, Provider, ProviderError};
 use gait_types::types::{Message, Tool};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AnthropicModelGen {
-    /// Opus 4.5 and older: temperature OK, budget_tokens OK
-    Legacy,
-    /// Opus 4.6, Sonnet 4.6: temperature OK, budget_tokens deprecated
-    Claude46,
-    /// Opus 4.7, 4.8: NO temperature/top_p/top_k; no budget_tokens; disabled OK
-    Opus47Plus,
-    /// Fable, Mythos, Opus 5.5, Sonnet 5.5: NO temperature; adaptive only; disabled and
-    /// enabled return 400; no forced tool_choice
-    AlwaysThinking,
-}
-
-fn anthropic_model_gen(model: &str) -> AnthropicModelGen {
-    let any_of = |names: &[&str]| names.iter().any(|name| model.contains(name));
-    if any_of(&["fable", "mythos", "opus-5-5", "sonnet-5-5"]) {
-        AnthropicModelGen::AlwaysThinking
-    } else if any_of(&["opus-4-8", "opus-4-7", "sonnet-5"]) {
-        AnthropicModelGen::Opus47Plus
-    } else if model.contains("opus-4-6") || model.contains("sonnet-4-6") {
-        AnthropicModelGen::Claude46
-    } else {
-        AnthropicModelGen::Legacy
-    }
-}
-
 pub struct AnthropicProvider {
     pub api_key: String,
     pub model: String,
@@ -215,49 +189,22 @@ impl Provider for AnthropicProvider {
 
         let anthro_messages = build_anthropic_messages(messages, self.cache, tail_context);
 
-        // Build optional param fields, respecting model-generation constraints.
-        // Opus 4.7+, Sonnet 5 and AlwaysThinking: no temperature/top_p/top_k (400 error).
-        let gen = anthropic_model_gen(&self.model);
-        let temperature = match gen {
-            AnthropicModelGen::Opus47Plus | AnthropicModelGen::AlwaysThinking => None,
-            _ => params.temperature,
-        };
-        let top_p = match gen {
-            AnthropicModelGen::Opus47Plus | AnthropicModelGen::AlwaysThinking => None,
-            _ => params.top_p,
-        };
-        let top_k = match gen {
-            AnthropicModelGen::Opus47Plus | AnthropicModelGen::AlwaysThinking => None,
-            _ => params.anthropic.as_ref().and_then(|a| a.top_k),
-        };
-
-        // Build thinking config from anthropic params. AlwaysThinking: "disabled" and
-        // "enabled" return 400; drop the whole thinking block to avoid the error.
-        let thinking = params
-            .anthropic
-            .as_ref()
-            .and_then(|a| a.thinking.as_ref())
-            .and_then(|t| {
-                let kind_str = t.kind.as_deref().unwrap_or("adaptive");
-                if matches!(gen, AnthropicModelGen::AlwaysThinking)
-                    && matches!(kind_str, "disabled" | "enabled")
-                {
-                    return None;
-                }
-                Some(AnthropicThinkingRequest {
-                    kind: kind_str.to_string(),
-                    budget_tokens: match gen {
-                        AnthropicModelGen::Opus47Plus | AnthropicModelGen::AlwaysThinking => None,
-                        _ => t.budget_tokens,
-                    },
-                    display: t.display.clone(),
-                })
-            });
+        // The profile declares what is sent: gait does not guess from the model
+        // name. A model that rejects a field gets a 400 for a profile that sets it.
+        let anthropic = params.anthropic.as_ref();
+        let temperature = params.temperature;
+        let top_p = params.top_p;
+        let top_k = anthropic.and_then(|a| a.top_k);
+        let thinking = anthropic.and_then(|a| a.thinking.as_ref()).map(|t| {
+            AnthropicThinkingRequest {
+                kind: t.kind.as_deref().unwrap_or("adaptive").to_string(),
+                budget_tokens: t.budget_tokens,
+                display: t.display.clone(),
+            }
+        });
 
         // output_config carries effort for extended-thinking models.
-        let output_config = params
-            .anthropic
-            .as_ref()
+        let output_config = anthropic
             .and_then(|a| a.effort.as_ref())
             .map(|effort| AnthropicOutputConfig {
                 effort: Some(effort.clone()),
@@ -265,13 +212,15 @@ impl Provider for AnthropicProvider {
 
         let max_tokens = params.max_tokens.unwrap_or(8096);
 
-        // Send tool_choice: "any" when tools are present so the model cannot call
-        // a hallucinated tool name — it must pick from the provided list.
-        // Extended thinking (kind="enabled") is API-incompatible with tool_choice.
-        // Sonnet 5 and AlwaysThinking models get none: they may answer in text, which
-        // the turn loop already treats as an implicit completion.
-        let accepts_forced_tool =
-            gen != AnthropicModelGen::AlwaysThinking && !self.model.contains("sonnet-5");
+        // tool_choice "any" when tools are present, so the model cannot call a
+        // hallucinated tool name. A profile declares `auto` for models that reject
+        // forced tool use (they may answer in text, which the turn loop treats as
+        // an implicit completion). Extended thinking (kind="enabled") is
+        // API-incompatible with tool_choice.
+        let accepts_forced_tool = !matches!(
+            anthropic.and_then(|a| a.tool_choice),
+            Some(gait_types::config::AnthropicToolChoice::Auto)
+        );
         let tool_choice = if !oai_tools.is_empty() {
             let thinking_enabled = thinking
                 .as_ref()

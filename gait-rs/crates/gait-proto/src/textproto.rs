@@ -166,6 +166,7 @@ mod tests {
                     display: pb::AnthropicThinkingDisplay::Summarized as i32,
                 }),
                 strict_tools: Some(true),
+                tool_choice: pb::AnthropicToolChoice::Auto as i32,
             },
         )));
     }

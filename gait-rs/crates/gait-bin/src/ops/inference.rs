@@ -55,6 +55,22 @@ pub struct InferenceAddParams {
     pub model: String,
     /// Begin compacting the conversation when it reaches this many tokens.
     pub compaction_threshold_tokens: u64,
+    /// Maximum tokens the model may write per reply. Unset sends gait's default.
+    pub max_tokens: Option<u64>,
+    /// Sampling temperature to send. Leave unset for models that reject it.
+    pub temperature: Option<f64>,
+    /// Nucleus sampling top_p to send. Leave unset for models that reject it.
+    pub top_p: Option<f64>,
+    /// Anthropic top_k to send. Leave unset for models that reject it.
+    pub top_k: Option<u64>,
+    /// Anthropic reasoning effort to send: low, medium, high, xhigh or max.
+    pub effort: Option<String>,
+    /// Anthropic thinking mode to send: adaptive, disabled or enabled. Leave unset for models that reject it.
+    pub thinking: Option<String>,
+    /// Anthropic thinking budget in tokens. Only with thinking enabled.
+    pub thinking_budget_tokens: Option<u64>,
+    /// Anthropic tool choice: any (the model must call a tool; the default) or auto (the model may answer in text). Models that reject forced tool use need auto.
+    pub tool_choice: Option<String>,
 }
 
 #[derive(Debug, Clone, OpParams)]
@@ -106,17 +122,81 @@ pub async fn show(
     Ok(item(info))
 }
 
-/// Write a new inference profile: a model and the token count at which compaction begins.
+/// The `llm_params` the add flags declare, or none when no flag is given. The
+/// anthropic-only flags need an `anthropic/` model; nothing here reads the model name
+/// otherwise. A flag that is not valid for the profile's provider is an error from
+/// the writer's own provider check.
+fn llm_params_from_flags(
+    params: &InferenceAddParams,
+) -> anyhow::Result<Option<gait_types::config::LlmParamsConfig>> {
+    use gait_types::config::{
+        AnthropicLlmParamsConfig, AnthropicThinkingConfig, AnthropicToolChoice, LlmParamsConfig,
+    };
+    let narrow = |name: &str, v: u64| {
+        u32::try_from(v).map_err(|_| anyhow::anyhow!("--{name} {v} is too large"))
+    };
+    let thinking = match params.thinking.as_deref() {
+        None => None,
+        Some(kind @ ("adaptive" | "disabled" | "enabled")) => Some(AnthropicThinkingConfig {
+            kind: Some(kind.to_string()),
+            budget_tokens: params
+                .thinking_budget_tokens
+                .map(|v| narrow("thinking-budget-tokens", v))
+                .transpose()?,
+            display: None,
+        }),
+        Some(other) => anyhow::bail!("--thinking {other}: expected adaptive, disabled or enabled"),
+    };
+    if thinking.is_none() && params.thinking_budget_tokens.is_some() {
+        anyhow::bail!("--thinking-budget-tokens needs --thinking");
+    }
+    let tool_choice = match params.tool_choice.as_deref() {
+        None => None,
+        Some("any") => Some(AnthropicToolChoice::Any),
+        Some("auto") => Some(AnthropicToolChoice::Auto),
+        Some(other) => anyhow::bail!("--tool-choice {other}: expected any or auto"),
+    };
+    let anthropic = AnthropicLlmParamsConfig {
+        effort: params.effort.clone(),
+        top_k: params.top_k.map(|v| narrow("top-k", v)).transpose()?,
+        thinking,
+        strict_tools: None,
+        tool_choice,
+    };
+    let has_anthropic = anthropic.effort.is_some()
+        || anthropic.top_k.is_some()
+        || anthropic.thinking.is_some()
+        || anthropic.tool_choice.is_some();
+    let out = LlmParamsConfig {
+        max_tokens: params
+            .max_tokens
+            .map(|v| narrow("max-tokens", v))
+            .transpose()?,
+        temperature: params.temperature.map(|v| v as f32),
+        top_p: params.top_p.map(|v| v as f32),
+        anthropic: has_anthropic.then_some(anthropic),
+        ..Default::default()
+    };
+    let any = out.max_tokens.is_some()
+        || out.temperature.is_some()
+        || out.top_p.is_some()
+        || out.anthropic.is_some();
+    Ok(any.then_some(out))
+}
+
+/// Write a new inference profile: a model, the token count at which compaction begins, and the request parameters it declares.
 pub async fn add(
     ctx: &GaitContext,
     params: InferenceAddParams,
     _opts: CallOptions,
 ) -> anyhow::Result<InferenceAdded> {
+    let llm_params = llm_params_from_flags(&params)?;
     let info = gait_ops::inference::add(
         &ctx.gait_dir()?,
         params.id.as_raw(),
         &params.model,
         params.compaction_threshold_tokens,
+        llm_params.as_ref(),
     )
     .map_err(infra)?;
     Ok(InferenceAdded {

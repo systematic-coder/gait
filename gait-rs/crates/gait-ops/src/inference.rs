@@ -66,18 +66,27 @@ pub fn resolve_selection(
 }
 
 /// Author a new named inference at `<gait_dir>/inferences/<name>/inference.textproto`
-/// as textproto: the `model` and the given `compaction_threshold_tokens` (no `llm_params` block). Returns the
+/// as textproto: the `model`, the given `compaction_threshold_tokens` and, when
+/// given, the `llm_params` block. Nothing is chosen from the model name: what
+/// the profile declares is what a request carries. Returns the
 /// `InferenceInfo { name, model }` it just wrote so callers can echo it back.
 ///
 /// Refuses overwrite — see `gait_state::inferences::write_inference`. To tune
-/// llm_params or anything else after creation, edit the textproto in place.
+/// anything else after creation, edit the textproto in place.
 pub fn add(
     gait_dir: &Path,
     name: &str,
     model: &str,
     compaction_threshold_tokens: u64,
+    llm_params: Option<&gait_state::config::LlmParamsConfig>,
 ) -> anyhow::Result<InferenceInfo> {
-    gait_state::inferences::write_inference(gait_dir, name, model, compaction_threshold_tokens)?;
+    gait_state::inferences::write_inference(
+        gait_dir,
+        name,
+        model,
+        compaction_threshold_tokens,
+        llm_params.map(gait_state::proto::events::llm_params_to_proto),
+    )?;
     Ok(InferenceInfo {
         name: name.to_string(),
         model: model.to_string(),

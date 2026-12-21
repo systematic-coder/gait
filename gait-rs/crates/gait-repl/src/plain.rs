@@ -913,6 +913,7 @@ impl PlainSource {
                 parts[0],
                 parts[1],
                 compaction_threshold_tokens,
+                None,
             ) {
                 Ok(i) => self.eprintln(&format!(
                     "  added inference '{}' -> model {}",

@@ -312,6 +312,16 @@ pub struct AnthropicThinkingConfig {
     pub display: Option<String>, // "summarized"|"omitted"
 }
 
+/// Whether the request forces a tool call. `any`: the model must call one of
+/// the offered tools (the default when unset). `auto`: no `tool_choice` is
+/// sent. Models that reject forced tool use declare `auto` in their profile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AnthropicToolChoice {
+    Any,
+    Auto,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AnthropicLlmParamsConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,6 +332,8 @@ pub struct AnthropicLlmParamsConfig {
     pub thinking: Option<AnthropicThinkingConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub strict_tools: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_choice: Option<AnthropicToolChoice>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

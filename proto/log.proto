@@ -748,6 +748,13 @@ message AnthropicLlmParams {
   optional string            effort   = 2;  // "low"|"medium"|"high"|"xhigh"|"max"
   optional AnthropicThinking thinking = 3;
   optional bool strict_tools = 4;  // require strict tool-schema handling
+  AnthropicToolChoice tool_choice = 5;  // UNSPECIFIED sends "any"; models that reject forced tool use declare AUTO
+}
+
+enum AnthropicToolChoice {
+  ANTHROPIC_TOOL_CHOICE_UNSPECIFIED = 0;
+  ANTHROPIC_TOOL_CHOICE_ANY         = 1;  // the model must call one of the offered tools
+  ANTHROPIC_TOOL_CHOICE_AUTO        = 2;  // no tool_choice is sent; the model may answer in text
 }
 
 message AnthropicThinking {

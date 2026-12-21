@@ -1,4 +1,5 @@
-//! Which fields the Anthropic Messages request body carries for each model id.
+//! The Anthropic Messages request body carries what the profile declares, and
+//! the model id changes none of it.
 //! Each case calls `stream` against a local fake server and reads the JSON the
 //! server received.
 
@@ -7,7 +8,9 @@ use futures_util::StreamExt;
 use gait_provider::anthropic::AnthropicProvider;
 use gait_provider::provider::Provider;
 use gait_provider::transport::ProviderTransport;
-use gait_types::config::{AnthropicLlmParamsConfig, AnthropicThinkingConfig, LlmParamsConfig};
+use gait_types::config::{
+    AnthropicLlmParamsConfig, AnthropicThinkingConfig, AnthropicToolChoice, LlmParamsConfig,
+};
 use gait_types::types::{Message, MessageContent, Rec, Tool, ToolDef, ToolError, ToolPermission};
 use serde_json::{json, Value};
 use std::sync::Arc;
@@ -94,108 +97,110 @@ fn thinking_params(kind: Option<&str>, budget_tokens: Option<u32>) -> LlmParamsC
     })
 }
 
-fn assert_none_wrong(wrong: Vec<String>) {
-    assert!(
-        wrong.is_empty(),
-        "wrong request bodies:\n{}",
-        wrong.join("\n")
-    );
+const MODEL_IDS: [&str; 9] = [
+    "claude-sonnet-5-5",
+    "claude-sonnet-5-6",
+    "claude-opus-5-6",
+    "claude-sonnet-5",
+    "claude-fable-5-2",
+    "claude-mythos-5-2",
+    "claude-haiku-5-5",
+    "claude-sonnet-4-5",
+    "claude-opus-4-7",
+];
+
+/// The body with the model id removed, so bodies for different ids compare.
+fn without_model(mut body: Value) -> Value {
+    body.as_object_mut().expect("object body").remove("model");
+    body
 }
 
 #[tokio::test]
-async fn models_that_reject_forced_tool_use_get_no_tool_choice() {
-    let mut wrong = Vec::new();
-    for model in [
-        "claude-sonnet-5-5",
-        "claude-sonnet-5",
-        "claude-opus-5-5",
-        "claude-fable-5-2",
-        "claude-fable-5-1",
-        "claude-mythos-5-2",
-    ] {
-        let body = sent_body(model, &LlmParamsConfig::default()).await;
-        if let Some(tool_choice) = body.get("tool_choice") {
-            wrong.push(format!("{model}: tool_choice = {tool_choice}"));
-        }
-    }
-    assert_none_wrong(wrong);
-}
-
-#[tokio::test]
-async fn models_that_accept_forced_tool_use_still_get_tool_choice_any() {
-    for model in ["claude-haiku-5-5", "claude-sonnet-4-5"] {
-        let body = sent_body(model, &LlmParamsConfig::default()).await;
-        assert_eq!(body["tool_choice"], json!({"type": "any"}), "{model}");
-    }
-}
-
-#[tokio::test]
-async fn configured_sampling_params_and_thinking_budget_are_not_sent_to_5_models() {
+async fn the_model_id_never_changes_what_is_sent() {
     let params = LlmParamsConfig {
         temperature: Some(0.5),
-        top_p: Some(0.5),
+        top_p: Some(0.9),
         ..anthropic_params(AnthropicLlmParamsConfig {
             top_k: Some(5),
+            effort: Some("low".into()),
             thinking: Some(AnthropicThinkingConfig {
-                kind: None,
+                kind: Some("disabled".into()),
                 budget_tokens: Some(2048),
                 display: None,
             }),
             ..Default::default()
         })
     };
-    let mut wrong = Vec::new();
-    for model in ["claude-sonnet-5-5", "claude-sonnet-5", "claude-opus-5-5"] {
-        let body = sent_body(model, &params).await;
-        for field in [
-            "/temperature",
-            "/top_p",
-            "/top_k",
-            "/thinking/budget_tokens",
-        ] {
-            if let Some(value) = body.pointer(field) {
-                wrong.push(format!("{model}: {field} = {value}"));
-            }
-        }
+    let first = without_model(sent_body(MODEL_IDS[0], &params).await);
+    for model in &MODEL_IDS[1..] {
+        let body = without_model(sent_body(model, &params).await);
+        assert_eq!(body, first, "{model} differs from {}", MODEL_IDS[0]);
     }
-    assert_none_wrong(wrong);
 }
 
 #[tokio::test]
-async fn disabled_or_enabled_thinking_is_not_sent_to_5_5_models() {
-    let mut wrong = Vec::new();
-    for model in ["claude-sonnet-5-5", "claude-opus-5-5"] {
-        for (kind, budget_tokens) in [("disabled", None), ("enabled", Some(2048))] {
-            let body = sent_body(model, &thinking_params(Some(kind), budget_tokens)).await;
-            if let Some(thinking) = body.get("thinking") {
-                wrong.push(format!("{model} configured {kind}: thinking = {thinking}"));
-            }
-        }
-    }
-    assert_none_wrong(wrong);
+async fn declared_sampling_and_thinking_are_sent_as_declared() {
+    let params = LlmParamsConfig {
+        temperature: Some(0.5),
+        top_p: Some(0.9),
+        ..anthropic_params(AnthropicLlmParamsConfig {
+            top_k: Some(5),
+            thinking: Some(AnthropicThinkingConfig {
+                kind: Some("enabled".into()),
+                budget_tokens: Some(2048),
+                display: None,
+            }),
+            ..Default::default()
+        })
+    };
+    let body = sent_body("claude-sonnet-5-6", &params).await;
+    assert_eq!(body["temperature"], json!(0.5));
+    assert_eq!(body["top_p"], json!(0.9));
+    assert_eq!(body["top_k"], json!(5));
+    assert_eq!(
+        body["thinking"],
+        json!({"type": "enabled", "budget_tokens": 2048})
+    );
 }
 
 #[tokio::test]
-async fn adaptive_or_unset_thinking_is_sent_without_budget_to_5_5_models() {
-    let mut wrong = Vec::new();
-    for model in ["claude-sonnet-5-5", "claude-opus-5-5"] {
-        for kind in [Some("adaptive"), None] {
-            let body = sent_body(model, &thinking_params(kind, Some(2048))).await;
-            if body.get("thinking") != Some(&json!({"type": "adaptive"})) {
-                wrong.push(format!(
-                    "{model} configured {kind:?}: thinking = {:?}",
-                    body.get("thinking")
-                ));
-            }
-        }
+async fn undeclared_params_are_not_sent_and_thinking_defaults_to_adaptive() {
+    let body = sent_body("claude-opus-5-6", &LlmParamsConfig::default()).await;
+    for field in ["temperature", "top_p", "top_k", "thinking", "output_config"] {
+        assert!(body.get(field).is_none(), "{field} = {:?}", body.get(field));
     }
-    assert_none_wrong(wrong);
+    let body = sent_body("claude-opus-5-6", &thinking_params(None, None)).await;
+    assert_eq!(body["thinking"], json!({"type": "adaptive"}));
 }
 
 #[tokio::test]
-async fn sonnet_5_still_sends_disabled_thinking() {
-    let body = sent_body("claude-sonnet-5", &thinking_params(Some("disabled"), None)).await;
-    assert_eq!(body["thinking"], json!({"type": "disabled"}));
+async fn tool_choice_is_any_unless_the_profile_declares_auto() {
+    for model in MODEL_IDS {
+        let body = sent_body(model, &LlmParamsConfig::default()).await;
+        assert_eq!(body["tool_choice"], json!({"type": "any"}), "{model}");
+        let auto = anthropic_params(AnthropicLlmParamsConfig {
+            tool_choice: Some(AnthropicToolChoice::Auto),
+            ..Default::default()
+        });
+        let body = sent_body(model, &auto).await;
+        assert!(body.get("tool_choice").is_none(), "{model}: {body}");
+        let any = anthropic_params(AnthropicLlmParamsConfig {
+            tool_choice: Some(AnthropicToolChoice::Any),
+            ..Default::default()
+        });
+        let body = sent_body(model, &any).await;
+        assert_eq!(body["tool_choice"], json!({"type": "any"}), "{model}");
+    }
+}
+
+#[tokio::test]
+async fn enabled_thinking_sends_no_tool_choice() {
+    let body = sent_body(
+        "claude-sonnet-4-5",
+        &thinking_params(Some("enabled"), Some(2048)),
+    )
+    .await;
+    assert!(body.get("tool_choice").is_none());
 }
 
 #[tokio::test]

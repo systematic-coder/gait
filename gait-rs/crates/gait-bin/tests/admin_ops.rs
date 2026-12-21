@@ -455,6 +455,85 @@ fn extension_errors() {
     assert!(missing.stderr.contains("not found"), "{}", missing.stderr);
 }
 
+fn inference_text(ws: &std::path::Path, name: &str) -> String {
+    std::fs::read_to_string(ws.join("inferences").join(name).join("inference.textproto"))
+        .expect("the profile was written")
+}
+
+#[test]
+fn inference_add_writes_the_declared_request_params_and_nothing_from_the_model_name() {
+    let ws = workspace();
+    let base = |id: &'static str, model: &'static str| {
+        vec![
+            "inference",
+            "add",
+            "--id",
+            id,
+            "--model",
+            model,
+            "--compaction-threshold-tokens",
+            "100000",
+        ]
+    };
+    // No flags: the profile has no llm_params, whatever the model is called.
+    let plain = run(ws.path(), &base("plain", "anthropic/claude-sonnet-5-6"));
+    assert_eq!(plain.code, Some(0), "{}", plain.stderr);
+    assert!(!inference_text(ws.path(), "plain").contains("llm_params"));
+
+    let mut args = base("declared", "anthropic/claude-sonnet-5-6");
+    args.extend([
+        "--tool-choice",
+        "auto",
+        "--effort",
+        "high",
+        "--thinking",
+        "adaptive",
+        "--max-tokens",
+        "4096",
+    ]);
+    let declared = run(ws.path(), &args);
+    assert_eq!(declared.code, Some(0), "{}", declared.stderr);
+    let text = inference_text(ws.path(), "declared");
+    assert!(text.contains("ANTHROPIC_TOOL_CHOICE_AUTO"), "{text}");
+    assert!(text.contains("effort: \"high\""), "{text}");
+    assert!(text.contains("ANTHROPIC_THINKING_TYPE_ADAPTIVE"), "{text}");
+    assert!(text.contains("max_tokens: 4096"), "{text}");
+}
+
+#[test]
+fn inference_add_refuses_bad_or_misplaced_params() {
+    let ws = workspace();
+    let add = |id: &'static str, model: &'static str, extra: &[&'static str]| {
+        let mut args = vec![
+            "inference",
+            "add",
+            "--id",
+            id,
+            "--model",
+            model,
+            "--compaction-threshold-tokens",
+            "100000",
+        ];
+        args.extend_from_slice(extra);
+        run(ws.path(), &args)
+    };
+    let bad_choice = add("a", "anthropic/claude-x", &["--tool-choice", "sometimes"]);
+    assert_ne!(bad_choice.code, Some(0));
+    let bad_thinking = add("b", "anthropic/claude-x", &["--thinking", "maybe"]);
+    assert_ne!(bad_thinking.code, Some(0));
+    let orphan_budget = add("c", "anthropic/claude-x", &["--thinking-budget-tokens", "10"]);
+    assert_ne!(orphan_budget.code, Some(0));
+    // An anthropic setting on another provider's model is a different provider's params.
+    let wrong_provider = add("d", "openai/gpt-x", &["--tool-choice", "auto"]);
+    assert_ne!(wrong_provider.code, Some(0));
+    for name in ["a", "b", "c", "d"] {
+        assert!(
+            !ws.path().join("inferences").join(name).exists(),
+            "{name} was written"
+        );
+    }
+}
+
 #[test]
 fn old_verb_enums_are_gone_and_workflow_is_the_extra() {
     use op_registry::cli::command;

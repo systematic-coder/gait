@@ -148,6 +148,7 @@ fn llm_params_round_trips_via_json() {
             effort: Some("high".into()),
             thinking: None,
             strict_tools: None,
+            tool_choice: 0,
         })),
     };
 

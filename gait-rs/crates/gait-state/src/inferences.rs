@@ -105,12 +105,13 @@ pub fn write_inference(
     name: &str,
     model: &str,
     threshold: u64,
+    llm_params: Option<pb::LlmParams>,
 ) -> anyhow::Result<()> {
     crate::names::validate_name("inference", name)?;
     if name == "default" {
         anyhow::bail!("'{name}' is not a valid inference name (reserved)");
     }
-    validate(name, model, threshold, &None)?;
+    validate(name, model, threshold, &llm_params)?;
     let dir = gait_dir.join("inferences").join(name);
     let path = dir.join("inference.textproto");
     if path.exists() {
@@ -127,7 +128,7 @@ pub fn write_inference(
             name: name.into(),
             model: model.into(),
             compaction_threshold_tokens: threshold,
-            llm_params: None,
+            llm_params,
         }),
     )?;
     Ok(())
@@ -357,12 +358,12 @@ mod tests {
             }))
         );
 
-        write_inference(dir.path(), "plain", "openai/gpt", 42).unwrap();
+        write_inference(dir.path(), "plain", "openai/gpt", 42, None).unwrap();
         assert_eq!(
             load_inference(dir.path(), "plain").unwrap().model,
             "openai/gpt"
         );
-        let error = write_inference(dir.path(), "plain", "openai/other", 42)
+        let error = write_inference(dir.path(), "plain", "openai/other", 42, None)
             .unwrap_err()
             .to_string();
         assert!(error.contains("already exists"), "{error}");
@@ -378,7 +379,7 @@ mod tests {
                 load_error.contains("single normal path component"),
                 "{name:?}: {load_error}"
             );
-            let write_error = write_inference(dir.path(), name, "openai/gpt", 1)
+            let write_error = write_inference(dir.path(), name, "openai/gpt", 1, None)
                 .unwrap_err()
                 .to_string();
             assert!(
@@ -401,7 +402,7 @@ mod tests {
     #[test]
     fn writer_omits_name_and_emits_headers() {
         let dir = tempfile::tempdir().unwrap();
-        write_inference(dir.path(), "p", "openai/gpt", 42).unwrap();
+        write_inference(dir.path(), "p", "openai/gpt", 42, None).unwrap();
         let text =
             std::fs::read_to_string(dir.path().join("inferences/p/inference.textproto")).unwrap();
         assert!(text.starts_with(

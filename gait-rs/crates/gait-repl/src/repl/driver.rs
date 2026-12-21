@@ -795,6 +795,7 @@ impl TurnSource for ReplSource {
                         parts[0],
                         parts[1],
                         compaction_threshold_tokens,
+                        None,
                     ) {
                         Ok(i) => self.shared.borrow_mut().builder.write_raw(&format!(
                             "  added inference '{}' → model {}\r\n",
