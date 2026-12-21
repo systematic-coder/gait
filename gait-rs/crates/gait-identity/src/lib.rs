@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use gait_proto::gait::log::v1::{DirectEventDigest, Event, Provenance};
 use identity_crypto::{
     message_nonce, mint_session, verify_signed_message_trusted_devices, AcceptedAt, AuthorDevices,
-    PrincipalId, PublicKey, When,
+    MessageBody, PrincipalId, PublicKey, When,
 };
 use identity_keyfile::KeyfileError;
 use prost::Message;
@@ -441,6 +441,7 @@ pub fn verify_direct_provenance(
     }
     let verified = verify_signed_message_trusted_devices(
         msg,
+        MessageBody::Carried,
         session_id,
         AuthorDevices {
             author_genesis,
