@@ -490,6 +490,7 @@ fn llm_params_merged_with_agent_wins() {
             top_k: None,
             thinking: None,
             strict_tools: None,
+            tool_choice: None,
         }),
         openai: None,
         gemini: None,
@@ -956,4 +957,15 @@ fn providers_round_trip_through_serialize() {
     );
     let decoded: GaitConfig = serde_json::from_str(&encoded).unwrap();
     assert_eq!(decoded.providers, original.providers);
+}
+
+#[test]
+fn anthropic_tool_choice_reads_any_and_auto_and_rejects_the_rest() {
+    let auto: AnthropicLlmParamsConfig = serde_json::from_str(r#"{"tool_choice":"auto"}"#).unwrap();
+    assert_eq!(auto.tool_choice, Some(AnthropicToolChoice::Auto));
+    let any: AnthropicLlmParamsConfig = serde_json::from_str(r#"{"tool_choice":"any"}"#).unwrap();
+    assert_eq!(any.tool_choice, Some(AnthropicToolChoice::Any));
+    assert!(serde_json::from_str::<AnthropicLlmParamsConfig>(r#"{"tool_choice":"sometimes"}"#).is_err());
+    let unset: AnthropicLlmParamsConfig = serde_json::from_str("{}").unwrap();
+    assert_eq!(unset.tool_choice, None);
 }
