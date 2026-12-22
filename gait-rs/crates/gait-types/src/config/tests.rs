@@ -965,7 +965,9 @@ fn anthropic_tool_choice_reads_any_and_auto_and_rejects_the_rest() {
     assert_eq!(auto.tool_choice, Some(AnthropicToolChoice::Auto));
     let any: AnthropicLlmParamsConfig = serde_json::from_str(r#"{"tool_choice":"any"}"#).unwrap();
     assert_eq!(any.tool_choice, Some(AnthropicToolChoice::Any));
-    assert!(serde_json::from_str::<AnthropicLlmParamsConfig>(r#"{"tool_choice":"sometimes"}"#).is_err());
+    assert!(
+        serde_json::from_str::<AnthropicLlmParamsConfig>(r#"{"tool_choice":"sometimes"}"#).is_err()
+    );
     let unset: AnthropicLlmParamsConfig = serde_json::from_str("{}").unwrap();
     assert_eq!(unset.tool_choice, None);
 }
