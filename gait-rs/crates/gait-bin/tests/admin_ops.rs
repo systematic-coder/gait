@@ -521,7 +521,11 @@ fn inference_add_refuses_bad_or_misplaced_params() {
     assert_ne!(bad_choice.code, Some(0));
     let bad_thinking = add("b", "anthropic/claude-x", &["--thinking", "maybe"]);
     assert_ne!(bad_thinking.code, Some(0));
-    let orphan_budget = add("c", "anthropic/claude-x", &["--thinking-budget-tokens", "10"]);
+    let orphan_budget = add(
+        "c",
+        "anthropic/claude-x",
+        &["--thinking-budget-tokens", "10"],
+    );
     assert_ne!(orphan_budget.code, Some(0));
     // An anthropic setting on another provider's model is a different provider's params.
     let wrong_provider = add("d", "openai/gpt-x", &["--tool-choice", "auto"]);

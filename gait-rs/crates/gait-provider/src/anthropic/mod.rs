@@ -195,20 +195,22 @@ impl Provider for AnthropicProvider {
         let temperature = params.temperature;
         let top_p = params.top_p;
         let top_k = anthropic.and_then(|a| a.top_k);
-        let thinking = anthropic.and_then(|a| a.thinking.as_ref()).map(|t| {
-            AnthropicThinkingRequest {
-                kind: t.kind.as_deref().unwrap_or("adaptive").to_string(),
-                budget_tokens: t.budget_tokens,
-                display: t.display.clone(),
-            }
-        });
+        let thinking =
+            anthropic
+                .and_then(|a| a.thinking.as_ref())
+                .map(|t| AnthropicThinkingRequest {
+                    kind: t.kind.as_deref().unwrap_or("adaptive").to_string(),
+                    budget_tokens: t.budget_tokens,
+                    display: t.display.clone(),
+                });
 
         // output_config carries effort for extended-thinking models.
-        let output_config = anthropic
-            .and_then(|a| a.effort.as_ref())
-            .map(|effort| AnthropicOutputConfig {
-                effort: Some(effort.clone()),
-            });
+        let output_config =
+            anthropic
+                .and_then(|a| a.effort.as_ref())
+                .map(|effort| AnthropicOutputConfig {
+                    effort: Some(effort.clone()),
+                });
 
         let max_tokens = params.max_tokens.unwrap_or(8096);
 
