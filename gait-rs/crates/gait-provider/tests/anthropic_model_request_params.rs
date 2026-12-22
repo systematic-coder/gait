@@ -119,7 +119,7 @@ fn without_model(mut body: Value) -> Value {
 async fn the_model_id_never_changes_what_is_sent() {
     let params = LlmParamsConfig {
         temperature: Some(0.5),
-        top_p: Some(0.9),
+        top_p: Some(0.75),
         ..anthropic_params(AnthropicLlmParamsConfig {
             top_k: Some(5),
             effort: Some("low".into()),
@@ -142,7 +142,7 @@ async fn the_model_id_never_changes_what_is_sent() {
 async fn declared_sampling_and_thinking_are_sent_as_declared() {
     let params = LlmParamsConfig {
         temperature: Some(0.5),
-        top_p: Some(0.9),
+        top_p: Some(0.75),
         ..anthropic_params(AnthropicLlmParamsConfig {
             top_k: Some(5),
             thinking: Some(AnthropicThinkingConfig {
@@ -155,7 +155,7 @@ async fn declared_sampling_and_thinking_are_sent_as_declared() {
     };
     let body = sent_body("claude-sonnet-5-6", &params).await;
     assert_eq!(body["temperature"], json!(0.5));
-    assert_eq!(body["top_p"], json!(0.9));
+    assert_eq!(body["top_p"], json!(0.75));
     assert_eq!(body["top_k"], json!(5));
     assert_eq!(
         body["thinking"],

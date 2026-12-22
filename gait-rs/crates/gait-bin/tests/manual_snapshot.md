@@ -451,6 +451,7 @@ llm_params { anthropic { effort: "high" } }
 - `effort` (string, optional) — "low"|"medium"|"high"|"xhigh"|"max"
 - `thinking` (AnthropicThinking, optional)
 - `strict_tools` (bool, optional) — require strict tool-schema handling
+- `tool_choice` (AnthropicToolChoice) — UNSPECIFIED sends "any"; models that reject forced tool use declare AUTO Values: `ANTHROPIC_TOOL_CHOICE_UNSPECIFIED`, `ANTHROPIC_TOOL_CHOICE_ANY`, `ANTHROPIC_TOOL_CHOICE_AUTO`.
 
 `llm_params.openai`:
 
