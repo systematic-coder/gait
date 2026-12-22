@@ -1580,8 +1580,32 @@ Options:
           
           [env: GAIT_DIR]
 
+      --max-tokens <max_tokens>
+          Maximum tokens the model may write per reply. Unset sends gait's default.
+
       --identity-dir <identity_dir>
           Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
+
+      --temperature <temperature>
+          Sampling temperature to send. Leave unset for models that reject it.
+
+      --top-p <top_p>
+          Nucleus sampling top_p to send. Leave unset for models that reject it.
+
+      --top-k <top_k>
+          Anthropic top_k to send. Leave unset for models that reject it.
+
+      --effort <effort>
+          Anthropic reasoning effort to send: low, medium, high, xhigh or max.
+
+      --thinking <thinking>
+          Anthropic thinking mode to send: adaptive, disabled or enabled. Leave unset for models that reject it.
+
+      --thinking-budget-tokens <thinking_budget_tokens>
+          Anthropic thinking budget in tokens. Only with thinking enabled.
+
+      --tool-choice <tool_choice>
+          Anthropic tool choice: any (the model must call a tool; the default) or auto (the model may answer in text). Models that reject forced tool use need auto.
 
   -h, --help
           Print help
