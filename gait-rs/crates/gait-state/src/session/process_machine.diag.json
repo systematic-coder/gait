@@ -1,0 +1,655 @@
+{
+  "graph": {
+    "edges": {
+      "Closed__Exited__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Exited: closed"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__GroupGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "GroupGone: closed"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__HandFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandFailed: closed"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__HandRunning__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandRunning: closed"
+          }
+        ],
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__Noticed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Noticed: closed"
+          }
+        ],
+        "ordinal": 6,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__ParentGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "ParentGone: closed"
+          }
+        ],
+        "ordinal": 7,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__StopAsked__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "StopAsked: closed"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Closed__SupervisorLost__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "SupervisorLost: closed"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Closed",
+        "tags": {
+          "kind": "refused",
+          "reasons": "closed"
+        },
+        "target": "Closed"
+      },
+      "Ended__Exited__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Exited: already_ended"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "Ended__GroupGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "GroupGone: already_ended"
+          }
+        ],
+        "ordinal": 5,
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "Ended__HandFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandFailed: already_ended"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "Ended__HandRunning__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandRunning: already_ended"
+          }
+        ],
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "Ended__Noticed__Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Noticed"
+          }
+        ],
+        "source": "Ended",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Closed"
+      },
+      "Ended__ParentGone__Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "ParentGone"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Ended",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Closed"
+      },
+      "Ended__StopAsked__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "StopAsked: already_ended"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "Ended__SupervisorLost__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "SupervisorLost: already_ended"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Ended",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_ended"
+        },
+        "target": "Ended"
+      },
+      "KillAsked__Exited__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Exited: kill_pending"
+          }
+        ],
+        "ordinal": 2,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "kill_pending"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__GroupGone__Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "GroupGone"
+          }
+        ],
+        "source": "KillAsked",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Ended"
+      },
+      "KillAsked__HandFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandFailed: already_started"
+          }
+        ],
+        "ordinal": 1,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_started"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__HandRunning__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandRunning: already_started"
+          }
+        ],
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_started"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__Noticed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Noticed: not_ended"
+          }
+        ],
+        "ordinal": 5,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__ParentGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "ParentGone: not_ended"
+          }
+        ],
+        "ordinal": 6,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__StopAsked__KillAsked": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "StopAsked"
+          }
+        ],
+        "ordinal": 3,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "KillAsked"
+      },
+      "KillAsked__SupervisorLost__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "SupervisorLost: kill_pending"
+          }
+        ],
+        "ordinal": 4,
+        "source": "KillAsked",
+        "tags": {
+          "kind": "refused",
+          "reasons": "kill_pending"
+        },
+        "target": "KillAsked"
+      },
+      "Running__Exited__Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Exited"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Ended"
+      },
+      "Running__GroupGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "GroupGone: kill_not_asked"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "kill_not_asked"
+        },
+        "target": "Running"
+      },
+      "Running__HandFailed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandFailed: already_started"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_started"
+        },
+        "target": "Running"
+      },
+      "Running__HandRunning__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandRunning: already_started"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "already_started"
+        },
+        "target": "Running"
+      },
+      "Running__Noticed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Noticed: not_ended"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "Running"
+      },
+      "Running__ParentGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "ParentGone: not_ended"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Running",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "Running"
+      },
+      "Running__StopAsked__KillAsked": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "StopAsked"
+          }
+        ],
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "KillAsked"
+      },
+      "Running__SupervisorLost__Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "SupervisorLost"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Running",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Ended"
+      },
+      "Starting__Exited__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Exited: not_started"
+          }
+        ],
+        "source": "Starting",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_started"
+        },
+        "target": "Starting"
+      },
+      "Starting__GroupGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "GroupGone: not_started"
+          }
+        ],
+        "ordinal": 2,
+        "source": "Starting",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_started"
+        },
+        "target": "Starting"
+      },
+      "Starting__HandFailed__Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandFailed"
+          }
+        ],
+        "source": "Starting",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Ended"
+      },
+      "Starting__HandRunning__Running": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "HandRunning"
+          }
+        ],
+        "source": "Starting",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Running"
+      },
+      "Starting__Noticed__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Noticed: not_ended"
+          }
+        ],
+        "ordinal": 3,
+        "source": "Starting",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "Starting"
+      },
+      "Starting__ParentGone__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "ParentGone: not_ended"
+          }
+        ],
+        "ordinal": 4,
+        "source": "Starting",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_ended"
+        },
+        "target": "Starting"
+      },
+      "Starting__StopAsked__refused": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "StopAsked: not_started"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Starting",
+        "tags": {
+          "kind": "refused",
+          "reasons": "not_started"
+        },
+        "target": "Starting"
+      },
+      "Starting__SupervisorLost__Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "SupervisorLost"
+          }
+        ],
+        "ordinal": 1,
+        "source": "Starting",
+        "tags": {
+          "kind": "transition"
+        },
+        "target": "Ended"
+      }
+    },
+    "elements": {
+      "Closed": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Closed"
+          }
+        ],
+        "tags": {
+          "final": "true",
+          "kind": "state"
+        }
+      },
+      "Ended": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Ended"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "KillAsked": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "KillAsked"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Running": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Running"
+          }
+        ],
+        "tags": {
+          "kind": "state"
+        }
+      },
+      "Starting": {
+        "label": [
+          {
+            "locale": "en",
+            "source": "Starting"
+          }
+        ],
+        "tags": {
+          "kind": "state",
+          "start": "true"
+        }
+      }
+    }
+  },
+  "id": "ProcessLifecycle",
+  "metadata": {
+    "generator": "state-graph-diagram"
+  },
+  "schemaVersion": 2,
+  "title": [
+    {
+      "locale": "en",
+      "source": "ProcessLifecycle"
+    }
+  ]
+}
