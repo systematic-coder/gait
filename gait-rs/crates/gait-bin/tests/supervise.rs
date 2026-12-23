@@ -803,13 +803,7 @@ fn reconcile_says_when_there_is_no_parent_and_fails_without_a_gait_dir() {
         .arg(gait.tmp.path().join("absent"))
         .args(RECONCILE);
     let out = ran(command);
-    assert!(
-        !matches!(out.code, Some(0 | 2)),
-        "{:?} {} {}",
-        out.code,
-        out.stdout,
-        out.stderr
-    );
+    assert_eq!(out.code, Some(69), "{} {}", out.stdout, out.stderr);
 }
 
 #[test]
