@@ -22,6 +22,9 @@
 //! - any `$` form but `$name`, `${name}` and the special parameters: `$'..'`,
 //!   `$[..]` and `${name...}` operators can run commands.
 //!
+//! - an unquoted `{` other than the empty pair `{}`: bash brace expansion can
+//!   build a backtick out of `{Z..a}`.
+//!
 //! The lexer accepts what it understands and refuses the rest.
 //!
 //! Redirections: a grant does NOT cover writing or reading a file with `>`,
@@ -53,8 +56,9 @@ pub fn nested_commands(cmd: &str) -> Vec<String> {
 
 /// Lex `cmd`. Never fails: whatever does not lex makes it not simple.
 pub fn analyze(cmd: &str) -> Analysis {
-    // Trailing newlines start nothing.
-    let cmd = cmd.trim_end_matches(['\n', '\r', ' ', '\t']);
+    // Trailing newlines start nothing. A `\r` is an ordinary byte to the
+    // shell (`>&1\r` names a file), so it stays and is refused.
+    let cmd = cmd.trim_end_matches(['\n', ' ', '\t']);
     let mut out = Analysis {
         simple: !cmd.trim().is_empty(),
         nested: Vec::new(),
@@ -158,6 +162,16 @@ fn lex(chars: &[char], out: &mut Analysis) {
                         out.simple = false;
                         i += 1;
                     }
+                    '{' if chars.get(i + 1) == Some(&'}') => {
+                        if first_word {
+                            first_word_text.push_str("{}");
+                        }
+                        i += 2;
+                    }
+                    '{' => {
+                        out.simple = false;
+                        i += 1;
+                    }
                     '>' => {
                         // `2>&1 FOO=1 cmd`: the descriptor is not a word.
                         if first_word_text.chars().all(|c| c.is_ascii_digit()) {
@@ -248,7 +262,7 @@ fn redirect_out(chars: &[char], i: usize, out: &mut Analysis) -> usize {
     }
     let rest: String = chars[j..].iter().collect();
     let word = rest
-        .split(|c: char| c.is_whitespace())
+        .split([' ', '\t', '\n'])
         .next()
         .unwrap_or_default();
     if word == "/dev/null" {
@@ -493,6 +507,9 @@ mod tests {
             "t >&-name",
             "a[0]=1 t",
             "2>&1 FOO=1 t",
+            "t {Z..a}#'\necho INJECTED >&2\n`'",
+            "t {a,b}",
+            "t >&1\r",
         ] {
             assert!(!simple(cmd), "{cmd:?}");
         }
@@ -504,5 +521,7 @@ mod tests {
         assert!(simple("t $1 $? $@ ${A_b} \"$HOME/x\" cost$ \"a$\""));
         assert!(simple("t a\n"));
         assert!(simple("t a#b"));
+        assert!(simple("find . -name x -exec cat {} +"));
+        assert!(simple("t '{a,b}' \"{c}\""));
     }
 }

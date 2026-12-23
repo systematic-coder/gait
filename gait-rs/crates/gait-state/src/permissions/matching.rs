@@ -164,13 +164,31 @@ fn matches_pattern_entry(
             {
                 return false;
             }
-            if let Some(dir) = pat.strip_suffix("/*") {
-                return req.display.starts_with(&format!("{}/", dir));
+            let covers = |value: &str| match pat.strip_suffix("/*") {
+                Some(dir) => value.starts_with(&format!("{}/", dir)),
+                None => wildcard_match(pat, value),
+            };
+            if list == List::Deny && tool_name == "shell" {
+                return deny_candidates(&req.display).iter().any(|c| covers(c));
             }
-            return wildcard_match(pat, &req.display);
+            return covers(&req.display);
         }
     }
     false
+}
+
+/// Every text a shell deny pattern is tried against: the whole command, each
+/// line and operator segment of it (quoted or not, so `sh -c 'a; rm b'` is
+/// still seen), each also with its spacing normalised. Wider is safer here.
+fn deny_candidates(cmd: &str) -> Vec<String> {
+    let mut texts = vec![cmd.to_string()];
+    texts.extend(cmd.lines().flat_map(split_commands));
+    let spaced: Vec<String> = texts
+        .iter()
+        .map(|t| t.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect();
+    texts.extend(spaced);
+    texts
 }
 
 /// Which list an entry comes from. The two differ for shell commands.
@@ -1030,5 +1048,24 @@ mod tests {
             &shell_request("ls > out"),
             &allow
         ));
+    }
+
+    #[test]
+    fn deny_pattern_sees_irregular_spacing_lines_and_quoted_segments() {
+        let deny = vec![
+            "shell:rm *".to_string(),
+            "shell:git push *".to_string(),
+        ];
+        for cmd in [
+            "rm\t-rf x >log",
+            "rm\t-rf $(cat list)",
+            "git  push origin main >log",
+            "eval 'true; rm -rf x'",
+            "sh -c 'cd /tmp && rm -rf y'",
+            "true\nrm -rf x",
+        ] {
+            assert!(is_request_denied("shell", &shell_request(cmd), &deny), "{cmd:?}");
+        }
+        assert!(!is_request_denied("shell", &shell_request("ls 'rm x'"), &deny));
     }
 }
