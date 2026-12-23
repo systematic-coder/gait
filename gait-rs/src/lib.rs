@@ -15,6 +15,8 @@ pub use gait_sandbox::{process, sandbox};
 pub use gait_types::{config, diagnostic, sandbox_grant, types};
 pub mod embed;
 pub mod launch;
+#[cfg(unix)]
+mod supervise;
 
 /// The telemetry settings gait's own processes export with. A command the model
 /// starts gets them unless the config's `command_telemetry` is false.
@@ -168,7 +170,7 @@ pub fn is_brain_argv(argv: &[String]) -> bool {
 pub fn is_role_argv(argv: &[String]) -> bool {
     matches!(
         argv.first().map(|s| s.as_str()),
-        Some("__brain") | Some("__run-tool") | Some("__process-exit")
+        Some("__brain") | Some("__run-tool") | Some("__process-exit") | Some("__supervise")
     )
 }
 
@@ -294,6 +296,18 @@ pub async fn __dispatch_role(argv: &[String]) {
             };
             run_hand(config).await;
         }
+        Some("__supervise") => {
+            #[cfg(unix)]
+            {
+                let args = crate::launch::SuperviseArgs::parse_from(&argv[1..]);
+                crate::trace::exit(supervise::run_supervisor(&args));
+            }
+            #[cfg(not(unix))]
+            {
+                crate::err_line!("[gait] a detached command needs a unix system");
+                std::process::exit(1);
+            }
+        }
         Some("__process-exit") => {
             use crate::process_exit::{cmd_process_exit, ProcessExitArgs};
             let a = ProcessExitArgs::parse_from(&argv[1..]);
@@ -324,6 +338,7 @@ mod role_dispatch_tests {
     fn dispatch_role_recognizes_hidden_subcommands() {
         assert!(is_role_argv(&["__brain".into()]));
         assert!(is_role_argv(&["__run-tool".into()])); // the hand subcommand
+        assert!(is_role_argv(&["__supervise".into()]));
         assert!(!is_role_argv(&["run".into()]));
     }
 

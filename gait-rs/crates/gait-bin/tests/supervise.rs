@@ -125,7 +125,10 @@ impl Gait {
             .status()
             .unwrap()
             .success());
-        let model = FakeModel::start(HashMap::from([((Role::Parent, 0), Reply::Text("ready"))]));
+        let model = FakeModel::start(HashMap::from([
+            ((Role::Parent, 0), Reply::Text("ready")),
+            ((Role::Parent, 1), Reply::Text("noted")),
+        ]));
         gait.ok(&["init"]);
         std::fs::write(
             gait.gait_dir.join("gait.jsonc"),
@@ -203,10 +206,8 @@ impl Gait {
         let impulse = Impulse {
             tool: "shell".into(),
             args: Some(
-                serde_json::from_value(
-                    serde_json::json!({ "cmd": request.cmd, "detached": true }),
-                )
-                .unwrap(),
+                serde_json::from_value(serde_json::json!({ "cmd": request.cmd, "detached": true }))
+                    .unwrap(),
             ),
             requested: Some(Scope {
                 read_all: true,
@@ -505,7 +506,10 @@ fn ignored_sigterm_is_killed_and_stop_comes_after() {
 
 #[test]
 fn a_group_member_that_ignores_sigterm_is_killed_before_stop() {
-    stop_outlasts_the_grace("sh -c \"trap '' TERM; echo ready; exec sleep 60\" & wait", -15);
+    stop_outlasts_the_grace(
+        "sh -c \"trap '' TERM; echo ready; exec sleep 60\" & wait",
+        -15,
+    );
 }
 
 #[test]
@@ -551,7 +555,11 @@ fn a_refused_hand_is_a_failed_start() {
 
     assert!(!gait.code.join("marker").exists());
     assert_eq!(closed(&gait, "refused"), Some(126));
-    assert!(gait.registry().contains("not_started"), "{}", gait.registry());
+    assert!(
+        gait.registry().contains("not_started"),
+        "{}",
+        gait.registry()
+    );
     assert!(gait.notices().is_empty(), "the caller was told instead");
     assert!(matches!(
         gait.response("r1"),

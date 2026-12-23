@@ -21,6 +21,8 @@ pub const IMPULSE_FILE: &str = "impulse.bin";
 pub const REQUEST_FILE: &str = "request.json";
 pub const LOCK_FILE: &str = "lock";
 pub const LOG_FILE: &str = "output.log";
+/// The response of the hand that became the command, as it sent it.
+pub const RESPONSE_FILE: &str = "response.bin";
 
 const MAX_NAME_BYTES: usize = 64;
 const KILL_CHECKS: u32 = 40;
@@ -44,6 +46,10 @@ pub struct SuperviseRequest {
     pub traceparent: Option<String>,
     pub tracestate: Option<String>,
     pub baggage: Option<String>,
+    /// The command's `TMPDIR`.
+    pub tmpdir: PathBuf,
+    /// The value of [`gait_identity::DENY_PATHS_ENV`] for the sealed hand.
+    pub deny_paths: String,
 }
 
 #[derive(Debug, thiserror::Error, coded_error::CodedError)]

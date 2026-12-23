@@ -240,6 +240,50 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
     }
 }
 
+// ── SuperviseLaunch (the supervisor of a detached command) ─────────────────
+
+/// Argv of `gait __supervise`. The command itself is in the run's directory,
+/// which `session` and `id` name; see
+/// [`crate::session::supervise_dir::SuperviseRequest`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SuperviseLaunch {
+    pub gait_dir: PathBuf,
+    pub codebase: PathBuf,
+    pub session: String,
+    pub id: String,
+}
+
+impl SuperviseLaunch {
+    /// `["__supervise", ...]`, paths as they are.
+    pub fn to_process_argv(&self) -> Vec<std::ffi::OsString> {
+        vec![
+            "__supervise".into(),
+            "--gait-dir".into(),
+            self.gait_dir.clone().into(),
+            "--codebase".into(),
+            self.codebase.clone().into(),
+            "--session".into(),
+            self.session.clone().into(),
+            "--id".into(),
+            self.id.clone().into(),
+        ]
+    }
+}
+
+/// Parse side for `__supervise` argv (`argv[1..]`).
+#[derive(clap::Parser, Debug, PartialEq, Eq)]
+#[command(no_binary_name = true)]
+pub struct SuperviseArgs {
+    #[arg(long)]
+    pub gait_dir: PathBuf,
+    #[arg(long)]
+    pub codebase: PathBuf,
+    #[arg(long)]
+    pub session: String,
+    #[arg(long)]
+    pub id: String,
+}
+
 // ── BrainLaunch (sites 2, 3 — the local `BrainArgs` clap struct below) ──────
 
 /// Build the argv passed to `gait __brain` — the single source of truth for
@@ -438,6 +482,28 @@ impl ProcessExitLaunch {
 mod tests {
     use super::*;
     use clap::Parser as _;
+
+    #[test]
+    fn supervise_argv_round_trips() {
+        use clap::Parser as _;
+        let launch = SuperviseLaunch {
+            gait_dir: PathBuf::from("/a b:c/gd"),
+            codebase: PathBuf::from("/code dir"),
+            session: "s1".into(),
+            id: "r1".into(),
+        };
+        let argv = launch.to_process_argv();
+        assert_eq!(argv[0], "__supervise");
+        assert_eq!(
+            SuperviseArgs::parse_from(&argv[1..]),
+            SuperviseArgs {
+                gait_dir: launch.gait_dir,
+                codebase: launch.codebase,
+                session: launch.session,
+                id: launch.id,
+            }
+        );
+    }
 
     #[test]
     fn with_trace_env_adds_nothing_without_a_trace() {

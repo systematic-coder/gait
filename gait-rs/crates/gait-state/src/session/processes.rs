@@ -47,6 +47,8 @@ enum Line {
 pub enum NotifiedOutcome {
     Sent,
     NoParent,
+    /// The command never started, which its caller was told.
+    NotStarted,
 }
 
 /// The id of one run of a process: a name may be used again, the pair may not.
@@ -156,7 +158,7 @@ pub fn append_start(gait_dir: &Path, rec: &pb::ProcessStart) -> io::Result<()> {
 
 /// Append a `stop` for the run of `name` started at `started_at`, unless that
 /// run already has one.
-pub(crate) fn append_stop_if_open(
+pub fn append_stop_if_open(
     gait_dir: &Path,
     name: &str,
     started_at: u64,
@@ -263,7 +265,7 @@ pub fn state_of(
             }
             Line::Notified { id, outcome } => {
                 let input = match outcome {
-                    NotifiedOutcome::Sent => Input::Noticed(Noticed),
+                    NotifiedOutcome::Sent | NotifiedOutcome::NotStarted => Input::Noticed(Noticed),
                     NotifiedOutcome::NoParent => Input::ParentGone(ParentGone),
                 };
                 advance_id(&mut runs, &id, input);
