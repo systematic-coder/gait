@@ -13,7 +13,7 @@ use crate::proto::gait::log::v1 as pb;
 use crate::session::completion::{deliver_notice, NotifyOutcome, WakeRequest};
 use crate::session::process_machine::State;
 use crate::session::processes::{
-    append_stop_if_open, is_alive, process_id, state_of, EXIT_UNKNOWN,
+    append_stop_if_open, classify_exit, is_alive, process_id, state_of, EXIT_UNKNOWN,
 };
 
 pub const SUPERVISE_DIR: &str = "supervise";
@@ -113,41 +113,183 @@ pub fn try_lock(dir: &Path) -> io::Result<Option<ProcessLock>> {
     }
 }
 
-/// Move every process that no one is looking after as far towards closed as it
-/// can go now, and return the wakes its notices asked for. A process whose
-/// parent is busy or whose notice failed is left for the next call.
-pub fn reconcile(
-    gait_dir: &Path,
-    signer: Option<(&IdentityContext, &dyn Fn() -> i64)>,
-) -> Vec<WakeRequest> {
-    let runs = match state_of(gait_dir) {
-        Ok(runs) => runs,
-        Err(e) => {
-            crate::err_line!("[gait] reconcile: read the process registry: {e}");
-            return Vec::new();
-        }
+/// Whether someone holds the lock of `dir`. Writes nothing.
+fn lock_held(dir: &Path) -> io::Result<bool> {
+    let file = match File::open(dir.join(LOCK_FILE)) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(e),
     };
+    match file.try_lock_shared() {
+        Ok(()) => file.unlock().map(|()| false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Who signs a notice, and the time it is signed at. `None` only when no
+/// identity is configured.
+pub type Signer<'a> = Option<(&'a IdentityContext, &'a dyn Fn() -> i64)>;
+
+pub const RUNNING: &str = "running";
+pub const KILL_PENDING: &str = "kill pending";
+/// The command is gone or its end is recorded, no one holds its lock, and the
+/// parent has not been told.
+pub const ENDED_UNREPORTED: &str = "ended-unreported";
+
+/// One run of a process as a reader sees it.
+#[derive(Debug, Clone)]
+pub struct ProcessView {
+    pub record: pb::ProcessStart,
+    /// [`RUNNING`], [`KILL_PENDING`], [`ENDED_UNREPORTED`] or a
+    /// [`classify_exit`] word.
+    pub status: &'static str,
+}
+
+impl ProcessView {
+    /// Whether something is still to happen to this run.
+    pub fn is_open(&self) -> bool {
+        [RUNNING, KILL_PENDING, ENDED_UNREPORTED].contains(&self.status)
+    }
+}
+
+/// Every run in the order it started, without writing anything.
+pub fn views(gait_dir: &Path) -> io::Result<Vec<ProcessView>> {
+    state_of(gait_dir)?
+        .into_iter()
+        .map(|(record, state, exit)| {
+            let dir = directory_of(gait_dir, &record);
+            let held = || dir.as_deref().map_or(Ok(false), lock_held);
+            let status = match state {
+                State::Starting(_) | State::Running(_) | State::KillAsked(_) => {
+                    if !held()? && !is_alive(&record) {
+                        ENDED_UNREPORTED
+                    } else if matches!(state, State::KillAsked(_)) {
+                        KILL_PENDING
+                    } else {
+                        RUNNING
+                    }
+                }
+                State::Ended(_) => {
+                    let history = dir.is_none() && exit != Some(EXIT_UNKNOWN);
+                    if history || held()? {
+                        classify_exit(exit.unwrap_or(EXIT_UNKNOWN))
+                    } else {
+                        ENDED_UNREPORTED
+                    }
+                }
+                State::Closed(_) => classify_exit(exit.unwrap_or(EXIT_UNKNOWN)),
+            };
+            Ok(ProcessView { record, status })
+        })
+        .collect()
+}
+
+/// What became of the notice of a run that [`reconcile`] moved on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Notice {
+    Sent,
+    NoParent,
+    /// The parent is busy; its own turn records the notice.
+    Pending,
+    Failed,
+}
+
+impl Notice {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Notice::Sent => "sent",
+            Notice::NoParent => "no_parent",
+            Notice::Pending => "pending",
+            Notice::Failed => "failed",
+        }
+    }
+}
+
+/// One run that [`reconcile`] had something to do for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reconciled {
+    pub name: String,
+    pub session: String,
+    /// How the command ended, as [`classify_exit`] words it.
+    pub status: &'static str,
+    pub notice: Notice,
+    /// The wake the caller is to spawn: at most one per parent in one call.
+    pub wake: Option<WakeRequest>,
+}
+
+/// Move every process that no one is looking after as far towards closed as it
+/// can go now. A process whose parent is busy or whose notice failed is left
+/// for the next call. `Err` when the gait dir cannot be read.
+pub fn reconcile(gait_dir: &Path, signer: Signer<'_>) -> io::Result<Vec<Reconciled>> {
+    std::fs::read_dir(gait_dir)?;
     let repos = Repos::production();
-    let mut wakes = Vec::new();
-    for (rec, state, _) in runs {
+    let mut done: Vec<Reconciled> = Vec::new();
+    for (rec, state, _) in state_of(gait_dir)? {
         if matches!(state, State::Closed(_)) {
             continue;
         }
-        let id = process_id(&rec.name, rec.started_at);
-        match reconcile_run(gait_dir, &repos, &rec, &id, signer) {
-            Ok(Some(NotifyOutcome::Woke(wake))) => {
-                if !wakes.contains(&wake) {
-                    wakes.push(wake);
-                }
-            }
-            Ok(Some(NotifyOutcome::Failed(why))) => {
-                crate::err_line!("[gait] reconcile: notice for {id} not sent: {why}");
-            }
-            Ok(_) => {}
-            Err(e) => crate::err_line!("[gait] reconcile: process {id}: {e}"),
+        let Some(mut run) = reconciled(gait_dir, &repos, &rec, signer) else {
+            continue;
+        };
+        if done.iter().any(|other| other.wake == run.wake) {
+            run.wake = None;
+        }
+        done.push(run);
+    }
+    Ok(done)
+}
+
+/// [`reconcile`] for the one process `id`; `None` when there is nothing to do.
+pub fn reconcile_one(
+    gait_dir: &Path,
+    id: &str,
+    signer: Signer<'_>,
+) -> io::Result<Option<Reconciled>> {
+    let repos = Repos::production();
+    Ok(state_of(gait_dir)?
+        .into_iter()
+        .rev()
+        .find(|run| process_id(&run.0.name, run.0.started_at) == id)
+        .filter(|run| !matches!(run.1, State::Closed(_)))
+        .and_then(|run| reconciled(gait_dir, &repos, &run.0, signer)))
+}
+
+fn reconciled(
+    gait_dir: &Path,
+    repos: &Repos,
+    rec: &pb::ProcessStart,
+    signer: Signer<'_>,
+) -> Option<Reconciled> {
+    let id = process_id(&rec.name, rec.started_at);
+    let run = |status, notice, wake| {
+        Some(Reconciled {
+            name: rec.name.clone(),
+            session: rec.session.clone(),
+            status,
+            notice,
+            wake,
+        })
+    };
+    let (exit, outcome) = match reconcile_run(gait_dir, repos, rec, &id, signer) {
+        Ok(Some(moved)) => moved,
+        Ok(None) => return None,
+        Err(e) => {
+            crate::err_line!("[gait] reconcile: process {id}: {e}");
+            return run(ENDED_UNREPORTED, Notice::Failed, None);
+        }
+    };
+    let status = classify_exit(exit);
+    match outcome {
+        NotifyOutcome::Woke(wake) => run(status, Notice::Sent, Some(wake)),
+        NotifyOutcome::AlreadySurfaced => run(status, Notice::Sent, None),
+        NotifyOutcome::NoParent => run(status, Notice::NoParent, None),
+        NotifyOutcome::ParentBusy => run(status, Notice::Pending, None),
+        NotifyOutcome::Failed(why) => {
+            crate::err_line!("[gait] reconcile: notice for {id} not sent: {why}");
+            run(status, Notice::Failed, None)
         }
     }
-    wakes
 }
 
 /// The directory a supervised run's `log_path` is in; `None` for a run the old
@@ -161,14 +303,15 @@ fn directory_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
     under.then(|| dir.to_path_buf())
 }
 
-/// One run of [`reconcile`]; `None` when there is nothing to send.
+/// One run of [`reconcile`]: its exit code and what became of the notice;
+/// `None` when there is nothing to send.
 fn reconcile_run(
     gait_dir: &Path,
     repos: &Repos,
     rec: &pb::ProcessStart,
     id: &str,
-    signer: Option<(&IdentityContext, &dyn Fn() -> i64)>,
-) -> io::Result<Option<NotifyOutcome>> {
+    signer: Signer<'_>,
+) -> io::Result<Option<(i32, NotifyOutcome)>> {
     let dir = directory_of(gait_dir, rec);
     let _lock = match &dir {
         Some(dir) => {
@@ -188,7 +331,7 @@ fn reconcile_run(
     else {
         return Ok(None);
     };
-    match state {
+    let ended = match state {
         State::Running(_) | State::KillAsked(_) => {
             let code = if dir.is_some() {
                 if is_alive(&rec) && !kill_group(&rec) {
@@ -202,13 +345,14 @@ fn reconcile_run(
                 EXIT_UNKNOWN
             };
             append_stop_if_open(gait_dir, &rec.name, rec.started_at, code)?;
+            code
         }
         // An old run that was stopped by anything but a reconcile is history.
         State::Ended(_) if dir.is_none() && exit != Some(EXIT_UNKNOWN) => return Ok(None),
-        State::Ended(_) => {}
+        State::Ended(_) => exit.unwrap_or(EXIT_UNKNOWN),
         State::Starting(_) | State::Closed(_) => return Ok(None),
-    }
-    Ok(Some(deliver_notice(gait_dir, repos, id, signer)))
+    };
+    Ok(Some((ended, deliver_notice(gait_dir, repos, id, signer))))
 }
 
 /// SIGKILL the command's group and report whether its leader is gone. The
@@ -233,7 +377,7 @@ mod tests {
     use super::*;
     use crate::session::completion::{notify_parent_unsigned, process_completion, NotifyOutcome};
     use crate::session::process_machine::{Closed, Ended, Running, State};
-    use crate::session::processes::{append_start, append_stop};
+    use crate::session::processes::{append_start, append_stop_if_open};
     use std::os::unix::process::CommandExt as _;
     use tempfile::TempDir;
 
@@ -275,6 +419,13 @@ mod tests {
         std::fs::read_to_string(crate::session::live::log_path(gait_dir, PARENT))
             .map(|log| log.lines().filter(|l| l.contains("processUpdate")).count())
             .unwrap_or(0)
+    }
+
+    /// The notices a reconcile reports, and the wakes it asks for.
+    fn run(gait_dir: &Path) -> (Vec<Notice>, usize) {
+        let done = reconcile(gait_dir, None).unwrap();
+        let wakes = done.iter().filter(|r| r.wake.is_some()).count();
+        (done.iter().map(|r| r.notice).collect(), wakes)
     }
 
     fn only_run(gait_dir: &Path) -> (State, Option<i32>) {
@@ -327,6 +478,38 @@ mod tests {
     }
 
     #[test]
+    fn a_view_says_unreported_only_once_the_lock_is_free() {
+        let dir = gait_dir_with_parent();
+        let rec = record(dir.path(), "svc", GONE, true);
+        append_start(dir.path(), &rec).unwrap();
+        let run_dir = Path::new(&rec.log_path).parent().unwrap();
+        let status = || views(dir.path()).unwrap()[0].status;
+
+        let held = try_lock(run_dir).unwrap().expect("a free lock");
+        assert_eq!(status(), RUNNING);
+        append_stop_if_open(dir.path(), "svc", rec.started_at, 0).unwrap();
+        assert_eq!(status(), "done");
+        drop(held);
+        assert_eq!(status(), ENDED_UNREPORTED);
+        assert_eq!(notices(dir.path()), 0);
+    }
+
+    #[test]
+    fn two_runs_of_one_parent_ask_for_one_wake() {
+        let dir = gait_dir_with_parent();
+        for name in ["a", "b"] {
+            append_start(dir.path(), &record(dir.path(), name, GONE, true)).unwrap();
+        }
+        assert_eq!(run(dir.path()), (vec![Notice::Sent, Notice::Sent], 1));
+    }
+
+    #[test]
+    fn a_gait_dir_that_cannot_be_read_is_an_error() {
+        let dir = TempDir::new().unwrap();
+        assert!(reconcile(&dir.path().join("absent"), None).is_err());
+    }
+
+    #[test]
     fn a_held_lock_is_skipped() {
         let dir = gait_dir_with_parent();
         let rec = record(dir.path(), "svc", GONE, true);
@@ -335,12 +518,12 @@ mod tests {
 
         let held = try_lock(run_dir).unwrap().expect("a free lock");
         assert!(try_lock(run_dir).unwrap().is_none());
-        assert!(reconcile(dir.path(), None).is_empty());
+        assert_eq!(run(dir.path()), (vec![], 0));
         assert_eq!(only_run(dir.path()), (State::Running(Running), None));
         assert_eq!(notices(dir.path()), 0);
 
         drop(held);
-        assert_eq!(reconcile(dir.path(), None).len(), 1);
+        assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
         assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(-9)));
         assert_eq!(notices(dir.path()), 1);
     }
@@ -356,13 +539,13 @@ mod tests {
                     .map(|_| {
                         scope.spawn(|| {
                             barrier.wait();
-                            reconcile(dir.path(), None).len()
+                            run(dir.path()).1
                         })
                     })
                     .collect();
                 both.into_iter().map(|t| t.join().unwrap()).sum()
             });
-            reconcile(dir.path(), None);
+            run(dir.path());
             assert_eq!(wakes, 1, "supervised: {supervised}");
             assert_eq!(notices(dir.path()), 1, "supervised: {supervised}");
             assert_eq!(only_run(dir.path()).0, State::Closed(Closed));
@@ -376,12 +559,12 @@ mod tests {
         let dir = gait_dir_with_parent();
         let rec = record(dir.path(), "svc", GONE, true);
         append_start(dir.path(), &rec).unwrap();
-        append_stop(dir.path(), "svc", 0).unwrap();
+        append_stop_if_open(dir.path(), "svc", rec.started_at, 0).unwrap();
         let repos = crate::git::Repos::production();
         let sent = notify_parent_unsigned(dir.path(), &repos, PARENT, &process_completion(&rec, 0));
         assert!(matches!(sent, NotifyOutcome::Woke(_)), "{sent:?}");
 
-        assert!(reconcile(dir.path(), None).is_empty());
+        assert_eq!(run(dir.path()), (vec![Notice::Sent], 0));
         assert_eq!(notices(dir.path()), 1);
         assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(0)));
     }
@@ -397,13 +580,13 @@ mod tests {
             std::fs::write(&log, "").unwrap();
             std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
 
-            assert!(reconcile(dir.path(), None).is_empty());
+            assert_eq!(run(dir.path()), (vec![Notice::Failed], 0));
             assert_eq!(only_run(dir.path()), (State::Ended(Ended), Some(exit)));
             let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
             assert!(!raw.contains("notified"), "{raw}");
 
             std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(reconcile(dir.path(), None).len(), 1);
+            assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
             assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(exit)));
             assert_eq!(notices(dir.path()), 1);
         }
@@ -414,11 +597,11 @@ mod tests {
         let dir = gait_dir_with_parent();
         let old = record(dir.path(), "old", GONE, false);
         append_start(dir.path(), &old).unwrap();
-        append_stop(dir.path(), "old", 0).unwrap();
+        append_stop_if_open(dir.path(), "old", old.started_at, 0).unwrap();
         let (pid, reaper) = sleeper();
         append_start(dir.path(), &record(dir.path(), "live", pid, false)).unwrap();
 
-        assert!(reconcile(dir.path(), None).is_empty());
+        assert_eq!(run(dir.path()), (vec![], 0));
         assert_eq!(notices(dir.path()), 0);
         assert_eq!(
             unsafe { libc::kill(pid, 0) },
@@ -428,8 +611,8 @@ mod tests {
 
         unsafe { libc::killpg(pid, libc::SIGKILL) };
         reaper.join().unwrap();
-        assert_eq!(reconcile(dir.path(), None).len(), 1);
-        assert!(reconcile(dir.path(), None).is_empty());
+        assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
+        assert_eq!(run(dir.path()), (vec![], 0));
         assert_eq!(notices(dir.path()), 1);
         let runs = state_of(dir.path()).unwrap();
         assert_eq!(
@@ -448,7 +631,7 @@ mod tests {
         let (pid, reaper) = sleeper();
         append_start(dir.path(), &record(dir.path(), "svc", pid, true)).unwrap();
 
-        assert_eq!(reconcile(dir.path(), None).len(), 1);
+        assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
         reaper.join().unwrap();
         assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(-9)));
         assert_eq!(notices(dir.path()), 1);
@@ -459,7 +642,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         append_start(dir.path(), &record(dir.path(), "svc", GONE, true)).unwrap();
 
-        assert!(reconcile(dir.path(), None).is_empty());
+        assert_eq!(run(dir.path()), (vec![Notice::NoParent], 0));
         assert_eq!(only_run(dir.path()).0, State::Closed(Closed));
         let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
         assert!(raw.contains(r#""outcome":"no_parent""#), "{raw}");

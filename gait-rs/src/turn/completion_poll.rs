@@ -22,7 +22,8 @@ use std::path::Path;
 use crate::proto::event_kind;
 use crate::proto::gait::log::v1::payload;
 use crate::proto::gait::log::v1::Event;
-use crate::session::completion::Completion;
+use crate::session::completion::{process_completion, Completion};
+use crate::session::process_machine::State;
 
 /// Idempotency keys (see `Completion`, `gait-state::session::completion`) for
 /// processes that already have a `ProcessUpdate` event in this session's log.
@@ -44,97 +45,31 @@ pub fn surfaced_process_idempotency_keys(events: &[Event]) -> HashSet<String> {
     out
 }
 
-/// Processes owned by `session_id` that have finished AND are not yet surfaced.
+/// The completions of the processes `session_id` owns that are recorded as
+/// ended, not yet noticed, and not in `already`.
 ///
-/// Two finish sources are merged:
-///
-/// 1. **Explicit Stop records** in the registry (`stopped_for_session`) carry
-///    the recorded exit code. This covers the normal exit path and timeouts
-///    (exit_code = 124). The agent sees `status = "done"` or `"killed"`.
-///
-/// 2. **Killed-without-Stop** (SIGKILL, OOM, reboot): the process Start is
-///    still in the registry and `!is_alive()`. The agent sees
-///    `status = "killed"` with `exit_code = -9`. Without this branch a
-///    process that died ungracefully would never be surfaced.
+/// Only a `stop` line says that a command ended; whoever holds its lock writes
+/// it.
 pub fn pending_process_completions(
     gait_dir: &Path,
     session_id: &str,
     already: &HashSet<String>,
 ) -> Vec<Completion> {
-    let mut out = Vec::new();
-    // 1. Explicit stops — exit code is the recorded one.
-    for (name, exit_code) in crate::session::processes::stopped_for_session(gait_dir, session_id) {
-        let start = start_for(gait_dir, &name);
-        if already.contains(&format!("{name}@{}", start.started_at)) {
-            continue;
+    let runs = match crate::session::processes::state_of(gait_dir) {
+        Ok(runs) => runs,
+        Err(e) => {
+            crate::err_line!("[gait] poll: read the process registry: {e}");
+            return Vec::new();
         }
-        // exit_code on the event still lets the agent reason precisely; the
-        // status text is the shared done/killed classification (see
-        // `processes::classify_exit`).
-        let status = crate::session::processes::classify_exit(exit_code);
-        let log_path = gait_dir
-            .join("processes")
-            .join(session_id)
-            .join(format!("{name}.log"))
-            .to_string_lossy()
-            .into_owned();
-        let started_at = start.started_at;
-        let idempotency_key = format!("{name}@{started_at}");
-        out.push(Completion {
-            payload: crate::proto::events::with_process_trace(
-                crate::proto::events::process_update(
-                    name,
-                    exit_code,
-                    status,
-                    log_path,
-                    idempotency_key.clone(),
-                ),
-                &start,
-            ),
-            idempotency_key,
-        });
-    }
-    // 2. Killed-without-Stop — the Start is in `active()` but the process is
-    // no longer alive. Synthetic completion carries exit_code = -9.
-    if let Ok(active) = crate::session::processes::active(gait_dir) {
-        for rec in active {
-            if rec.session != session_id {
-                continue;
-            }
-            if already.contains(&format!("{}@{}", rec.name, rec.started_at)) {
-                continue;
-            }
-            if !crate::session::processes::is_alive(&rec) {
-                let idempotency_key = format!("{}@{}", rec.name, rec.started_at);
-                out.push(Completion {
-                    payload: crate::proto::events::with_process_trace(
-                        crate::proto::events::process_update(
-                            rec.name.clone(),
-                            -9,
-                            crate::session::processes::classify_exit(-9),
-                            rec.log_path.clone(),
-                            idempotency_key.clone(),
-                        ),
-                        &rec,
-                    ),
-                    idempotency_key,
-                });
-            }
-        }
-    }
-    out
-}
-
-/// Look up a process's `started_at` from the on-disk registry. Falls back to
-/// 0 if the registry is unreadable or the process is not present (the latter
-/// shouldn't happen for a `stopped_for_session` entry, but matching the
-/// previous behavior keeps tests passing).
-fn start_for(gait_dir: &Path, name: &str) -> crate::proto::gait::log::v1::ProcessStart {
-    crate::session::processes::history(gait_dir)
-        .ok()
-        .and_then(|h| h.into_iter().find(|(rec, _)| rec.name == name))
-        .map(|(rec, _)| rec)
-        .unwrap_or_default()
+    };
+    runs.into_iter()
+        .filter(|(rec, _, _)| rec.session == session_id)
+        .filter_map(|run| match run {
+            (rec, State::Ended(_), Some(exit)) => Some(process_completion(&rec, exit)),
+            _ => None,
+        })
+        .filter(|c| !already.contains(&c.idempotency_key))
+        .collect()
 }
 
 /// Idempotency keys (see `Completion`) for child agents that already have an
@@ -284,7 +219,7 @@ mod tests {
         let gait_dir = dir.path();
 
         // Process "done1" explicitly stopped (owned by "S", exit code 0).
-        // We need a real Start on disk so stopped_for_session can match the
+        // We need a real Start on disk so the poll can match the
         // owning-session field back.
         let start1 = pb::ProcessStart {
             name: "done1".into(),
@@ -298,7 +233,7 @@ mod tests {
             ..Default::default()
         };
         processes::append_start(gait_dir, &start1).unwrap();
-        processes::append_stop(gait_dir, "done1", 0).unwrap();
+        processes::append_stop_if_open(gait_dir, "done1", 1, 0).unwrap();
 
         // Process "live1" alive (owned by "S"). The poll must NOT surface it.
         let mut child = unsafe {
@@ -343,7 +278,7 @@ mod tests {
             ..Default::default()
         };
         processes::append_start(gait_dir, &start3).unwrap();
-        processes::append_stop(gait_dir, "other", 0).unwrap();
+        processes::append_stop_if_open(gait_dir, "other", 1, 0).unwrap();
 
         // `already` says "done0" was surfaced previously; must not affect the
         // current surface (different name).

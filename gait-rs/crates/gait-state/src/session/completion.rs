@@ -694,7 +694,7 @@ mod tests {
         let early = deliver_notice(gd.path(), &repos, "build@7", signer);
         assert!(matches!(early, NotifyOutcome::Failed(_)), "got {early:?}");
 
-        processes::append_stop(gd.path(), "build", 0).unwrap();
+        processes::append_stop_if_open(gd.path(), "build", 7, 0).unwrap();
         let sent = deliver_notice(gd.path(), &repos, "build@7", signer);
         assert!(matches!(sent, NotifyOutcome::Woke(_)), "got {sent:?}");
         let again = deliver_notice(gd.path(), &repos, "build@7", signer);

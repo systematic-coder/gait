@@ -94,7 +94,8 @@ pub mod decl {
         ModeSelectParams, ModeSelected,
     };
     use super::processes::{
-        ProcessListParams, ProcessStopParams, ProcessStopped, TrackedProcessItem,
+        ProcessListParams, ProcessReconcileParams, ProcessStopParams, ProcessStopped,
+        ReconciledProcesses, TrackedProcessItem,
     };
     use super::session::{
         AllowParams, DiscardParams, PersistParams, PsParams, ReplyParams, SessionId,
@@ -260,10 +261,15 @@ pub mod decl {
         "processes list" => { params: ProcessListParams, output: Vec<TrackedProcessItem>,
                             access: reads, audience: owner, op: super::processes::list,
                             errors: [OpError, CliError], default: true, paths: [cli] },
-        /// Stop a running process by name and record the stop.
+        /// Ask a running process to stop.
         "processes stop" => { params: ProcessStopParams, output: ProcessStopped,
                             access: [writes, destructive], audience: owner, op: super::processes::stop,
                             errors: [OpError, CliError], paths: [cli] },
+        /// End what lost supervisors left running and send the notices still owed to parent sessions.
+        "processes reconcile" => { params: ProcessReconcileParams, output: ReconciledProcesses,
+                            access: writes, audience: owner, op: super::processes::reconcile,
+                            errors: [OpError, CliError], exits: { 3 => "a notice could not be sent" },
+                            paths: [cli] },
         /// Register an MCP server, a skill or a plugin. An MCP server and a skill start disabled.
         "register" => { params: ExtensionRegisterParams, output: ExtensionRegistered,
                         access: writes, audience: owner, op: super::extension::register,

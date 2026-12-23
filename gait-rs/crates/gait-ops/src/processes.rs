@@ -1,15 +1,18 @@
-//! Process-registry verbs: `list`, `stop`.
-//!
-//! Sources: `crates/gait-cli/src/cli/processes.rs`. The registry is an append-only
-//! log of process lifecycle events (starts and stops) stored in
-//! `<gait_dir>/processes.jsonl`. `list` wraps `history`/`active` + `is_alive` to
-//! report processes (running-only by default, everything under `--all`); `stop`
-//! resolves the target, signals it (if alive), and records the stop via
-//! `append_stop`.
+//! Process-registry verbs: `list`, `stop`, `reconcile`, over
+//! `<gait_dir>/processes.jsonl`. `list` only reads. `stop` asks; the holder of
+//! the process's lock records the end.
 
 use crate::OpError;
+use gait_state::session::processes::{
+    active, append_kill_asked, is_alive, migrate_legacy_registry, process_id, state_of,
+};
+use gait_state::session::supervise_dir::{self, Reconciled, Signer};
 use std::io;
 use std::path::Path;
+
+fn migrate(gait_dir: &Path) -> anyhow::Result<()> {
+    migrate_legacy_registry(gait_dir).map_err(coded_error::into_anyhow)
+}
 
 //-----------------------------------------------------------------------------
 // list
@@ -20,8 +23,7 @@ use std::path::Path;
 pub struct ProcessRow {
     pub name: String,
     pub pid: i32,
-    /// `"running"`, `"done"`, or `"killed"` — see
-    /// `gait_state::session::processes::classify_exit`.
+    /// See [`supervise_dir::ProcessView`].
     pub status: String,
     pub log_path: String,
 }
@@ -39,60 +41,27 @@ impl ProcessListOutcome {
     }
 }
 
-/// Query the process registry.
-///
-/// Default (`all = false`): only processes that are actually running right
-/// now. A dead process is never worth surfacing by default — "your process
-/// finished/died" already has its own channel
-/// (`turn::completion_poll::pending_process_completions` posts a one-time
-/// event into the *owning* session's own log). Re-reporting the same dead
-/// entry to every caller of `list` — including unrelated, later sessions
-/// just asking "what's running" — is clutter, not signal.
-///
-/// `all = true`: every process that has ever been registered, each labeled
-/// `"running"` / `"done"` / `"killed"` (see `classify_exit`) — for when you
-/// actually want the history, e.g. debugging whether a process ran at all.
-///
-/// Self-healing (both modes): a `Start` record can be left active forever if
-/// the process dies without going through either normal `Stop`-appending path
-/// (its supervisor at exit, `gait processes stop` on manual stop) —
-/// SIGKILL, OOM, or the owning session/turn being torn down mid-flight all
-/// leave no one to append the `Stop`. Rather than adding a reaper process
-/// (gait is daemonless by design — no processes watching processes), `list`
-/// appends the missing `Stop` itself the moment it observes the death (exit
-/// code -9, classified `"killed"`). That keeps the registry an append-only
-/// log of true observations: the entry is healed on the very call that
-/// notices it, so it never needs re-discovering by a later session.
+/// The processes that are running or not yet reported; with `all`, also the
+/// latest finished run of every name. Records nothing.
 pub fn list(gait_dir: &Path, all: bool) -> anyhow::Result<ProcessListOutcome> {
-    use gait_state::session::processes::{append_stop, classify_exit, history, is_alive};
-
-    gait_state::session::processes::migrate_legacy_registry(gait_dir)
-        .map_err(coded_error::into_anyhow)?;
-    let recs = history(gait_dir)?;
-    let rows = recs
-        .into_iter()
-        .filter_map(|(rec, stop_exit_code)| {
-            let status = match stop_exit_code {
-                Some(code) => classify_exit(code).to_string(),
-                None if is_alive(&rec) => "running".to_string(),
-                None => {
-                    // Observed dead with no recorded Stop: heal the registry
-                    // now so this doesn't linger and clutter every future
-                    // listing. Best-effort — a failure here just means we'll
-                    // notice again next time, no worse than the status quo.
-                    let _ = append_stop(gait_dir, &rec.name, -9);
-                    classify_exit(-9).to_string()
-                }
+    migrate(gait_dir)?;
+    let views = supervise_dir::views(gait_dir)?;
+    let rows = views
+        .iter()
+        .enumerate()
+        .filter(|(i, view)| {
+            let latest = || {
+                !views[i + 1..]
+                    .iter()
+                    .any(|later| later.record.name == view.record.name)
             };
-            if !all && status != "running" {
-                return None;
-            }
-            Some(ProcessRow {
-                name: rec.name.clone(),
-                pid: rec.pid,
-                status,
-                log_path: rec.log_path.clone(),
-            })
+            view.is_open() || (all && latest())
+        })
+        .map(|(_, view)| ProcessRow {
+            name: view.record.name.clone(),
+            pid: view.record.pid,
+            status: view.status.to_owned(),
+            log_path: view.record.log_path.clone(),
         })
         .collect();
 
@@ -102,6 +71,23 @@ pub fn list(gait_dir: &Path, all: bool) -> anyhow::Result<ProcessListOutcome> {
 // -----------------------------------------------------------------------------
 // stop
 // -----------------------------------------------------------------------------
+
+/// The record of the process `name` that has no `stop` yet.
+pub fn running(
+    gait_dir: &Path,
+    name: &str,
+) -> anyhow::Result<gait_state::proto::gait::log::v1::ProcessStart> {
+    migrate(gait_dir)?;
+    if let Some(rec) = active(gait_dir)?.into_iter().find(|r| r.name == name) {
+        return Ok(rec);
+    }
+    let why = if state_of(gait_dir)?.iter().any(|run| run.0.name == name) {
+        format!("process '{name}' is not running")
+    } else {
+        format!("no process named '{name}'")
+    };
+    Err(coded_error::into_anyhow(OpError::NotFound(why)))
+}
 
 /// Outcome of `stop`: what happened when stopping a process.
 #[derive(Debug, serde::Serialize)]
@@ -114,6 +100,9 @@ pub struct StopOutcome {
     pub was_alive: bool,
     /// Whether we sent a SIGTERM to the process group (true only if was_alive).
     pub signalled: bool,
+    /// What the reconcile of this process did, if it had anything to do.
+    #[serde(skip)]
+    pub reconciled: Option<Reconciled>,
 }
 
 impl StopOutcome {
@@ -123,51 +112,46 @@ impl StopOutcome {
     }
 }
 
-/// Send SIGTERM to a process group, wrapping the unsafe `libc::killpg` call
-/// behind a seam so it's injectable/testable.
+/// SIGTERM the group; one that is already gone is not an error.
 fn signal_pgid(pgid: i32) -> io::Result<()> {
-    // SAFETY: killpg is safe to call in this context (we've already validated
-    // the pgid belongs to a live process via is_alive).
-    let result = unsafe { libc::killpg(pgid, libc::SIGTERM) };
-    if result != 0 {
-        return Err(io::Error::last_os_error());
+    // SAFETY: a plain signal to a group whose leader's identity was checked.
+    if unsafe { libc::killpg(pgid, libc::SIGTERM) } != 0 {
+        let error = io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error);
+        }
     }
     Ok(())
 }
 
-/// Stop a running process by name. Resolves the process from the registry,
-/// signals it if alive, and records the stop in the append-only log.
-///
-/// If the process is not found in the registry, returns `OpError::NotFound`.
-/// If the process is already dead, skips the signal and records the stop cleanly.
-pub fn stop(gait_dir: &Path, name: &str) -> anyhow::Result<StopOutcome> {
-    use gait_state::session::processes::{active, append_stop, is_alive};
-
-    gait_state::session::processes::migrate_legacy_registry(gait_dir)
-        .map_err(coded_error::into_anyhow)?;
-    let recs = active(gait_dir)?;
-    let rec = recs.iter().find(|r| r.name == name).ok_or_else(|| {
-        coded_error::into_anyhow(OpError::NotFound(format!("no process named '{}'", name)))
-    })?;
-
-    let was_alive = is_alive(rec);
-    let pid = rec.pid;
-
+/// Ask the running process `name` to stop: record the request, SIGTERM its
+/// group, then reconcile it in case no one else is looking after it. No `stop`
+/// line is written while the command exists.
+pub fn stop(gait_dir: &Path, name: &str, signer: Signer<'_>) -> anyhow::Result<StopOutcome> {
+    let rec = running(gait_dir, name)?;
+    let id = process_id(&rec.name, rec.started_at);
+    let was_alive = is_alive(&rec) && rec.pgid > 1;
     if was_alive {
-        // SAFETY: is_alive performed the identity check (proc_start_time comparison).
+        append_kill_asked(gait_dir, &id)?;
         signal_pgid(rec.pgid)?;
     }
-
-    // Record the stop in the append-only log. CLI stop is SIGTERM (graceful).
-    // We don't observe the exit code; record 0 to mean "cleanly stopped".
-    append_stop(gait_dir, name, 0)?;
-
     Ok(StopOutcome {
         id: name.to_string(),
-        pid,
+        pid: rec.pid,
         was_alive,
         signalled: was_alive,
+        reconciled: supervise_dir::reconcile_one(gait_dir, &id, signer)?,
     })
+}
+
+// -----------------------------------------------------------------------------
+// reconcile
+// -----------------------------------------------------------------------------
+
+/// Finish what lost supervisors left; see [`supervise_dir::reconcile`].
+pub fn reconcile(gait_dir: &Path, signer: Signer<'_>) -> anyhow::Result<Vec<Reconciled>> {
+    migrate(gait_dir)?;
+    Ok(supervise_dir::reconcile(gait_dir, signer)?)
 }
 
 // =============================================================================
@@ -194,12 +178,9 @@ mod tests {
         }
     }
 
-    /// `list` must report a genuinely-running process, and never surface a
-    /// dead one — even on its very first observation. Uses a real spawned
-    /// process for the "alive" side (fake pids are indistinguishable from
-    /// dead ones, which is exactly the case this behavior depends on).
+    /// A real process for the "alive" side: a made-up pid reads as dead.
     #[test]
-    fn list_shows_only_alive_processes() {
+    fn list_tells_a_running_process_from_an_unreported_one() {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
@@ -246,39 +227,41 @@ mod tests {
         append_start(dir.path(), &dead).unwrap();
 
         let outcome = list(dir.path(), false).unwrap();
-        assert_eq!(outcome.rows.len(), 1, "only the alive process is shown");
-        assert_eq!(outcome.rows[0].name, "alive-process");
-        assert_eq!(outcome.rows[0].status, "running");
+        assert_eq!(outcome.rows.len(), 2, "both are still open");
 
-        // `--all` surfaces both: the running one, and the dead one healed
-        // into a `"killed"` entry (it has no recorded Stop, so it's the
-        // unclean-death case, not a clean `"done"`).
+        // `--all` lists the same: the dead one is still unreported.
         let all = list(dir.path(), true).unwrap();
-        let mut names_statuses: Vec<(&str, &str)> = all
+        let names_statuses: Vec<(&str, &str)> = all
             .rows
             .iter()
             .map(|r| (r.name.as_str(), r.status.as_str()))
             .collect();
-        names_statuses.sort();
         assert_eq!(
             names_statuses,
-            vec![("alive-process", "running"), ("dead-process", "killed")]
+            vec![
+                ("alive-process", "running"),
+                ("dead-process", "ended-unreported")
+            ]
         );
 
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    /// A process that went through the normal clean-exit path (`Stop` with
-    /// exit code 0) must classify as `"done"`,
-    /// not `"killed"` — and must not show up in the default (non-`--all`)
-    /// view at all.
+    /// A record of the old exit hook with a `stop` is history: `"done"` for exit
+    /// code 0, and only under `--all`.
     #[test]
     fn list_all_classifies_clean_stop_as_done() {
         let dir = tempfile::TempDir::new().unwrap();
         let rec = make_rec("finished-process", 12345);
         append_start(dir.path(), &rec).unwrap();
-        gait_state::session::processes::append_stop(dir.path(), "finished-process", 0).unwrap();
+        gait_state::session::processes::append_stop_if_open(
+            dir.path(),
+            "finished-process",
+            12345,
+            0,
+        )
+        .unwrap();
 
         let default_view = list(dir.path(), false).unwrap();
         assert!(
@@ -291,39 +274,15 @@ mod tests {
         assert_eq!(all.rows[0].status, "done");
     }
 
-    /// A `Start` record with no `Stop` whose pid is provably dead (fake pid,
-    /// bogus started_at) must be self-healed: the `list()` call that
-    /// observes it as dead appends the missing `Stop`, so a subsequent read
-    /// of the registry (or another `list()` call, from an unrelated later
-    /// session) no longer sees it at all. This is what keeps a shared
-    /// gait-dir's process registry from accumulating zombie entries that
-    /// clutter every future session's view.
     #[test]
-    fn list_heals_dead_entry_so_it_disappears_next_time() {
+    fn list_records_nothing() {
         let dir = tempfile::TempDir::new().unwrap();
-        let rec = pb::ProcessStart {
-            name: "zombie".to_owned(),
-            pid: 999999,
-            pgid: 999999,
-            started_at: u64::MAX, // guarantees is_alive() == false
-            cmd: "sleep 999".to_owned(),
-            cwd: "/tmp".to_owned(),
-            log_path: "/tmp/zombie.log".to_owned(),
-            session: "some-old-session".to_owned(),
-            ..Default::default()
-        };
-        append_start(dir.path(), &rec).unwrap();
-
-        // First observation: never shown, even though it's the first call.
-        let first = list(dir.path(), false).unwrap();
-        assert!(first.rows.is_empty());
-
-        // Healed: a fresh, unrelated read of the registry no longer carries it.
-        let recs = gait_state::session::processes::active(dir.path()).unwrap();
-        assert!(
-            recs.iter().all(|r| r.name != "zombie"),
-            "healed dead entry must not remain active() for later sessions"
-        );
+        append_start(dir.path(), &make_rec("gone", i32::MAX - 1)).unwrap();
+        let registry = dir.path().join("processes.jsonl");
+        let before = std::fs::read(&registry).unwrap();
+        assert_eq!(list(dir.path(), false).unwrap().rows.len(), 1);
+        assert_eq!(list(dir.path(), true).unwrap().rows.len(), 1);
+        assert_eq!(std::fs::read(&registry).unwrap(), before);
     }
 
     #[test]
@@ -336,36 +295,20 @@ mod tests {
     }
 
     #[test]
-    fn stop_on_dead_process_skips_signal_but_records() {
+    fn stop_on_a_dead_process_signals_nothing_and_reconciles_it() {
         let dir = tempfile::TempDir::new().unwrap();
-        // Create a process record with a pid that's definitely not running.
-        let rec = pb::ProcessStart {
-            name: "dead-process".to_owned(),
-            pid: 999999,
-            pgid: 999999,
-            started_at: u64::MAX, // Invalid start time ensures is_alive returns false
-            cmd: "sleep 999".to_owned(),
-            cwd: "/tmp".to_owned(),
-            log_path: "/tmp/dead.log".to_owned(),
-            session: String::new(),
-            ..Default::default()
-        };
-        append_start(dir.path(), &rec).unwrap();
+        append_start(dir.path(), &make_rec("dead-process", i32::MAX - 1)).unwrap();
 
-        // Stop the process. Since is_alive returns false, no signal is sent,
-        // but the stop is still recorded.
-        let outcome = stop(dir.path(), "dead-process").unwrap();
+        let outcome = stop(dir.path(), "dead-process", None).unwrap();
 
         assert_eq!(outcome.id, "dead-process");
-        assert!(!outcome.was_alive); // Should detect it's dead
-        assert!(!outcome.signalled); // Should not have sent a signal
-
-        // Verify the stop was recorded in the registry.
-        let recs = gait_state::session::processes::active(dir.path()).unwrap();
-        assert!(
-            recs.iter().all(|r| r.name != "dead-process"),
-            "stopped process should not appear in active()"
-        );
+        assert!(!outcome.was_alive);
+        assert!(!outcome.signalled);
+        assert!(outcome.reconciled.is_some());
+        let registry = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
+        assert!(!registry.contains("kill_asked"), "{registry}");
+        let err = stop(dir.path(), "dead-process", None).unwrap_err();
+        assert!(err.to_string().contains("is not running"), "{err}");
     }
 
     #[test]
@@ -374,7 +317,7 @@ mod tests {
         let rec = make_rec("existing-process", 7777);
         append_start(dir.path(), &rec).unwrap();
 
-        let err = stop(dir.path(), "nonexistent").unwrap_err();
+        let err = stop(dir.path(), "nonexistent", None).unwrap_err();
         assert!(matches!(
             coded_error::downcast_ref::<OpError>(&err),
             Some(OpError::NotFound(_))
@@ -412,6 +355,7 @@ mod tests {
             pid: 1234,
             was_alive: true,
             signalled: true,
+            reconciled: None,
         };
         assert_eq!(
             out.to_json(false),

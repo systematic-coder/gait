@@ -202,18 +202,6 @@ fn write_line(f: &mut File, line: &Line) -> io::Result<()> {
     writeln!(f, "{}", line)
 }
 
-/// Append a `ProcessStop` entry to `<gait_dir>/processes.jsonl`.
-///
-/// `exit_code` is the exit status of the process command: 0 for normal exit,
-/// 124 for timeout-kill, negative for signal-terminated processes.
-pub fn append_stop(gait_dir: &Path, name: &str, exit_code: i32) -> io::Result<()> {
-    let stop = pb::ProcessStop {
-        name: name.to_owned(),
-        exit_code,
-    };
-    append_line(gait_dir, &Line::Stop(stop))
-}
-
 /// Record that a stop was asked for the process `id`.
 pub fn append_kill_asked(gait_dir: &Path, id: &str) -> io::Result<()> {
     append_line(gait_dir, &Line::KillAsked { id: id.to_owned() })
@@ -341,68 +329,17 @@ fn read_active(f: &File) -> io::Result<Vec<pb::ProcessStart>> {
     Ok(records)
 }
 
-/// Read `<gait_dir>/processes.jsonl` and return the most recent `Start` for
-/// every process name that has ever appeared, paired with the exit code of
-/// the `Stop` that followed it (`None` if it hasn't been stopped — either
-/// still running, or dead without ever having a `Stop` recorded).
-///
-/// Unlike `active()`, this never drops a name once it's been stopped — it's
-/// the source for a full/history view (`gait processes list --all`) rather
-/// than "what's live right now".
-pub fn history(gait_dir: &Path) -> io::Result<Vec<(pb::ProcessStart, Option<i32>)>> {
-    ensure_migrated(gait_dir)?;
-    let path = gait_dir.join(REGISTRY_FILE);
-    if !path.exists() {
-        return Ok(vec![]);
-    }
-    let f = OpenOptions::new().read(true).open(&path)?;
-    f.lock_shared()?;
-    let reader = BufReader::new(&f);
-    let mut records: Vec<(pb::ProcessStart, Option<i32>)> = Vec::new();
-    for line in reader.lines() {
-        let line = line?;
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Line>(trimmed) {
-            Ok(Line::Start(rec)) => {
-                if let Some(existing) = records.iter_mut().find(|r| r.0.name == rec.name) {
-                    *existing = (rec, None);
-                } else {
-                    records.push((rec, None));
-                }
-            }
-            Ok(Line::Stop(s)) => {
-                if let Some(existing) = records.iter_mut().find(|r| r.0.name == s.name) {
-                    existing.1 = Some(s.exit_code);
-                }
-            }
-            Ok(Line::KillAsked { .. } | Line::Notified { .. }) => {}
-            Err(_) => {
-                // Tolerate malformed lines — skip silently.
-            }
-        }
-    }
-    f.unlock()?;
-    Ok(records)
-}
-
 /// The exit code recorded for a process that ended with no one to see how.
 pub const EXIT_UNKNOWN: i32 = i32::MIN;
 
 /// Classify a process's exit code into a human status.
 ///
-/// A clean exit (code `0`, including the sentinel `0` recorded by a manual
-/// `gait processes stop`) is `"done"`. A timeout-kill (`124`, from `run` timeout
+/// A clean exit (code `0`) is `"done"`. A timeout-kill (`124`, from `run` timeout
 /// handling) or a signal-terminated / unclean exit (negative — including the
-/// `-9` sentinel appended when `list`/the completion poll merely *observes* a
-/// process dead with no `Stop` ever recorded, e.g. SIGKILL, OOM, or the owning
-/// session being torn down mid-flight) is `"killed"`.
+/// `-9` recorded when a reconcile kills a command whose supervisor was lost) is
+/// `"killed"`.
 ///
-/// Centralized so every caller — the live-turn completion poll
-/// (`turn::completion_poll`) and `gait processes list --all` — agrees on one
-/// meaning instead of each re-deriving the same 124/negative rule.
+/// The one meaning of an exit code, for every notice and listing.
 pub fn classify_exit(exit_code: i32) -> &'static str {
     if exit_code == EXIT_UNKNOWN {
         "ended, exit unknown"
@@ -416,45 +353,6 @@ pub fn classify_exit(exit_code: i32) -> &'static str {
 // ---------------------------------------------------------------------------
 // Liveness + identity check
 // ---------------------------------------------------------------------------
-
-/// Names + exit codes of processes owned by `session` that have a `Stop`
-/// record. `active()` drops stopped entries, so this surfaces them for
-/// completion polling. Reads the registry directly with a shared lock; an
-/// absent or unreadable file is not an error.
-pub fn stopped_for_session(gait_dir: &Path, session: &str) -> Vec<(String, i32)> {
-    use std::collections::HashMap;
-    if ensure_migrated(gait_dir).is_err() {
-        return vec![];
-    }
-    let path = gait_dir.join(REGISTRY_FILE);
-    if !path.exists() {
-        return vec![];
-    }
-    let Ok(f) = OpenOptions::new().read(true).open(&path) else {
-        return vec![];
-    };
-    let _ = f.lock_shared();
-    let reader = BufReader::new(&f);
-    // name -> owning session, name -> recorded exit_code
-    let mut starts: HashMap<String, String> = HashMap::new();
-    let mut stops: HashMap<String, i32> = HashMap::new();
-    for line in reader.lines().map_while(Result::ok) {
-        match serde_json::from_str::<Line>(line.trim()) {
-            Ok(Line::Start(s)) => {
-                starts.insert(s.name.clone(), s.session.clone());
-            }
-            Ok(Line::Stop(s)) => {
-                stops.insert(s.name.clone(), s.exit_code);
-            }
-            _ => {}
-        }
-    }
-    let _ = f.unlock();
-    stops
-        .into_iter()
-        .filter(|(name, _)| starts.get(name).map(|s| s == session).unwrap_or(false))
-        .collect()
-}
 
 /// Returns `true` iff the process described by `rec` is still running **and**
 /// has the same start-time (guards against pid reuse).
@@ -512,20 +410,20 @@ mod tests {
         let dir = TempDir::new().unwrap();
         append_start(dir.path(), &make_rec("svc-b", 1111)).unwrap();
         append_start(dir.path(), &make_rec("svc-c", 2222)).unwrap();
-        append_stop(dir.path(), "svc-b", 0).unwrap();
+        append_stop_if_open(dir.path(), "svc-b", 12345, 0).unwrap();
         let active = active(dir.path()).unwrap();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].name, "svc-c");
     }
 
-    /// `append_stop` must persist the exit code on disk so consumers can read
+    /// `append_stop_if_open` must persist the exit code on disk so consumers can read
     /// it back from the raw jsonl. (active() drops stopped entries, so we
     /// inspect the file directly.)
     #[test]
     fn stop_records_exit_code() {
         let dir = TempDir::new().unwrap();
         append_start(dir.path(), &make_rec("svc-x", 4242)).unwrap();
-        append_stop(dir.path(), "svc-x", 124).unwrap();
+        append_stop_if_open(dir.path(), "svc-x", 12345, 124).unwrap();
         let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
         assert!(raw.contains("\"kind\":\"stop\""), "got: {raw}");
         // pbjson serializes proto fields as camelCase by default; tolerate either.
@@ -629,7 +527,7 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// After stopping a live process (killpg + append_stop), `active()` must no
+    /// After stopping a live process (killpg + append_stop_if_open), `active()` must no
     /// longer list it and `is_alive()` must return false.
     #[test]
     fn stop_removes_live_process_and_is_alive_flips_false() {
@@ -668,13 +566,13 @@ mod tests {
 
         append_start(dir.path(), &rec).unwrap();
 
-        // Replicate cmd_processes_stop logic: identity-checked kill + append_stop.
+        // Replicate cmd_processes_stop logic: identity-checked kill + stop line.
         assert!(is_alive(&rec), "must be alive before stop");
         unsafe { libc::killpg(pgid, libc::SIGTERM) };
         // Give the kernel a moment to reap.
         let _ = child.wait();
 
-        append_stop(dir.path(), "test-sleep-stop", 0).unwrap();
+        append_stop_if_open(dir.path(), "test-sleep-stop", started_at, 0).unwrap();
 
         // 1. active() must not list it any more.
         let recs = active(dir.path()).unwrap();
@@ -711,10 +609,10 @@ mod tests {
             LEGACY
         );
         // Both entries survive the move: one live, one finished.
-        let hist = history(dir.path()).unwrap();
+        let hist = state_of(dir.path()).unwrap();
         assert_eq!(hist.len(), 2);
         assert_eq!(
-            hist.iter().find(|(r, _)| r.name == "gone").unwrap().1,
+            hist.iter().find(|(r, _, _)| r.name == "gone").unwrap().2,
             Some(0)
         );
         assert_eq!(active(dir.path()).unwrap().len(), 1);
@@ -820,15 +718,14 @@ mod tests {
         append_kill_asked(dir.path(), "svc@12345").unwrap();
         assert_eq!(seen(dir.path()), one(State::KillAsked(KillAsked), None));
 
-        append_stop(dir.path(), "svc", -9).unwrap();
-        append_stop(dir.path(), "svc", 0).unwrap();
+        append_stop_if_open(dir.path(), "svc", 12345, -9).unwrap();
+        append_stop_if_open(dir.path(), "svc", 12345, 0).unwrap();
         append_kill_asked(dir.path(), "svc@12345").unwrap();
         assert_eq!(seen(dir.path()), one(State::Ended(Ended), Some(-9)));
 
         append_notified(dir.path(), "svc@12345", NotifiedOutcome::NoParent).unwrap();
         assert_eq!(seen(dir.path()), one(State::Closed(Closed), Some(-9)));
         assert!(active(dir.path()).unwrap().is_empty());
-        assert_eq!(history(dir.path()).unwrap().len(), 1);
 
         let raw = std::fs::read_to_string(dir.path().join(REGISTRY_FILE)).unwrap();
         assert!(
@@ -847,7 +744,7 @@ mod tests {
         use crate::session::process_machine::{Closed, Running, State};
         let dir = TempDir::new().unwrap();
         append_start(dir.path(), &make_rec("svc", 1)).unwrap();
-        append_stop(dir.path(), "svc", 0).unwrap();
+        append_stop_if_open(dir.path(), "svc", 12345, 0).unwrap();
         append_notified(dir.path(), "svc@12345", NotifiedOutcome::Sent).unwrap();
         let again = pb::ProcessStart {
             started_at: 20000,

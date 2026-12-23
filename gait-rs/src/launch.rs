@@ -213,8 +213,14 @@ impl WakeLaunch {
 /// (state), and the engine builds the [`WakeLaunch`] + spawns here, so
 /// `session/` never names the engine `launch` module.
 pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
+    // A turn takes its codebase from its cwd, and ours may be anywhere.
+    let gait_dir = std::path::absolute(&req.gait_dir).unwrap_or_else(|_| req.gait_dir.clone());
+    let codebase = crate::session::session_meta::read_session_meta(&gait_dir, &req.parent_session)
+        .ok()
+        .and_then(|meta| meta.codebase_path)
+        .filter(|path| std::path::Path::new(path).is_dir());
     let argv = WakeLaunch {
-        gait_dir: req.gait_dir.clone(),
+        gait_dir,
         parent_session: req.parent_session.clone(),
     }
     .to_process_argv();
@@ -225,6 +231,9 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
+    if let Some(codebase) = codebase {
+        cmd.current_dir(codebase);
+    }
     if let Err(e) = cmd.spawn() {
         // Diagnostic warn: a failed wake is invisible to the parent, so we
         // surface it via the diagnostic module + stderr. The next process

@@ -455,7 +455,14 @@ fn reconcile_processes(
             .map_or(0, |d| d.as_secs() as i64)
     };
     let signer = identity.map(|identity| (identity, &now as &dyn Fn() -> i64));
-    for wake in crate::session::supervise_dir::reconcile(gait_dir, signer) {
+    let done = match crate::session::supervise_dir::reconcile(gait_dir, signer) {
+        Ok(done) => done,
+        Err(e) => {
+            crate::err_line!("[gait] reconcile: {e}");
+            return;
+        }
+    };
+    for wake in done.into_iter().filter_map(|run| run.wake) {
         // This turn is the wake of its own session.
         if wake.parent_session != session_id {
             crate::launch::spawn_wake(&wake);
