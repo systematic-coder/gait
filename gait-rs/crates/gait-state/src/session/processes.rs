@@ -1,8 +1,7 @@
 //! Global process registry: `<gait_dir>/processes.jsonl`.
 //!
 //! The registry is a flat append-only file shared by **concurrent** `gait`
-//! processes.  Each line is one JSON-encoded [`Line`] (either a `Start` or a
-//! `Stop` marker).  Writes are protected by an exclusive `flock` held only
+//! processes.  Each line is one JSON-encoded [`Line`].  Writes are protected by an exclusive `flock` held only
 //! for the duration of the append.
 //!
 //! `active()` folds the full file: Start inserts by name, Stop removes.
@@ -14,13 +13,18 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 
 use fs2::FileExt;
+use state_graph::Machine;
 
 use crate::proto::gait::log::v1 as pb;
+use crate::session::process_machine::{
+    self, HandRunning, Input, Noticed, ParentGone, ProcessLifecycle, ProcessLifecycleState,
+    Starting, State, StopAsked,
+};
 
 // ---------------------------------------------------------------------------
 // Internal wire type (what we actually write to the file).
-// The variant bodies are pbjson-serialized proto messages (they get serde
-// impls from pbjson); the outer enum is internally tagged as `kind` so the
+// The `Start` and `Stop` bodies are pbjson-serialized proto messages (they get
+// serde impls from pbjson); the outer enum is internally tagged as `kind` so the
 // line on disk looks like `{"kind":"start",...}` / `{"kind":"stop",...}`.
 // ---------------------------------------------------------------------------
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -28,6 +32,21 @@ use crate::proto::gait::log::v1 as pb;
 enum Line {
     Start(pb::ProcessStart),
     Stop(pb::ProcessStop),
+    KillAsked { id: String },
+    Notified { id: String, outcome: NotifiedOutcome },
+}
+
+/// What became of the notice to the parent session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NotifiedOutcome {
+    Sent,
+    NoParent,
+}
+
+/// The id of one run of a process: a name may be used again, the pair may not.
+pub fn process_id(name: &str, started_at: u64) -> String {
+    format!("{name}@{started_at}")
 }
 
 // ---------------------------------------------------------------------------
@@ -129,11 +148,16 @@ pub fn append_start(gait_dir: &Path, rec: &pb::ProcessStart) -> io::Result<()> {
             ),
         ));
     }
+    append_line(gait_dir, &Line::Start(rec.clone()))
+}
+
+fn append_line(gait_dir: &Path, line: &Line) -> io::Result<()> {
+    ensure_migrated(gait_dir)?;
     let path = gait_dir.join(REGISTRY_FILE);
     let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
     f.lock_exclusive()?;
-    let line = serde_json::to_string(&Line::Start(rec.clone()))
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let line =
+        serde_json::to_string(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     writeln!(f, "{}", line)?;
     f.unlock()?;
     Ok(())
@@ -144,18 +168,95 @@ pub fn append_start(gait_dir: &Path, rec: &pb::ProcessStart) -> io::Result<()> {
 /// `exit_code` is the exit status of the process command: 0 for normal exit,
 /// 124 for timeout-kill, negative for signal-terminated processes.
 pub fn append_stop(gait_dir: &Path, name: &str, exit_code: i32) -> io::Result<()> {
-    ensure_migrated(gait_dir)?;
-    let path = gait_dir.join(REGISTRY_FILE);
-    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
-    f.lock_exclusive()?;
-    let line = serde_json::to_string(&Line::Stop(pb::ProcessStop {
+    let stop = pb::ProcessStop {
         name: name.to_owned(),
         exit_code,
-    }))
-    .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    writeln!(f, "{}", line)?;
+    };
+    append_line(gait_dir, &Line::Stop(stop))
+}
+
+/// Record that a stop was asked for the process `id`.
+pub fn append_kill_asked(gait_dir: &Path, id: &str) -> io::Result<()> {
+    append_line(gait_dir, &Line::KillAsked { id: id.to_owned() })
+}
+
+/// Record that the notice for the process `id` needs no further sending.
+pub fn append_notified(gait_dir: &Path, id: &str, outcome: NotifiedOutcome) -> io::Result<()> {
+    let id = id.to_owned();
+    append_line(gait_dir, &Line::Notified { id, outcome })
+}
+
+/// Every process ever started, one entry per run, with its lifecycle state and
+/// the exit code of the `stop` that ended it. A line the machine refuses
+/// changes nothing.
+pub fn state_of(
+    gait_dir: &Path,
+) -> io::Result<Vec<(pb::ProcessStart, ProcessLifecycleState, Option<i32>)>> {
+    ensure_migrated(gait_dir)?;
+    let path = gait_dir.join(REGISTRY_FILE);
+    if !path.exists() {
+        return Ok(vec![]);
+    }
+    let f = OpenOptions::new().read(true).open(&path)?;
+    f.lock_shared()?;
+    let mut runs: Vec<(pb::ProcessStart, ProcessLifecycleState, Option<i32>)> = Vec::new();
+    for line in BufReader::new(&f).lines() {
+        let Ok(line) = serde_json::from_str::<Line>(line?.trim()) else {
+            continue;
+        };
+        match line {
+            Line::Start(rec) => {
+                let mut state = State::Starting(Starting);
+                advance(&mut state, Input::HandRunning(HandRunning));
+                runs.push((rec, state, None));
+            }
+            Line::Stop(stop) => {
+                let open = runs.iter_mut().rev().find_map(|run| {
+                    let input = process_machine::input_of_stop(&run.1)?;
+                    (run.0.name == stop.name).then_some((run, input))
+                });
+                if let Some((run, input)) = open {
+                    if advance(&mut run.1, input) {
+                        run.2 = Some(stop.exit_code);
+                    }
+                }
+            }
+            Line::KillAsked { id } => {
+                advance_id(&mut runs, &id, Input::StopAsked(StopAsked));
+            }
+            Line::Notified { id, outcome } => {
+                let input = match outcome {
+                    NotifiedOutcome::Sent => Input::Noticed(Noticed),
+                    NotifiedOutcome::NoParent => Input::ParentGone(ParentGone),
+                };
+                advance_id(&mut runs, &id, input);
+            }
+        }
+    }
     f.unlock()?;
-    Ok(())
+    Ok(runs)
+}
+
+/// Move `state` by `input`; `false` when the machine refuses it.
+fn advance(state: &mut ProcessLifecycleState, input: Input) -> bool {
+    let step = ProcessLifecycle::transition(state.clone(), input);
+    let accepted = step.refusal().is_none();
+    *state = step.into_state();
+    accepted
+}
+
+fn advance_id(
+    runs: &mut [(pb::ProcessStart, ProcessLifecycleState, Option<i32>)],
+    id: &str,
+    input: Input,
+) {
+    let run = runs
+        .iter_mut()
+        .rev()
+        .find(|run| process_id(&run.0.name, run.0.started_at) == id);
+    if let Some(run) = run {
+        advance(&mut run.1, input);
+    }
 }
 
 /// Read `<gait_dir>/processes.jsonl` and return the last-known record for every
@@ -187,6 +288,7 @@ pub fn active(gait_dir: &Path) -> io::Result<Vec<pb::ProcessStart>> {
             Ok(Line::Stop(s)) => {
                 records.retain(|r| r.name != s.name);
             }
+            Ok(Line::KillAsked { .. } | Line::Notified { .. }) => {}
             Err(_) => {
                 // Tolerate malformed lines — skip silently.
             }
@@ -233,6 +335,7 @@ pub fn history(gait_dir: &Path) -> io::Result<Vec<(pb::ProcessStart, Option<i32>
                     existing.1 = Some(s.exit_code);
                 }
             }
+            Ok(Line::KillAsked { .. } | Line::Notified { .. }) => {}
             Err(_) => {
                 // Tolerate malformed lines — skip silently.
             }
