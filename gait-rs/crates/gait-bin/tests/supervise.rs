@@ -130,11 +130,11 @@ impl Gait {
             ((Role::Parent, 1), Reply::Text("noted")),
         ]));
         gait.ok(&["init"]);
-        std::fs::write(
-            gait.gait_dir.join("gait.jsonc"),
-            providers_config(model.port),
-        )
-        .unwrap();
+        // A wake names no inference, so the config does.
+        let mut config: serde_json::Value =
+            serde_json::from_str(&providers_config(model.port)).unwrap();
+        config["inference"] = "fake".into();
+        std::fs::write(gait.gait_dir.join("gait.jsonc"), config.to_string()).unwrap();
         gait.ok(&[
             "inference",
             "add",
@@ -145,7 +145,7 @@ impl Gait {
             "--compaction-threshold-tokens",
             "100000",
         ]);
-        gait.ok(&["-s", PARENT, "--inference", "fake", "PARENT-PROMPT"]);
+        gait.ok(&["-s", PARENT, "PARENT-PROMPT"]);
         assert_eq!(model.requests.lock().unwrap().len(), 1);
         assert!(gait.parent_dir().is_dir());
         (gait, model)
