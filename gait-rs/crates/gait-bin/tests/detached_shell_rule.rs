@@ -228,6 +228,33 @@ fn under_the_lane_config_a_command_cannot_write_any_process_record() {
     assert!(!foreground.contains("WROTE-NEW"), "{foreground}");
 }
 
+/// Whoever can open a lock file can lock it, which needs no write access, and
+/// so keep a lost run from ever being reconciled.
+const LOCK_PROBE: &str = "for f in ../gd/supervise-locks/*/* ../gd/supervise/*/*/lock; do \
+    [ -e \"$f\" ] || continue; echo found; (: < \"$f\") 2>/dev/null && echo \"OPENED $f\"; done; \
+    echo my-marker; cat ../gd/supervise/*/*/output.log | grep -q my-marker && echo READ-LOG";
+
+#[test]
+#[serial]
+fn a_sealed_command_cannot_open_a_lock_file_but_reads_its_log() {
+    let base = tempfile::tempdir().unwrap();
+    let plan = HashMap::from([
+        ((Role::Parent, 0), detached("probe", LOCK_PROBE)),
+        ((Role::Parent, 1), shell(LOCK_PROBE)),
+        ((Role::Parent, 2), Reply::Text("done")),
+    ]);
+    let mut run = Run::start_configured(plan, base.path(), json!({}), &|_, _| {});
+    run.finish();
+    let log = finished_log(&run, "probe");
+    let foreground = run.tool_results(Role::Parent, 2);
+
+    for output in [&log, &foreground] {
+        assert!(output.contains("found"), "{output}; {}", context(&run));
+        assert!(!output.contains("OPENED ../"), "{output}");
+        assert!(output.contains("READ-LOG"), "{output}");
+    }
+}
+
 #[test]
 #[serial]
 fn a_run_reconciles_processes_left_by_a_lost_supervisor() {

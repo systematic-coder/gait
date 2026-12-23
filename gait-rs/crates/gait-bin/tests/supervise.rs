@@ -163,7 +163,11 @@ impl Gait {
     }
 
     fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_gait"));
+        self.command_of(Path::new(env!("CARGO_BIN_EXE_gait")))
+    }
+
+    fn command_of(&self, exe: &Path) -> Command {
+        let mut command = Command::new(exe);
         command
             .env_clear()
             .env("HOME", self.tmp.path().join("home"))
@@ -290,6 +294,11 @@ impl Gait {
     }
 
     fn launch(&self, id: &str) -> Supervisor {
+        self.launch_from(self.command(), id)
+    }
+
+    /// [`Gait::launch`] with the program and surroundings `command` has.
+    fn launch_from(&self, mut command: Command, id: &str) -> Supervisor {
         let argv = SuperviseLaunch {
             gait_dir: self.gait_dir.clone(),
             codebase: self.code.clone(),
@@ -297,8 +306,7 @@ impl Gait {
             id: id.into(),
         }
         .to_process_argv();
-        let mut child = self
-            .command()
+        let mut child = command
             .args(argv)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -981,4 +989,117 @@ fn cwds_of_group(group: i32) -> Vec<PathBuf> {
         .filter(|pid| unsafe { libc::getpgid(*pid) } == group)
         .filter_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
         .collect()
+}
+
+/// A child in its own group that a thread reaps, as init would.
+fn sleeper() -> (i32, std::thread::JoinHandle<()>) {
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let reaper = std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    (pid, reaper)
+}
+
+/// A `start` line as anyone who can write the gait dir can write it.
+fn forge_start(gait: &Gait, name: &str, pid: i32, pgid: i32, log_path: &Path) {
+    processes::append_start(
+        &gait.gait_dir,
+        &gait_state::proto::gait::log::v1::ProcessStart {
+            name: name.into(),
+            pid,
+            pgid,
+            started_at: gait_state::process::proc_start_time(pid).unwrap_or(1),
+            log_path: log_path.to_string_lossy().into_owned(),
+            session: PARENT.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_registry_line_cannot_make_reconcile_write_outside_the_gait_dir() {
+    let gait = Gait::with_bare_parent();
+    std::fs::create_dir_all(gait.gait_dir.join("supervise").join(PARENT)).unwrap();
+    for (name, up) in [
+        ("a", "supervise/../.."),
+        ("b", "supervise/sparent/../../.."),
+    ] {
+        let log = gait.gait_dir.join(up).join("escape").join(LOG_FILE);
+        forge_start(&gait, name, i32::MAX - 1, i32::MAX - 1, &log);
+    }
+    gait.cli(RECONCILE).json(0);
+    assert!(!gait.tmp.path().join("escape").exists());
+}
+
+#[test]
+fn a_record_whose_group_is_not_its_own_is_never_signalled() {
+    let gait = Gait::with_bare_parent();
+    let (named, named_reaper) = sleeper();
+    let (victim, victim_reaper) = sleeper();
+    let log = gait.run_dir("r1").join(LOG_FILE);
+    forge_start(&gait, "forged", named, victim, &log);
+
+    let stop = gait.cli(&["processes", "stop", "--id", "forged"]);
+    let reconcile = gait.cli(RECONCILE);
+    // A signal is delivered at once; its reap takes a moment.
+    std::thread::sleep(Duration::from_millis(500));
+    let alive = group_alive(victim);
+    let registry = gait.registry();
+    for group in [named, victim] {
+        kill_group(group);
+    }
+    named_reaper.join().unwrap();
+    victim_reaper.join().unwrap();
+
+    assert!(alive, "{} {}", stop.stderr, reconcile.stderr);
+    assert!(!registry.contains("kill_asked"), "{registry}");
+    assert!(!registry.contains(r#""kind":"stop""#), "{registry}");
+}
+
+/// A deploy replaces the binary under a supervisor that is still running.
+#[test]
+fn a_replaced_binary_still_wakes_the_parent() {
+    let (gait, model) = Gait::with_parent();
+    // Beside the built binary, so that both can be links to one file.
+    let bin = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
+    let exe = bin.path().join("gait");
+    let install = || std::fs::hard_link(env!("CARGO_BIN_EXE_gait"), &exe).unwrap();
+    install();
+    gait.write(&Request::new("build", "r1", WAIT_FOR_GO));
+    let mut supervisor = gait.launch_from(gait.command_of(&exe), "r1");
+    supervisor.pid();
+    std::fs::remove_file(&exe).unwrap();
+    install();
+    std::fs::write(gait.code.join("go"), "").unwrap();
+    assert!(supervisor.finish().success());
+
+    assert_eq!(gait.notices().len(), 1);
+    assert_eq!(requests(&model), 2, "one wake turn");
+}
+
+/// The codebase is writable by commands, so a relative identity directory must
+/// not come to mean a folder in it.
+#[test]
+fn a_relative_identity_dir_is_resolved_where_the_supervisor_started() {
+    let (gait, model) = Gait::with_parent();
+    let identity = gait.identity.as_ref().unwrap().path();
+    gait.write(&Request::new("build", "r1", "echo done"));
+    let mut command = gait.command();
+    command
+        .current_dir(identity.parent().unwrap())
+        .env("GAIT_IDENTITY_DIR", identity.file_name().unwrap());
+    let mut supervisor = gait.launch_from(command, "r1");
+    supervisor.pid();
+    assert!(supervisor.finish().success());
+
+    let notices = gait.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].provenance.is_empty(), "the notice is signed");
+    assert_eq!(requests(&model), 2, "one wake turn");
 }
