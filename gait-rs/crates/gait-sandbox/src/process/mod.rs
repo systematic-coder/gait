@@ -2015,6 +2015,42 @@ mod linux {
         }
 
         #[test]
+        fn supervisor_survives_the_turns_teardown() {
+            for cgroup in [true, false] {
+                let Some(turn) = owner_for_mode(cgroup) else {
+                    continue;
+                };
+                let mut hand_cmd = Command::new("sleep");
+                hand_cmd.arg("30");
+                let mut hand = ChildCleanup(Some(turn.spawn_enrolled(hand_cmd).expect("hand")));
+                let mut supervisor_cmd = Command::new("sleep");
+                supervisor_cmd.arg("30");
+                let (supervisor, _) = turn.spawn_detached(supervisor_cmd).expect("supervisor");
+                let mut supervisor = ChildCleanup(Some(supervisor));
+                turn.kill_all().expect("teardown");
+                std::thread::sleep(Duration::from_millis(200));
+                assert!(
+                    hand.0
+                        .as_mut()
+                        .unwrap()
+                        .try_wait()
+                        .map_or(true, |s| s.is_some()),
+                    "cgroup={cgroup}: the turn's own process is killed"
+                );
+                assert!(
+                    supervisor
+                        .0
+                        .as_mut()
+                        .unwrap()
+                        .try_wait()
+                        .expect("wait")
+                        .is_none(),
+                    "cgroup={cgroup}: the detached one is not"
+                );
+            }
+        }
+
+        #[test]
         fn spawn_enrolled_places_the_process_in_the_group_without_a_flag() {
             let Some(owner) = owner_for_mode(true) else {
                 return;

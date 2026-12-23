@@ -1424,3 +1424,21 @@ async fn telemetry_env_at_the_exit_hook_and_the_detached_command() {
         assert!(hook_saw.contains("--exit 3"), "got: {hook_saw}");
     }
 }
+
+#[tokio::test]
+async fn a_shell_run_in_process_refuses_a_detached_command() {
+    let dir = TempDir::new().unwrap();
+    let tool = make_tool(&dir);
+    let result = tool
+        .execute(
+            serde_json::json!({
+                "cmd": "echo ran > marker",
+                "reason": "process test",
+                "detached": true
+            }),
+            &crate::Recorder::detached(),
+        )
+        .await;
+    assert!(result.is_err(), "{result:?}");
+    assert!(!dir.path().join("marker").exists());
+}

@@ -2695,4 +2695,238 @@ mod tests {
             "{err:#}"
         );
     }
+
+    /// Stands in for the gait binary: keeps what the spine hands a foreground
+    /// hand, and refuses every supervisor, whose records the spine has already
+    /// written by then.
+    #[cfg(target_os = "linux")]
+    fn recording_exe(dir: &Path) -> std::path::PathBuf {
+        let exe = dir.join("gait");
+        let script = "#!/bin/sh\nd=$(dirname \"$0\")\n\
+            if [ \"$1\" = __run-tool ]; then printf '%s\\n' \"$@\" > \"$d/hand.argv\"; cat > \"$d/hand.impulse\"\n\
+            else : > \"$d/supervised\"; echo '{\"error\":\"fake supervisor\"}'; fi\n";
+        // A child writes it, so no thread here holds it open when it is run.
+        let status = std::process::Command::new("sh")
+            .args([
+                "-c",
+                "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"",
+                "sh",
+                script,
+            ])
+            .arg(&exe)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        exe
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn shell_call(
+        ws: &Path,
+        session: &str,
+        exe: &Path,
+        cfg: &crate::config::SandboxConfig,
+        args: serde_json::Value,
+    ) -> Feedback {
+        let impulse = Impulse {
+            tool: "shell".into(),
+            args: Some(serde_json::from_value(args).unwrap()),
+            requested: None,
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: ProtoOutputCaptureMode::Spool as i32,
+            output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                as i32,
+        };
+        run_tool_as_spine(
+            impulse,
+            cfg,
+            ws,
+            ws,
+            session,
+            true,
+            exe,
+            crate::process::establish(None),
+            None,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    fn supervise_dirs(ws: &Path, session: &str) -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(ws.join("supervise").join(session))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.path())
+            .collect()
+    }
+
+    /// The scope with the parts that are new on every call blanked.
+    #[cfg(target_os = "linux")]
+    fn comparable(impulse: &Impulse) -> Scope {
+        let blank = |path: &String| {
+            let mut previous = "";
+            path.split('/')
+                .map(|part| {
+                    let id = part.len() >= 32 || previous == "tools";
+                    previous = part;
+                    if id {
+                        "*"
+                    } else {
+                        part
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("/")
+        };
+        let mut scope = impulse.requested.clone().unwrap();
+        scope.readable = scope.readable.iter().map(blank).collect();
+        scope.writable = scope.writable.iter().map(blank).collect();
+        scope
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn detached_and_foreground_scopes_are_identical() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let outside = tempfile::TempDir::new().unwrap();
+        let granted = |grants: &[&str]| {
+            serde_json::json!({
+                "network": "*",
+                "shell_whitelist": [{"pattern": "echo *", "grants": grants}],
+            })
+        };
+        let cases = [
+            ("default", serde_json::json!({}), "echo a", false),
+            (
+                "network in config only",
+                serde_json::json!({"network": "*"}),
+                "echo a",
+                false,
+            ),
+            (
+                "network override off",
+                serde_json::json!({"network": "*", "tools": {"shell": {"network": false}}}),
+                "echo a",
+                false,
+            ),
+            (
+                "network override on",
+                serde_json::json!({"network": "*", "tools": {"shell": {"network": true}}}),
+                "echo a",
+                false,
+            ),
+            (
+                "writes override off",
+                serde_json::json!({"tools": {"shell": {"writes": false}}}),
+                "echo a",
+                false,
+            ),
+            ("network grant", granted(&["network"]), "echo a", false),
+            (
+                "grant and a pipe",
+                granted(&["network"]),
+                "echo a | cat",
+                false,
+            ),
+            ("unsandbox grant", granted(&["unsandbox"]), "echo a", false),
+            (
+                "sockets and bind",
+                granted(&["sockets", "bind"]),
+                "echo a",
+                false,
+            ),
+            ("session unlock", serde_json::json!({}), "echo a", true),
+        ];
+        for (case, cfg, cmd, unlock) in cases {
+            let cfg: crate::config::SandboxConfig = serde_json::from_value(cfg).unwrap();
+            let ws = tempfile::TempDir::new().unwrap();
+            let bin = tempfile::TempDir::new().unwrap();
+            let exe = recording_exe(bin.path());
+            let session = "sess-same-scope";
+            std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session))
+                .unwrap();
+            if unlock {
+                seed_shell_unlock(
+                    ws.path(),
+                    session,
+                    outside.path(),
+                    "write",
+                    UnlockScope::Session,
+                );
+            }
+
+            let args = serde_json::json!({"cmd": cmd, "reason": "scope"});
+            shell_call(ws.path(), session, &exe, &cfg, args).await;
+            // A string, as a model that quotes its booleans sends it.
+            let args = serde_json::json!({"cmd": cmd, "reason": "scope", "detached": "true"});
+            shell_call(ws.path(), session, &exe, &cfg, args).await;
+
+            let hand = Impulse::decode(
+                std::fs::read(bin.path().join("hand.impulse"))
+                    .unwrap()
+                    .as_slice(),
+            )
+            .unwrap();
+            let argv = std::fs::read_to_string(bin.path().join("hand.argv")).unwrap();
+            let flag = |name: &str| argv.lines().skip_while(|l| *l != name).nth(1) == Some("true");
+            let runs = supervise_dirs(ws.path(), session);
+            assert_eq!(runs.len(), 1, "{case}: one request record");
+            let detached = Impulse::decode(
+                std::fs::read(runs[0].join(crate::session::supervise_dir::IMPULSE_FILE))
+                    .unwrap()
+                    .as_slice(),
+            )
+            .unwrap();
+            let request: crate::session::supervise_dir::SuperviseRequest = serde_json::from_slice(
+                &std::fs::read(runs[0].join(crate::session::supervise_dir::REQUEST_FILE)).unwrap(),
+            )
+            .unwrap();
+
+            assert_eq!(comparable(&detached), comparable(&hand), "{case}");
+            assert_eq!(request.seal, flag("--seal"), "{case}");
+            assert_eq!(request.unix_connect, flag("--unix-connect"), "{case}");
+            assert_eq!(
+                detached.shell_whitelist_patterns, hand.shell_whitelist_patterns,
+                "{case}"
+            );
+            let tmpdir = request.tmpdir.to_string_lossy().into_owned();
+            let scope = detached.requested.unwrap();
+            assert!(scope.readable.contains(&tmpdir), "{case}: {scope:?}");
+            assert!(scope.writable.contains(&tmpdir), "{case}: {scope:?}");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_detached_call_with_a_bad_or_taken_name_starts_no_supervisor() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "sess-names";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        crate::session::processes::append_start(
+            ws.path(),
+            &crate::proto::gait::log::v1::ProcessStart {
+                name: "taken".into(),
+                pid: std::process::id() as i32,
+                started_at: 1,
+                session: session.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let cfg = crate::config::SandboxConfig::default();
+
+        for name in ["../x", ".x", "a/b", "taken"] {
+            let args = serde_json::json!({
+                "cmd": "echo a", "reason": "name", "detached": true, "name": name
+            });
+            let feedback = shell_call(ws.path(), session, &exe, &cfg, args).await;
+            assert_eq!(shell_exit_code(&feedback), 1.0, "{name}: {feedback:?}");
+        }
+        assert!(!bin.path().join("supervised").exists());
+        assert!(supervise_dirs(ws.path(), session).is_empty());
+    }
 }

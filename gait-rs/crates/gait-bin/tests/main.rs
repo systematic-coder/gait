@@ -13,6 +13,7 @@ mod config;
 mod config_strict_hand;
 mod detached_hand;
 mod detached_run;
+mod detached_shell_rule;
 mod exit_codes;
 mod failed_tool_hand;
 mod gait_dir_floor;

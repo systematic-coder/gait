@@ -207,7 +207,7 @@ pub(super) struct Run {
     pub(super) child: Child,
     pub(super) stderr: PathBuf,
     pub(super) model: FakeModel,
-    _identity: TempIdentityDir,
+    pub(super) identity: TempIdentityDir,
     recorded: Arc<Mutex<Vec<i32>>>,
     pub(super) dirs_before: HashSet<OsString>,
 }
@@ -229,9 +229,21 @@ impl Run {
             None,
             &[],
             None,
-            Some(serde_json::json!({"writable": [base.to_str().unwrap()]})),
+            Some(serde_json::json!({"sandbox": {"writable": [base.to_str().unwrap()]}})),
             &[],
+            None,
         )
+    }
+
+    /// A run inside `base` whose `gait.jsonc` also carries the top-level keys of
+    /// `extra`. `seed` sees the run's gait dir and code dir before gait starts.
+    pub(super) fn start_configured(
+        plan: HashMap<(Role, usize), Reply>,
+        base: &Path,
+        extra: serde_json::Value,
+        seed: &dyn Fn(&Path, &Path),
+    ) -> Self {
+        Self::construct_full(base, plan, None, &[], None, Some(extra), &[], Some(seed))
     }
 
     /// [`Run::start_writable_base`] with `dirs` (relative to the gait dir) created
@@ -247,8 +259,9 @@ impl Run {
             None,
             &[],
             None,
-            Some(serde_json::json!({"writable": [base.to_str().unwrap()]})),
+            Some(serde_json::json!({"sandbox": {"writable": [base.to_str().unwrap()]}})),
             dirs,
+            None,
         )
     }
 
@@ -284,7 +297,7 @@ impl Run {
         extra_args: &[&str],
         config: Option<(&str, &str)>,
     ) -> Self {
-        Self::construct_full(base, plan, brain_exe, extra_args, config, None, &[])
+        Self::construct_full(base, plan, brain_exe, extra_args, config, None, &[], None)
     }
 
     fn construct_full(
@@ -293,8 +306,9 @@ impl Run {
         brain_exe: Option<&Path>,
         extra_args: &[&str],
         config: Option<(&str, &str)>,
-        sandbox: Option<serde_json::Value>,
+        extra: Option<serde_json::Value>,
         dirs: &[&str],
+        seed: Option<&dyn Fn(&Path, &Path)>,
     ) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
         let home = tmp.path().join("home");
@@ -346,10 +360,12 @@ impl Run {
             .unwrap()
             .success());
         fs::write(gd.join("gait.jsonc"), providers_config(model.port)).unwrap();
-        if let Some(sandbox) = sandbox {
+        if let Some(extra) = extra {
             let mut cfg: serde_json::Value =
                 serde_json::from_str(&providers_config(model.port)).unwrap();
-            cfg["sandbox"] = sandbox;
+            for (key, value) in extra.as_object().unwrap() {
+                cfg[key.as_str()] = value.clone();
+            }
             fs::write(gd.join("gait.jsonc"), cfg.to_string()).unwrap();
         }
         if let Some((key, value)) = config {
@@ -391,6 +407,9 @@ impl Run {
         for dir in dirs {
             fs::create_dir_all(gd.join(dir)).unwrap();
         }
+        if let Some(seed) = seed {
+            seed(&gd, &code);
+        }
         let stderr = tmp.path().join("stderr");
         let stdout = tmp.path().join("stdout");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gait"));
@@ -422,7 +441,7 @@ impl Run {
             child,
             stderr,
             model,
-            _identity: identity,
+            identity,
             recorded: Arc::new(Mutex::new(Vec::new())),
             dirs_before,
         }
