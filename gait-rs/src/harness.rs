@@ -32,7 +32,7 @@ pub struct NativeHarnessBackend {
     /// instead of writing directly to disk (required when brain is sealed).
     notify_tx: Option<tokio::sync::mpsc::UnboundedSender<NotifyPayload>>,
     /// Agent identity that signs the parent notification. `None` makes
-    /// `notify_parent` return `NoParent`.
+    /// `notify_parent` fail.
     identity: Option<std::sync::Arc<gait_identity::IdentityContext>>,
 }
 
@@ -115,6 +115,11 @@ impl HarnessBackend for NativeHarnessBackend {
                             crate::err_line!(
                                 "[harness] notify: parent session {} not found",
                                 target_session
+                            );
+                        }
+                        crate::session::completion::NotifyOutcome::Failed(why) => {
+                            crate::err_line!(
+                                "[harness] notify: parent session {target_session}: {why}"
                             );
                         }
                     }

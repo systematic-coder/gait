@@ -8,7 +8,7 @@
 //! `is_alive()` double-checks liveness *and* identity (start-time) to avoid
 //! sending signals to a pid-recycled stranger.
 
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::Path;
 
@@ -141,10 +141,8 @@ fn ensure_migrated(gait_dir: &Path) -> io::Result<()> {
 /// registered in the gait-dir registry.  Note: this check is advisory (TOCTOU
 /// window between the read and the write); for a CLI tool that is acceptable.
 pub fn append_start(gait_dir: &Path, rec: &pb::ProcessStart) -> io::Result<()> {
-    ensure_migrated(gait_dir)?;
-    // Check for duplicate name among currently-active records.
-    let existing = active(gait_dir)?;
-    if existing.iter().any(|r| r.name == rec.name) {
+    let mut f = lock_registry(gait_dir)?;
+    if read_active(&f)?.iter().any(|r| r.name == rec.name) {
         return Err(io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!(
@@ -153,19 +151,53 @@ pub fn append_start(gait_dir: &Path, rec: &pb::ProcessStart) -> io::Result<()> {
             ),
         ));
     }
-    append_line(gait_dir, &Line::Start(rec.clone()))
+    write_line(&mut f, &Line::Start(rec.clone()))
+}
+
+/// Append a `stop` for the run of `name` started at `started_at`, unless that
+/// run already has one.
+pub(crate) fn append_stop_if_open(
+    gait_dir: &Path,
+    name: &str,
+    started_at: u64,
+    exit_code: i32,
+) -> io::Result<()> {
+    let mut f = lock_registry(gait_dir)?;
+    let open = read_active(&f)?
+        .iter()
+        .any(|r| r.name == name && r.started_at == started_at);
+    if !open {
+        return Ok(());
+    }
+    let stop = pb::ProcessStop {
+        name: name.to_owned(),
+        exit_code,
+    };
+    write_line(&mut f, &Line::Stop(stop))
 }
 
 fn append_line(gait_dir: &Path, line: &Line) -> io::Result<()> {
+    write_line(&mut lock_registry(gait_dir)?, line)
+}
+
+/// The registry opened to read and append, under its exclusive lock, which is
+/// released when the file is closed.
+fn lock_registry(gait_dir: &Path) -> io::Result<File> {
     ensure_migrated(gait_dir)?;
     let path = gait_dir.join(REGISTRY_FILE);
-    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    let f = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)?;
     f.lock_exclusive()?;
+    Ok(f)
+}
+
+fn write_line(f: &mut File, line: &Line) -> io::Result<()> {
     let line =
         serde_json::to_string(line).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    writeln!(f, "{}", line)?;
-    f.unlock()?;
-    Ok(())
+    writeln!(f, "{}", line)
 }
 
 /// Append a `ProcessStop` entry to `<gait_dir>/processes.jsonl`.
@@ -274,9 +306,14 @@ pub fn active(gait_dir: &Path) -> io::Result<Vec<pb::ProcessStart>> {
     }
     let f = OpenOptions::new().read(true).open(&path)?;
     f.lock_shared()?;
-    let reader = BufReader::new(&f);
+    let records = read_active(&f)?;
+    f.unlock()?;
+    Ok(records)
+}
+
+fn read_active(f: &File) -> io::Result<Vec<pb::ProcessStart>> {
     let mut records: Vec<pb::ProcessStart> = Vec::new();
-    for line in reader.lines() {
+    for line in BufReader::new(f).lines() {
         let line = line?;
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -299,7 +336,6 @@ pub fn active(gait_dir: &Path) -> io::Result<Vec<pb::ProcessStart>> {
             }
         }
     }
-    f.unlock()?;
     Ok(records)
 }
 
@@ -350,6 +386,9 @@ pub fn history(gait_dir: &Path) -> io::Result<Vec<(pb::ProcessStart, Option<i32>
     Ok(records)
 }
 
+/// The exit code recorded for a process that ended with no one to see how.
+pub const EXIT_UNKNOWN: i32 = i32::MIN;
+
 /// Classify a process's exit code into a human status.
 ///
 /// A clean exit (code `0`, including the sentinel `0` recorded by a manual
@@ -363,7 +402,9 @@ pub fn history(gait_dir: &Path) -> io::Result<Vec<(pb::ProcessStart, Option<i32>
 /// (`turn::completion_poll`) and `gait processes list --all` — agrees on one
 /// meaning instead of each re-deriving the same 124/negative rule.
 pub fn classify_exit(exit_code: i32) -> &'static str {
-    if exit_code == 124 || exit_code < 0 {
+    if exit_code == EXIT_UNKNOWN {
+        "ended, exit unknown"
+    } else if exit_code == 124 || exit_code < 0 {
         "killed"
     } else {
         "done"

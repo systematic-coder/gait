@@ -46,6 +46,19 @@ fn cancellation_text(sig: &pb::CancellationSignal) -> String {
     }
 }
 
+/// The words for how a process ended. The event's status has no value for an
+/// unknown exit, so the exit code carries it.
+fn process_status_words(du: &pb::ProcessUpdate) -> &'static str {
+    match pb::ProcessStatus::try_from(du.status) {
+        Ok(pb::ProcessStatus::Done) => "done",
+        Ok(pb::ProcessStatus::Killed) => "killed",
+        _ if du.exit_code == crate::session::processes::EXIT_UNKNOWN => {
+            crate::session::processes::classify_exit(du.exit_code)
+        }
+        _ => "unspecified",
+    }
+}
+
 fn clarify_kind_str(k: i32) -> &'static str {
     match ClarifyKind::try_from(k).unwrap_or(ClarifyKind::Unspecified) {
         ClarifyKind::Is => "is",
@@ -587,13 +600,7 @@ impl MessagesState {
     }
 
     fn push_process_update(&mut self, du: &pb::ProcessUpdate, id: &str) {
-        let status = pb::ProcessStatus::try_from(du.status)
-            .map(|s| match s {
-                pb::ProcessStatus::Done => "done",
-                pb::ProcessStatus::Killed => "killed",
-                pb::ProcessStatus::Unspecified => "unspecified",
-            })
-            .unwrap_or("unspecified");
+        let status = process_status_words(du);
         let content = format!(
             "[process:{}] {} — exit {} — log: {}",
             du.name, status, du.exit_code, du.log_path
@@ -1004,13 +1011,7 @@ impl Projection for ActiveRawMessages {
                 // with no provenance at all is unverified too.
                 let unverified =
                     ev.provenance.is_empty() || self.is_unverifiable_signed(ev, &st.session_id);
-                let status = pb::ProcessStatus::try_from(du.status)
-                    .map(|s| match s {
-                        pb::ProcessStatus::Done => "done",
-                        pb::ProcessStatus::Killed => "killed",
-                        pb::ProcessStatus::Unspecified => "unspecified",
-                    })
-                    .unwrap_or("unspecified");
+                let status = process_status_words(du);
                 let label = if unverified { " [unverified]" } else { "" };
                 let content = format!(
                     "[process:{}]{} {} — exit {} — log: {}",

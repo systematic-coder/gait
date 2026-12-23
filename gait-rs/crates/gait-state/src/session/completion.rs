@@ -17,7 +17,10 @@
 use std::path::{Path, PathBuf};
 
 use crate::git::{build_trace_message, TraceTrailers};
+use crate::proto::gait::log::v1 as pb;
 use crate::proto::gait::log::v1::event::Body;
+use crate::session::process_machine::State;
+use crate::session::processes::{self, NotifiedOutcome};
 
 /// Pure-data wake intent returned by [`notify_parent`] on the `Woke` path.
 /// The state layer builds this; the *engine* caller turns it into a
@@ -56,8 +59,11 @@ pub enum NotifyOutcome {
     Woke(WakeRequest),
     /// A turn holds the session lock; do nothing (Part 2's poll will surface).
     ParentBusy,
-    /// The parent session directory does not exist (unrecoverable: skip).
+    /// The parent session is not there (unrecoverable: skip).
     NoParent,
+    /// Nothing was written, for a reason that says nothing about the parent:
+    /// no identity to sign with, an I/O error, a failed append. Try again.
+    Failed(String),
     /// The completion has already been surfaced for this parent (dedup hit);
     /// no write, no wake — caller may treat as success.
     AlreadySurfaced,
@@ -99,8 +105,7 @@ pub fn notify_parent(
     now: &dyn Fn() -> i64,
 ) -> NotifyOutcome {
     let Some(ctx) = ctx else {
-        crate::err_line!("[gait] notify_parent: no agent identity configured");
-        return NotifyOutcome::NoParent;
+        return NotifyOutcome::Failed("no agent identity configured".into());
     };
     notify(gait_dir, repos, parent_session, c, Some((ctx, now)))
 }
@@ -117,6 +122,73 @@ pub fn notify_parent_unsigned(
     notify(gait_dir, repos, parent_session, c, None)
 }
 
+/// The completion for the ended run `rec`.
+pub fn process_completion(rec: &pb::ProcessStart, exit_code: i32) -> Completion {
+    let idempotency_key = processes::process_id(&rec.name, rec.started_at);
+    Completion {
+        payload: crate::proto::events::with_process_trace(
+            crate::proto::events::process_update(
+                rec.name.clone(),
+                exit_code,
+                processes::classify_exit(exit_code),
+                rec.log_path.clone(),
+                idempotency_key.clone(),
+            ),
+            rec,
+        ),
+        idempotency_key,
+    }
+}
+
+/// Send the notice for the ended process `id` to its parent, and record
+/// `notified` once nothing more has to be sent. The notice is signed by
+/// `signer`; pass `None` only when no identity is configured. The caller holds
+/// the process's lock. On `Woke` the caller spawns the wake.
+pub fn deliver_notice(
+    gait_dir: &Path,
+    repos: &crate::git::Repos,
+    id: &str,
+    signer: Option<(&gait_identity::IdentityContext, &dyn Fn() -> i64)>,
+) -> NotifyOutcome {
+    let runs = match processes::state_of(gait_dir) {
+        Ok(runs) => runs,
+        Err(e) => return NotifyOutcome::Failed(format!("read the process registry: {e}")),
+    };
+    let Some((rec, state, exit)) = runs
+        .into_iter()
+        .rev()
+        .find(|run| processes::process_id(&run.0.name, run.0.started_at) == id)
+    else {
+        return NotifyOutcome::Failed(format!("no process {id} in the registry"));
+    };
+    let exit = match (state, exit) {
+        (State::Closed(_), _) => return NotifyOutcome::AlreadySurfaced,
+        (State::Ended(_), Some(exit)) => exit,
+        _ => return NotifyOutcome::Failed(format!("process {id} has not ended")),
+    };
+    let outcome = if rec.session.is_empty() {
+        NotifyOutcome::NoParent
+    } else {
+        let completion = process_completion(&rec, exit);
+        notify(gait_dir, repos, &rec.session, &completion, signer)
+    };
+    let noted = match outcome {
+        NotifyOutcome::Woke(_) | NotifyOutcome::AlreadySurfaced => NotifiedOutcome::Sent,
+        NotifyOutcome::NoParent => NotifiedOutcome::NoParent,
+        NotifyOutcome::ParentBusy | NotifyOutcome::Failed(_) => return outcome,
+    };
+    if let Err(e) = processes::append_notified(gait_dir, id, noted) {
+        let why = format!("record the notice for {id}: {e}");
+        // The notice is written, so the wake must still happen; the next
+        // delivery finds it in the log and records it.
+        if !matches!(outcome, NotifyOutcome::Woke(_)) {
+            return NotifyOutcome::Failed(why);
+        }
+        crate::err_line!("[gait] deliver_notice: {why}");
+    }
+    outcome
+}
+
 fn notify(
     gait_dir: &Path,
     repos: &crate::git::Repos,
@@ -128,30 +200,46 @@ fn notify(
     if !target_dir.exists() {
         return NotifyOutcome::NoParent;
     }
+    let tx_path = crate::session::live::log_path(gait_dir, parent_session);
+    let surfaced = || {
+        crate::proto::wire::read_events(&tx_path)
+            .map(|events| events.iter().any(|ev| c.matches(ev)))
+    };
     // One-shot lock acquire — the lock IS the "is a turn running?" check.
     let lock = match crate::session::SessionLock::acquire(&target_dir) {
         Ok(l) => l,
         Err(e) if e.is::<crate::session::lock::AlreadyRunning>() => {
-            return NotifyOutcome::ParentBusy
+            // The running turn may have recorded it already. A read that
+            // races its writer fails and counts as not yet.
+            return match surfaced() {
+                Ok(true) => NotifyOutcome::AlreadySurfaced,
+                _ => NotifyOutcome::ParentBusy,
+            };
         }
-        Err(_) => return NotifyOutcome::NoParent, // unexpected I/O — leave registry as fallback
+        Err(e) => {
+            return match e.downcast_ref::<std::io::Error>() {
+                Some(io) if io.kind() == std::io::ErrorKind::NotFound => NotifyOutcome::NoParent,
+                _ => NotifyOutcome::Failed(format!("lock the parent session: {e}")),
+            }
+        }
     };
     // Dedup: if the parent's log already has a matching *_update for this
     // completion, drop the lock and report it. Lets the caller be sure
     // notify_parent is safe to call speculatively (Part 2's post-drop scan
     // and final-drain coexist).
-    let tx_path = crate::session::live::log_path(gait_dir, parent_session);
     // Unlike the old flat log.jsonl (a sibling of the always-present worktree
     // root), the nested sessions/<id>/ directory may not exist yet — wire::append
     // opens the file directly with no create_dir_all of its own (see
     // gait-proto's write_to_transcript). Ensure it exists before appending.
     if let Some(parent) = tx_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    if let Ok(events) = crate::proto::wire::read_events(&tx_path) {
-        if events.iter().any(|ev| c.matches(ev)) {
-            return NotifyOutcome::AlreadySurfaced;
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return NotifyOutcome::Failed(format!("create {}: {e}", parent.display()));
         }
+    }
+    match surfaced() {
+        Ok(true) => return NotifyOutcome::AlreadySurfaced,
+        Ok(false) => {}
+        Err(e) => return NotifyOutcome::Failed(format!("read {}: {e}", tx_path.display())),
     }
     // Append the *_update event + commit. We hold the lock, so writing
     // directly via `wire::append` is the legal path (NOT SessionLog::open,
@@ -167,11 +255,7 @@ fn notify(
         None => crate::proto::wire::append(&tx_path, c.body()).map(|_| ()),
     };
     if let Err(e) = appended {
-        // Log the append failure as a diagnostic warn — silently dropping
-        // would leave the caller with no signal that the completion was lost.
-        crate::err_line!("[gait] notify_parent: append to {tx_path:?} failed: {e}");
-        let _ = repos;
-        return NotifyOutcome::NoParent;
+        return NotifyOutcome::Failed(format!("append to {}: {e}", tx_path.display()));
     }
     let (subagent_session, status) = {
         use crate::proto::gait::log::v1::{event, payload, AgentStatus};
@@ -623,6 +707,26 @@ mod tests {
         );
         let raw = std::fs::read_to_string(gd.path().join("processes.jsonl")).unwrap();
         assert_eq!(raw.matches("notified").count(), 1, "{raw}");
+    }
+
+
+    #[test]
+    fn the_notice_of_an_unknown_exit_says_so() {
+        let rec = crate::proto::gait::log::v1::ProcessStart {
+            name: "old".into(),
+            ..Default::default()
+        };
+        let body = process_completion(&rec, crate::session::processes::EXIT_UNKNOWN).body();
+        let events = [crate::proto::envelope::mint(
+            body,
+            None,
+            crate::proto::envelope::EventScope::Session,
+        )];
+        let messages = crate::session::retrace::messages(&events).unwrap();
+        assert!(
+            format!("{messages:?}").contains("ended, exit unknown"),
+            "{messages:?}"
+        );
     }
 
 }

@@ -82,6 +82,8 @@ pub(crate) fn notify_outcome(
         crate::session::completion::NotifyOutcome::ParentBusy => N::Busy,
         crate::session::completion::NotifyOutcome::AlreadySurfaced => N::AlreadySurfaced,
         crate::session::completion::NotifyOutcome::NoParent => N::NoParent,
+        // The event schema has no value for a notice that failed.
+        crate::session::completion::NotifyOutcome::Failed(_) => N::Unspecified,
     }
 }
 
@@ -102,8 +104,8 @@ pub(crate) fn emit_agent_reported(
         parent_session_id: parent_session_id.to_string(),
         child_session_id: child_session_id.to_string(),
         status: status.to_string(),
-        // Only a `Woke` outcome wrote (and signed) an event; the other three
-        // wrote nothing.
+        // Only a `Woke` outcome wrote (and signed) an event; the others wrote
+        // nothing.
         signed: matches!(outcome, crate::session::completion::NotifyOutcome::Woke(_)),
         outcome: notify_outcome(outcome.clone()) as i32,
     });
@@ -1149,6 +1151,15 @@ async fn relay_brain_turn_inner(
                     }
                     crate::session::completion::NotifyOutcome::ParentBusy => {}
                     crate::session::completion::NotifyOutcome::AlreadySurfaced => {}
+                    crate::session::completion::NotifyOutcome::Failed(why) => {
+                        #[allow(clippy::print_stderr)]
+                        // tracked debt: as for the arm below
+                        {
+                            crate::err_line!(
+                                "[spine] warning: notify of parent session {target_session} failed: {why}"
+                            );
+                        }
+                    }
                     crate::session::completion::NotifyOutcome::NoParent => {
                         #[allow(clippy::print_stderr)]
                         // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
@@ -1895,6 +1906,7 @@ mod telemetry_tests {
             (NotifyOutcome::ParentBusy, N::Busy),
             (NotifyOutcome::AlreadySurfaced, N::AlreadySurfaced),
             (NotifyOutcome::NoParent, N::NoParent),
+            (NotifyOutcome::Failed("io".into()), N::Unspecified),
         ];
         for (input, expected) in cases {
             assert_eq!(notify_outcome(input), expected);
@@ -1918,6 +1930,7 @@ mod telemetry_tests {
             (NotifyOutcome::ParentBusy, N::Busy, false),
             (NotifyOutcome::AlreadySurfaced, N::AlreadySurfaced, false),
             (NotifyOutcome::NoParent, N::NoParent, false),
+            (NotifyOutcome::Failed("io".into()), N::Unspecified, false),
         ];
         for (index, (outcome, expected, signed)) in cases.into_iter().enumerate() {
             let id = format!("report-test-{}-{index}", std::process::id());
