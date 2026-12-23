@@ -16,13 +16,27 @@ pub use gait_types::{config, diagnostic, sandbox_grant, types};
 pub mod embed;
 pub mod launch;
 
-/// The environment a hand or a shell command inherits (everything else is
-/// cleared). `TRACEPARENT` and `BAGGAGE` carry the trace; the OTLP endpoint,
-/// protocol and resource attributes let a command export its own spans to the
-/// same collector. `OTEL_EXPORTER_OTLP_HEADERS` is left out on purpose: it can
-/// carry auth tokens.
+/// The telemetry settings gait's own processes export with. A command the model
+/// starts does not get them: it would report into the collector as the service
+/// (a project's tests did). A command that wants to export names its own.
+pub(crate) const GAIT_TELEMETRY_ENV: [&str; 3] = [
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+    "OTEL_EXPORTER_OTLP_PROTOCOL",
+    "OTEL_RESOURCE_ATTRIBUTES",
+];
+
+/// The environment a command the model starts inherits.
+pub(crate) fn env_passes_to_model_commands(key: &str) -> bool {
+    env_passes_to_children(key) && !GAIT_TELEMETRY_ENV.contains(&key)
+}
+
+/// The environment a child gait process (a hand, the exit hook) inherits
+/// (everything else is cleared). `TRACEPARENT` and `BAGGAGE` carry the trace;
+/// [`GAIT_TELEMETRY_ENV`] lets the child export its spans.
+/// `OTEL_EXPORTER_OTLP_HEADERS` is left out on purpose: it can carry auth
+/// tokens.
 pub(crate) fn env_passes_to_children(key: &str) -> bool {
-    matches!(
+    GAIT_TELEMETRY_ENV.contains(&key) || matches!(
         key,
         "PATH"
             | "HOME"
@@ -34,9 +48,6 @@ pub(crate) fn env_passes_to_children(key: &str) -> bool {
             | "TMPDIR"
             | "TRACEPARENT"
             | "BAGGAGE"
-            | "OTEL_EXPORTER_OTLP_ENDPOINT"
-            | "OTEL_EXPORTER_OTLP_PROTOCOL"
-            | "OTEL_RESOURCE_ATTRIBUTES"
             // per-call phase timing (debug aid): spine → hand
             | "GAIT_TOOL_TIMING"
     )

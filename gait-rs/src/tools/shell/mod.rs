@@ -286,7 +286,7 @@ impl Tool for ShellTool {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_children(k)))
+            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_model_commands(k)))
             // Suppress colour output: programs check TERM and NO_COLOR before emitting ANSI.
             .env("TERM", "dumb")
             .env("NO_COLOR", "1");
@@ -488,7 +488,7 @@ impl ShellTool {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_children(k)))
+            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_model_commands(k)))
             .env("TERM", "dumb")
             .env("NO_COLOR", "1");
         crate::process::scope::configure_own_group(&mut cmd);

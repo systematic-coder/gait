@@ -390,7 +390,9 @@ impl ProcessExitLaunch {
         ]
     }
 
-    /// The `sh -c` fragment for the detached-process wrapper: runs `user_cmd`,
+    /// The `sh -c` fragment for the detached-process wrapper: runs `user_cmd`
+    /// in a subshell without gait's telemetry settings (so an `exit` in it
+    /// still reaches the hook),
     /// captures its exit code, then fires `__process-exit` with the quoted
     /// argv from [`Self::to_argv_prefix`] plus `--exit $__ec`. Every
     /// interpolated value (not the flag names) is routed through
@@ -409,7 +411,8 @@ impl ProcessExitLaunch {
             argv_str.push(' ');
         }
         format!(
-            "{user}\n__ec=$?\n{exe} __process-exit {argv}--exit $__ec\n",
+            "(unset {unset}\n{user}\n)\n__ec=$?\n{exe} __process-exit {argv}--exit $__ec\n",
+            unset = crate::GAIT_TELEMETRY_ENV.join(" "),
             user = user_cmd,
             exe = shell_quote(exe),
             argv = argv_str,
@@ -720,7 +723,8 @@ mod tests {
         assert!(fragment.contains(r"'it'\''s-a-process'"));
         assert!(fragment.contains("__process-exit --gait-dir"));
         assert!(fragment.contains("--exit $__ec"));
-        assert!(fragment.starts_with("echo hi\n__ec=$?\n"));
+        assert!(fragment.starts_with("(unset OTEL_"));
+        assert!(fragment.contains("\necho hi\n)\n__ec=$?\n"));
 
         // Round-trip through an actual shell: the quoted values must survive
         // word-splitting when `sh -c` re-tokenizes the fragment. We can't
@@ -730,8 +734,8 @@ mod tests {
         // values byte-for-byte.
         let quoted_only = fragment
             .lines()
-            .nth(2)
-            .expect("third line is the __process-exit invocation");
+            .nth(4)
+            .expect("fifth line is the __process-exit invocation");
         // Strip the leading `<exe> __process-exit ` and trailing `--exit $__ec`.
         let inner = quoted_only
             .trim_start_matches("'/usr/local/bin/gait' __process-exit ")
@@ -766,7 +770,7 @@ mod tests {
             name: "t".to_string(),
         };
         let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi");
-        let expected = "echo hi\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
+        let expected = "(unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OTEL_RESOURCE_ATTRIBUTES\necho hi\n)\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
         assert_eq!(fragment, expected);
     }
 }
