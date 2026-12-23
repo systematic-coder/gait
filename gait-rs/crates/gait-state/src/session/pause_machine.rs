@@ -772,7 +772,7 @@ mod tests {
     #[test]
     fn every_prefix_of_every_recorded_log_has_its_recorded_state() {
         let fixtures =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/logs");
+            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/logs");
         let table = recorded_state_table();
         let mut seen = 0;
         for (name, transitions) in table {
@@ -826,7 +826,7 @@ mod tests {
             return;
         }
         let fixtures =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/logs");
+            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/logs");
         let logs: &[(&str, Vec<pb::event::Body>)] = &[
             (
                 "built-clarify-pause",

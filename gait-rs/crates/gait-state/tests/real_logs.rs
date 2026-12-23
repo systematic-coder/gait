@@ -7,7 +7,7 @@ use gait_state::session::retrace::{active_agent, active_mutations, messages, Age
 use std::path::PathBuf;
 
 fn logs_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/logs")
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/logs")
 }
 
 fn shape(events: &[gait_state::gait::log::v1::Event]) -> String {

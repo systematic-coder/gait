@@ -77,7 +77,7 @@ fn scan(dir: &Path, out: &mut String) {
 
 #[test]
 fn provider_key_names_live_in_one_table() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut offenders = String::new();
     scan(&root.join("src"), &mut offenders);
     for entry in fs::read_dir(root.join("crates")).unwrap() {

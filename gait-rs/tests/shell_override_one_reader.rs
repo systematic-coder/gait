@@ -30,7 +30,7 @@ fn scan(dir: &Path, needle: &str, out: &mut Vec<String>) {
             continue;
         }
         let rel = p
-            .strip_prefix(env!("CARGO_MANIFEST_DIR"))
+            .strip_prefix(std::env::var("CARGO_MANIFEST_DIR").unwrap())
             .unwrap_or(&p)
             .to_string_lossy()
             .to_string();
@@ -71,7 +71,7 @@ fn hits(root: &Path, needle: &str) -> Vec<String> {
 
 #[test]
 fn tool_override_map_has_one_reader() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let leaks = hits(&root, &needle());
     assert!(
         leaks.iter().all(|l| l.starts_with(OWNER)),
@@ -94,7 +94,7 @@ fn tool_override_map_has_one_reader() {
 
 #[test]
 fn owner_has_exactly_one_reader() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let owner_path = root.join(OWNER);
     let needle = needle();
     let count = fs::read_to_string(&owner_path)

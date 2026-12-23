@@ -419,7 +419,7 @@ mod kit {
 
     #[test]
     fn assert_manual_snapshot() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(MANUAL_SNAPSHOT_FILE);
+        let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(MANUAL_SNAPSHOT_FILE);
         testing::assert_manual_snapshot(&registry(), &full_manual(), &path);
     }
 
@@ -588,7 +588,7 @@ mod kit {
 
     #[test]
     fn assert_canonical() {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(CANONICAL_FILE);
+        let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join(CANONICAL_FILE);
         if std::env::var("UPDATE_SNAPSHOTS").is_ok_and(|v| !v.is_empty() && v != "0") {
             let reg = registry();
             let mut names: Vec<&str> = reg.names();

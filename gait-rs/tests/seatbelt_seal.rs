@@ -81,7 +81,7 @@ mod confined_read_tests {
             return std::path::PathBuf::from(p);
         }
         // Try workspace-relative target/debug first.
-        let manifest = env!("CARGO_MANIFEST_DIR");
+        let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let candidates = [
             // standard target dir (no config override)
             std::path::PathBuf::from(manifest).join("target/debug/gait"),
@@ -210,7 +210,7 @@ mod confined_read_tests {
     /// Use the gait-rs source tree itself as a stable codebase dir for these tests.
     fn codebase() -> String {
         // manifest_dir is gait-rs/ (the gait-core package root)
-        env!("CARGO_MANIFEST_DIR").to_string()
+        std::env::var("CARGO_MANIFEST_DIR").unwrap()
     }
 
     // ── (a) exec works ────────────────────────────────────────────────────────

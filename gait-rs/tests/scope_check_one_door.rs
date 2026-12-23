@@ -69,7 +69,7 @@ fn scope_checks(path_text: &str) -> Vec<usize> {
 }
 
 fn root() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
 }
 
 fn collect_scopes() -> Vec<(PathBuf, usize)> {

@@ -533,7 +533,7 @@ mod tests {
     #[test]
     fn committed_manual_is_current() {
         let rendered = render_full().unwrap();
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../docs/manual.md");
+        let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../../../docs/manual.md");
         if std::env::var_os("GAIT_UPDATE_MANUAL").is_some() {
             std::fs::write(&path, &rendered).unwrap();
             return;

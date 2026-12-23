@@ -577,7 +577,7 @@ fn violations_in(path_label: &str, source: &str, is_test_file: bool) -> Vec<Stri
 
 /// Every crate directory (the gait workspace root plus crates/*).
 fn crate_dirs() -> Vec<PathBuf> {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut dirs = vec![root.clone()];
     let crates = root.join("crates");
     if let Ok(entries) = fs::read_dir(&crates) {
@@ -781,7 +781,7 @@ fn classify_workspace() -> HashMap<PathBuf, bool> {
 
 fn violations() -> Vec<String> {
     let classified = classify_workspace();
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut roots: Vec<PathBuf> = vec![
         root.join("src"),
         root.join("crates"),

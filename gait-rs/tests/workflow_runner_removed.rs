@@ -36,7 +36,7 @@ fn scan(dir: &Path, needles: &[&str], out: &mut String) {
 
 #[test]
 fn workflow_runner_subsystem_stays_deleted() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     // Built via concat! so these needles don't self-match this file (which
     // legitimately mentions them in doc comments/strings elsewhere).
     let trait_needle = concat!("trait ", "WorkflowRunner");

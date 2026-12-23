@@ -7,7 +7,7 @@ use std::fs;
 
 #[test]
 fn repl_has_no_gait_cli_dep() {
-    let manifest = fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml")).unwrap();
+    let manifest = fs::read_to_string(std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/Cargo.toml").unwrap();
     assert!(
         !manifest.contains("gait-cli"),
         "gait-repl/Cargo.toml must not list gait-cli as a dependency:\n{manifest}"

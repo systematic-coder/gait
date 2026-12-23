@@ -20,7 +20,7 @@ const FORBIDDEN: &[(&str, &str)] = &[
 
 #[test]
 fn production_provider_code_cannot_bypass_transport() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
     let mut files = Vec::new();
     collect_rs_files(&src, &mut files);
 

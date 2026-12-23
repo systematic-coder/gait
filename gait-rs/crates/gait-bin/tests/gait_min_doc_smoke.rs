@@ -39,7 +39,7 @@ fn extract_cargo_build_commands(markdown: &str) -> Vec<String> {
 #[test]
 fn gait_min_doc_build_commands_are_exact_and_work() {
     // CARGO_MANIFEST_DIR = <workspace>/crates/gait-bin
-    let workspace_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+    let workspace_root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .join("../..")
         .canonicalize()
         .expect("workspace root should resolve");

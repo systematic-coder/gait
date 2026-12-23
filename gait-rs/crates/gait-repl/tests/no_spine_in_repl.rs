@@ -26,7 +26,7 @@ fn scan(dir: &Path, needles: &[&str], out: &mut String) {
 #[test]
 fn repl_does_not_reference_sealed_mechanism() {
     // gait-repl/tests/ runs with CWD = crate root (crates/gait-repl).
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let src = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("src");
     let mut hits = String::new();
     scan(
         &src,

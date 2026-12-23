@@ -3,7 +3,7 @@ use std::{fs, path::PathBuf};
 
 fn root() -> PathBuf {
     // CARGO_MANIFEST_DIR is gait-rs/xtask; the workspace root is its parent.
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
         .parent()
         .unwrap()
         .to_path_buf()

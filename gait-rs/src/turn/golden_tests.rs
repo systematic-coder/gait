@@ -364,7 +364,7 @@ fn render_body(b: &BodyKind) -> String {
 }
 
 fn snapshot_path(name: &str) -> std::path::PathBuf {
-    let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let here = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     here.join(SNAPSHOT_DIR).join(format!("{}.snap", name))
 }
 

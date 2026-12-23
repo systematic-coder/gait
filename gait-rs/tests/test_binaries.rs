@@ -228,7 +228,7 @@ fn test_files(tests_dir: &Path) -> Vec<String> {
 
 #[test]
 fn workspace_test_binaries_are_merged_and_listed() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let root = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let root_manifest = fs::read_to_string(root.join("Cargo.toml")).expect("workspace manifest");
     let member_dirs = workspace_members(&root_manifest);
 

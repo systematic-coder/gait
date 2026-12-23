@@ -148,7 +148,7 @@ fn hits(root: &Path) -> Vec<String> {
 
 #[test]
 fn unlock_grants_have_one_reader() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let leaks = hits(&root);
     assert!(
         leaks.is_empty(),
@@ -160,7 +160,7 @@ fn unlock_grants_have_one_reader() {
 
 #[test]
 fn defining_module_still_exists() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let text = fs::read_to_string(root.join(OWNER))
         .unwrap_or_else(|e| panic!("owner module {OWNER} unreadable: {e}"));
     // Not concat!: this string is only a signature check, and this file does

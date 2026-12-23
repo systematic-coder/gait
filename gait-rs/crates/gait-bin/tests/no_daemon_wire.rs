@@ -47,7 +47,7 @@ fn scrub(line: &str) -> String {
 
 #[test]
 fn no_daemon_spelling_remains_in_code_protos_docs_or_metadata() {
-    let rs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let rs = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("../..");
     let repo = rs.join("..");
     let mut files = Vec::new();
     collect(&rs, &mut files);

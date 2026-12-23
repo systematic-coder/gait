@@ -121,7 +121,7 @@ fn hits(root: &Path) -> Vec<String> {
 
 #[test]
 fn finished_log_path_has_a_name_that_says_so() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let text = fs::read_to_string(root.join(OWNER))
         .unwrap_or_else(|e| panic!("owner module {OWNER} unreadable: {e}"));
     assert!(
@@ -140,7 +140,7 @@ fn finished_log_path_has_a_name_that_says_so() {
 
 #[test]
 fn production_code_never_calls_the_finished_session_path() {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let leaks = hits(&root);
     assert!(
         leaks.is_empty(),

@@ -301,15 +301,14 @@ mod tests {
             }
         }
 
-        let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap();
+        let manifest = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
+        let crates = manifest.parent().unwrap();
         let mut files = Vec::new();
         for relative in ["gait-cli/src", "gait-repl/src"] {
             rust_files(&crates.join(relative), &mut files);
         }
-        files.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/main.rs"));
-        files.push(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/min_main.rs"));
+        files.push(manifest.join("src/main.rs"));
+        files.push(manifest.join("src/min_main.rs"));
         let offenders: Vec<_> = files
             .iter()
             .filter_map(|path| {

@@ -15,8 +15,8 @@ UPDATE_DTS_GOLDEN=1 cargo test -p gait-workflow --test tests dts_golden";
 fn dts_matches_golden_file() {
     let rendered = render_dts();
     if std::env::var("UPDATE_DTS_GOLDEN").is_ok() {
-        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/gait.d.ts");
-        std::fs::write(path, &rendered).expect("write golden fixture");
+        let path = std::env::var("CARGO_MANIFEST_DIR").unwrap() + "/tests/fixtures/gait.d.ts";
+        std::fs::write(&path, &rendered).expect("write golden fixture");
         eprintln!("wrote {path}");
         return;
     }
