@@ -9,7 +9,7 @@ use std::io::{Read as _, Write as _};
 use std::os::unix::process::{CommandExt as _, ExitStatusExt as _};
 use std::path::Path;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, Context as _};
 use prost::Message as _;
@@ -21,9 +21,9 @@ use crate::session::completion::{deliver_notice, NotifyOutcome};
 use crate::session::process_machine::State;
 use crate::session::processes::{self, NotifiedOutcome};
 use crate::session::supervise_dir::{
-    supervise_dir, try_lock, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE, RESPONSE_FILE,
+    supervise_dir, try_lock, with_signer, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE,
+    RESPONSE_FILE,
 };
-use gait_identity::IdentityContext;
 use gait_proto::gait::sandbox::v1::{hand_response, HandResponse};
 
 /// How often the registry is read for a stop request.
@@ -301,22 +301,13 @@ fn record_stop(args: &SuperviseArgs, record: &pb::ProcessStart, code: i32) {
 /// Deliver the notice, waiting out a busy parent, and wake the parent if the
 /// delivery asks for it. Gives up only when the run's directory is gone.
 fn notify(gait_dir: &Path, run_dir: &Path, id: &str) {
-    let identity = IdentityContext::from_env().unwrap_or_else(|e| {
-        crate::err_line!("[gait] supervise: the notice is unsigned: {e:#}");
-        None
-    });
-    let now = || {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64)
-    };
-    let signer = identity
-        .as_ref()
-        .map(|identity| (identity, &now as &dyn Fn() -> i64));
     let repos = Repos::production();
     let mut pause = FIRST_NOTICE_PAUSE;
     loop {
-        match deliver_notice(gait_dir, &repos, id, signer) {
+        // The identity is loaded at each try, so one that is back is used.
+        let outcome = with_signer(|signer| deliver_notice(gait_dir, &repos, id, signer))
+            .unwrap_or_else(|e| NotifyOutcome::Failed(format!("load the identity: {e:#}")));
+        match outcome {
             NotifyOutcome::Woke(wake) => return crate::launch::spawn_wake(&wake),
             NotifyOutcome::ParentBusy => {}
             NotifyOutcome::Failed(why) => {

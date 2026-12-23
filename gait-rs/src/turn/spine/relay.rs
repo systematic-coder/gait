@@ -88,9 +88,7 @@ pub(crate) fn notify_outcome(
 }
 
 /// One `AgentReported` per `notify_parent` call, emitted after it returns.
-/// Both gait-core call sites (this relay and the harness) use it; never call
-/// it from gait-state, whose `notify_parent_unsigned` also runs in the
-/// uninitialised process-exit process.
+/// Both gait-core call sites (this relay and the harness) use it.
 #[cfg(feature = "telemetry")]
 pub(crate) fn emit_agent_reported(
     idempotency_key: &str,
@@ -444,18 +442,11 @@ fn close_unfinished_turn(
 /// Returns `Ok(true)` if the brain signalled failure, `Ok(false)` on success.
 #[allow(clippy::too_many_arguments)]
 /// Finish what a lost supervisor left, before this turn reads its log.
-fn reconcile_processes(
-    gait_dir: &Path,
-    session_id: &str,
-    identity: Option<&gait_identity::IdentityContext>,
-) {
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64)
-    };
-    let signer = identity.map(|identity| (identity, &now as &dyn Fn() -> i64));
-    let done = match crate::session::supervise_dir::reconcile(gait_dir, signer) {
+fn reconcile_processes(gait_dir: &Path, session_id: &str) {
+    use crate::session::supervise_dir::{reconcile, with_signer};
+    let done =
+        with_signer(|signer| reconcile(gait_dir, signer)).and_then(|done| done.map_err(Into::into));
+    let done = match done {
         Ok(done) => done,
         Err(e) => {
             crate::err_line!("[gait] reconcile: {e}");
@@ -542,7 +533,7 @@ async fn relay_brain_turn_inner(
         TurnMode::Persistent { .. } => {
             git.ensure_worktree()?;
             git.checkpoint_init(codebase)?;
-            reconcile_processes(gait_dir, session_id, identity.as_deref());
+            reconcile_processes(gait_dir, session_id);
             let log = crate::turn::SessionLog::open(gait_dir, session_id)?;
             // SessionStart — write once per session (idempotent via event check).
             {

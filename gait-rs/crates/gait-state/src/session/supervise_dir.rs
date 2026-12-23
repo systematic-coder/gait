@@ -4,7 +4,7 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gait_identity::IdentityContext;
 
@@ -130,6 +130,21 @@ fn lock_held(dir: &Path) -> io::Result<bool> {
 /// Who signs a notice, and the time it is signed at. `None` only when no
 /// identity is configured.
 pub type Signer<'a> = Option<(&'a IdentityContext, &'a dyn Fn() -> i64)>;
+
+/// Run `f` with the signer for notices: the configured identity, or `None` when
+/// none is configured. A configured identity that cannot be loaded is an error
+/// and `f` does not run, so no notice goes out unsigned in its place.
+pub fn with_signer<T>(f: impl FnOnce(Signer<'_>) -> T) -> anyhow::Result<T> {
+    let identity = IdentityContext::from_env()?;
+    let now = || {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    Ok(f(identity
+        .as_ref()
+        .map(|identity| (identity, &now as &dyn Fn() -> i64))))
+}
 
 pub const RUNNING: &str = "running";
 pub const KILL_PENDING: &str = "kill pending";
@@ -292,8 +307,8 @@ fn reconciled(
     }
 }
 
-/// The directory a supervised run's `log_path` is in; `None` for a run the old
-/// exit hook started. Both sides are resolved, so another spelling of the gait
+/// The directory a supervised run's `log_path` is in; `None` for a run an older
+/// gait started without a supervisor. Both sides are resolved, so another spelling of the gait
 /// dir does not make a supervised run look like an old one.
 fn directory_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
     let dir = Path::new(&rec.log_path).parent()?;
@@ -375,7 +390,7 @@ fn kill_group(rec: &pb::ProcessStart) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::completion::{notify_parent_unsigned, process_completion, NotifyOutcome};
+    use crate::session::completion::{notify, process_completion, NotifyOutcome};
     use crate::session::process_machine::{Closed, Ended, Running, State};
     use crate::session::processes::{append_start, append_stop_if_open};
     use std::os::unix::process::CommandExt as _;
@@ -561,7 +576,8 @@ mod tests {
         append_start(dir.path(), &rec).unwrap();
         append_stop_if_open(dir.path(), "svc", rec.started_at, 0).unwrap();
         let repos = crate::git::Repos::production();
-        let sent = notify_parent_unsigned(dir.path(), &repos, PARENT, &process_completion(&rec, 0));
+        let completion = process_completion(&rec, 0);
+        let sent = notify(dir.path(), &repos, PARENT, &completion, None);
         assert!(matches!(sent, NotifyOutcome::Woke(_)), "{sent:?}");
 
         assert_eq!(run(dir.path()), (vec![Notice::Sent], 0));

@@ -486,9 +486,7 @@ fn an_identity_that_cannot_be_loaded_sends_nothing_until_it_can() {
     let away = gait.tmp.path().join("identity-away");
     std::fs::rename(&identity, &away).unwrap();
     std::fs::write(gait.code.join("go"), "").unwrap();
-    until("the stop line", || {
-        matches!(gait.run_of("build").1, State::Ended(_))
-    });
+    until("the stop line", || gait.stops() == 1);
     std::thread::sleep(Duration::from_millis(1500));
     assert!(gait.notices().is_empty(), "nothing goes out unsigned");
     assert!(!gait.registry().contains("notified"), "{}", gait.registry());
@@ -682,13 +680,18 @@ fn a_detached_command_cannot_read_an_identity_deny_path() {
 /// The log is handed over as an open file under the gait dir, which the seal
 /// does not let the command open by name.
 #[test]
-fn a_detached_command_can_write_to_stderr_but_not_reopen_it() {
+fn a_detached_command_can_write_to_stderr_but_not_reopen_its_log() {
     let gait = Gait::new();
     let cmd = "echo one >&2; (echo two > /dev/stderr) || echo refused";
     let log = run_sealed(&gait, Request::new("err", "r1", cmd));
     assert!(log.starts_with("one\n"), "{log}");
     assert!(log.contains("Permission denied"), "{log}");
     assert!(!log.contains("two\n"), "{log}");
+    assert!(log.ends_with("refused\n"), "{log}");
+
+    let cmd = "(echo three > /dev/stdout) || echo refused";
+    let log = run_sealed(&gait, Request::new("out", "r2", cmd));
+    assert!(!log.contains("three\n"), "{log}");
     assert!(log.ends_with("refused\n"), "{log}");
 }
 

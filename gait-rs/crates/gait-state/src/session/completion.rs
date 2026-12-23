@@ -1,8 +1,8 @@
 //! Shared "notify parent completion" helper.
 //!
-//! Used by the process exit-hook (Task 5) and — in Part 2 — the subagent path.
+//! Used for detached commands and for subagents.
 //! On an idle parent, records a `*_update` event into the parent's `log.jsonl`,
-//! commits, then spawns a fresh `gait run` to wake the parent. If the parent
+//! commits, and asks the caller to spawn a `gait run` that wakes the parent. If the parent
 //! is busy (a turn holds the session lock), the call is a no-op for the wake —
 //! Part 2's per-step poll will surface the completion. Safe to call
 //! speculatively: if a `*_update` for this completion is already present,
@@ -110,18 +110,6 @@ pub fn notify_parent(
     notify(gait_dir, repos, parent_session, c, Some((ctx, now)))
 }
 
-/// Like [`notify_parent`] but the appended event carries no provenance, so the
-/// receiver folds it as `Unverified`. Only for the detached-process exit hook,
-/// which runs in the sandboxed hand and cannot read the identity dir to sign.
-pub fn notify_parent_unsigned(
-    gait_dir: &Path,
-    repos: &crate::git::Repos,
-    parent_session: &str,
-    c: &Completion,
-) -> NotifyOutcome {
-    notify(gait_dir, repos, parent_session, c, None)
-}
-
 /// The completion for the ended run `rec`.
 pub fn process_completion(rec: &pb::ProcessStart, exit_code: i32) -> Completion {
     let idempotency_key = processes::process_id(&rec.name, rec.started_at);
@@ -189,7 +177,9 @@ pub fn deliver_notice(
     outcome
 }
 
-fn notify(
+/// Append the completion to the idle parent's log, signed by `signer`. With no
+/// signer the event has no provenance and the receiver shows it as unverified.
+pub(crate) fn notify(
     gait_dir: &Path,
     repos: &crate::git::Repos,
     parent_session: &str,
@@ -391,7 +381,7 @@ mod tests {
     }
 
     #[test]
-    fn notify_parent_unsigned_appends_an_event_without_provenance_and_wakes() {
+    fn a_notice_without_a_signer_has_no_provenance_and_wakes() {
         let dir = TempDir::new().unwrap();
         let gait_dir = dir.path();
         init_parent(gait_dir, "parent-unsigned");
@@ -407,7 +397,7 @@ mod tests {
             idempotency_key: "svc@1".to_string(),
         };
         let repos = crate::git::Repos::production();
-        let outcome = notify_parent_unsigned(gait_dir, &repos, "parent-unsigned", &c);
+        let outcome = notify(gait_dir, &repos, "parent-unsigned", &c, None);
         assert!(matches!(outcome, NotifyOutcome::Woke(_)), "got {outcome:?}");
 
         let tx_path = crate::session::live::log_path(gait_dir, "parent-unsigned");
@@ -648,14 +638,14 @@ mod tests {
         init_parent(gd.path(), "sseen");
         let repos = crate::git::Repos::production();
         let c = fixture_completion("x", 0, "done", "/tmp/x.log");
-        let first = notify_parent_unsigned(gd.path(), &repos, "sseen", &c);
+        let first = notify(gd.path(), &repos, "sseen", &c, None);
         assert!(matches!(first, NotifyOutcome::Woke(_)), "got {first:?}");
         let _held = crate::session::SessionLock::acquire(&crate::session::live::worktree_dir(
             gd.path(),
             "sseen",
         ))
         .unwrap();
-        let second = notify_parent_unsigned(gd.path(), &repos, "sseen", &c);
+        let second = notify(gd.path(), &repos, "sseen", &c, None);
         assert_eq!(second, NotifyOutcome::AlreadySurfaced);
     }
 
@@ -666,7 +656,7 @@ mod tests {
         std::fs::create_dir_all(crate::session::live::log_path(gd.path(), "sbad")).unwrap();
         let repos = crate::git::Repos::production();
         let c = fixture_completion("x", 0, "done", "/tmp/x.log");
-        let outcome = notify_parent_unsigned(gd.path(), &repos, "sbad", &c);
+        let outcome = notify(gd.path(), &repos, "sbad", &c, None);
         assert!(
             matches!(outcome, NotifyOutcome::Failed(_)),
             "got {outcome:?}"

@@ -1,8 +1,7 @@
 //! Process ops: the background processes a session started. Thin over
 //! `gait_ops::process`.
 use super::{infra, off_runtime, GaitContext};
-use gait_identity::IdentityContext;
-use gait_state::session::supervise_dir::{Notice, Reconciled, Signer};
+use gait_state::session::supervise_dir::{with_signer, Notice, Reconciled};
 use op_registry::{CallOptions, OpParams, Ref};
 
 output! {
@@ -33,7 +32,7 @@ output! {
 
 #[derive(Debug, Clone, OpParams)]
 pub struct ProcessListParams {
-    /// Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+    /// Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
     pub all: bool,
 }
 
@@ -75,19 +74,6 @@ impl op_registry::OkExit for ReconciledProcesses {
     }
 }
 
-/// Run `f` with the configured identity to sign notices with.
-fn with_signer<T>(f: impl FnOnce(Signer<'_>) -> anyhow::Result<T>) -> anyhow::Result<T> {
-    let identity = IdentityContext::from_env().map_err(infra)?;
-    let now = || {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs() as i64)
-    };
-    f(identity
-        .as_ref()
-        .map(|identity| (identity, &now as &dyn Fn() -> i64)))
-}
-
 fn wake(run: &Reconciled) {
     if let Some(wake) = &run.wake {
         gait_core::launch::spawn_wake(wake);
@@ -97,8 +83,8 @@ fn wake(run: &Reconciled) {
 #[derive(Debug, Clone, OpParams)]
 pub struct ProcessReconcileParams {}
 
-/// List the processes that are running or not yet reported, or all of them with
-/// `--all`.
+/// List the processes that are running or not yet reported; with `--all`, also
+/// the last finished run of each name.
 pub async fn list(
     ctx: &GaitContext,
     params: ProcessListParams,
@@ -127,6 +113,7 @@ pub async fn stop(
     let name = params.id.as_raw().to_owned();
     off_runtime(move || {
         let out = with_signer(|signer| gait_ops::processes::stop(&gait_dir, &name, signer))
+            .and_then(|out| out)
             .map_err(infra)?;
         if let Some(run) = &out.reconciled {
             wake(run);
@@ -150,6 +137,7 @@ pub async fn reconcile(
     let gait_dir = ctx.gait_dir()?;
     off_runtime(move || {
         let done = with_signer(|signer| gait_ops::processes::reconcile(&gait_dir, signer))
+            .and_then(|done| done)
             .map_err(infra)?;
         done.iter().for_each(wake);
         Ok(ReconciledProcesses(
