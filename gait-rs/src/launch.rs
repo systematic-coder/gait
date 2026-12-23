@@ -415,8 +415,9 @@ impl ProcessExitLaunch {
             }
             argv_str.push(' ');
         }
+        // `:` keeps the subshell valid when the command is empty or a comment.
         let unset = if command_telemetry {
-            String::new()
+            ":".to_string()
         } else {
             format!("unset {}", crate::GAIT_TELEMETRY_ENV.join(" "))
         };
@@ -772,6 +773,25 @@ mod tests {
     }
 
     #[test]
+    fn process_exit_fragment_parses_when_the_command_does_nothing() {
+        let launch = ProcessExitLaunch {
+            gait_dir: PathBuf::from("/gd"),
+            session: "parent1".to_string(),
+            name: "t".to_string(),
+        };
+        for command_telemetry in [true, false] {
+            for command in ["", "# note"] {
+                let fragment = launch.to_shell_fragment("gait", command, command_telemetry);
+                let status = std::process::Command::new("sh")
+                    .args(["-n", "-c", &fragment])
+                    .status()
+                    .expect("sh available");
+                assert!(status.success(), "{fragment}");
+            }
+        }
+    }
+
+    #[test]
     fn process_exit_fragment_runs_the_user_command_then_the_hook() {
         let launch = ProcessExitLaunch {
             gait_dir: PathBuf::from("/gd"),
@@ -779,7 +799,7 @@ mod tests {
             name: "t".to_string(),
         };
         let with_telemetry = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", true);
-        assert!(with_telemetry.starts_with("(\necho hi\n)\n"), "{with_telemetry}");
+        assert!(with_telemetry.starts_with("(:\necho hi\n)\n"), "{with_telemetry}");
         let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
         let expected = "(unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OTEL_RESOURCE_ATTRIBUTES\necho hi\n)\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
         assert_eq!(fragment, expected);

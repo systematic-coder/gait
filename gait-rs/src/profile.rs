@@ -53,6 +53,8 @@ pub struct Profile {
     pub config_tools: Vec<crate::config::ConfigTool>, // shell-command tool descriptors from gait.jsonc (config.tools: Vec<ConfigTool>)
     pub config_enabled: std::collections::HashSet<String>,
     pub output_schema_retries: u8,
+    /// Whether a command the model starts gets gait's telemetry settings.
+    pub command_telemetry: bool,
     #[serde(default = "crate::config::default_provider_stall_timeout_secs")]
     pub provider_stall_timeout_secs: u64,
     pub result_schema: Option<serde_json::Value>,
@@ -346,6 +348,7 @@ impl Profile {
             config_tools: config.tools.clone(),
             config_enabled,
             output_schema_retries: config.output_schema_retries,
+            command_telemetry: config.command_telemetry,
             provider_stall_timeout_secs: config.provider_stall_timeout_secs,
             result_schema: config.result_schema.clone(),
             hooks: config.hooks.clone(),
@@ -442,9 +445,10 @@ impl Profile {
         }
 
         // Tools: builtins (moved from bin/gait.rs:242-249) + config tools (moved from bin/gait.rs:250-287).
-        let tool_ctx =
+        let mut tool_ctx =
             crate::tools::ToolCtx::new(codebase_path.clone(), gait_dir.clone(), session_id.clone())
                 .with_identity(identity);
+        tool_ctx.command_telemetry = self.command_telemetry;
         let tools: Vec<Arc<dyn crate::types::Tool>> = if self.hands_free {
             // Hands-free: the only registered tool is the schema-aware structured_done.
             // Nothing else exists, so tool routing can never reach a hand.
@@ -468,7 +472,7 @@ impl Profile {
                     ct,
                     &gait_dir,
                     &codebase_path,
-                    command_telemetry,
+                    self.command_telemetry,
                 ));
             }
             if crate::send::offered() {
@@ -707,6 +711,19 @@ mod tests {
     }
 
     #[test]
+    fn profile_carries_the_command_telemetry_setting() {
+        let dir = tempfile::TempDir::new().unwrap();
+        for command_telemetry in [true, false] {
+            let config = GaitConfig {
+                command_telemetry,
+                ..GaitConfig::default()
+            };
+            let p = Profile::from_config_and_agent(&config, dir.path(), None, None, None);
+            assert_eq!(p.command_telemetry, command_telemetry);
+        }
+    }
+
+    #[test]
     fn explicit_model_override_wins() {
         let config = GaitConfig {
             inference: Some("anthropic/x".into()),
@@ -739,6 +756,7 @@ mod tests {
             config_tools: vec![],
             config_enabled: HashSet::new(),
             output_schema_retries: 3,
+            command_telemetry: true,
             result_schema: None,
             hooks: vec![],
             wasm_plugins: vec![],
@@ -788,6 +806,7 @@ mod tests {
             config_tools: vec![],
             config_enabled: Default::default(),
             output_schema_retries: 0,
+            command_telemetry: true,
             result_schema: None,
             hooks: vec![],
             wasm_plugins: vec![],
@@ -950,6 +969,7 @@ mod tests {
             config_tools: vec![],
             config_enabled: std::collections::HashSet::new(),
             output_schema_retries: 0,
+            command_telemetry: true,
             result_schema: None,
             hooks: vec![],
             wasm_plugins: vec![],
@@ -981,6 +1001,7 @@ mod tests {
             config_tools: vec![],
             config_enabled: std::collections::HashSet::new(),
             output_schema_retries: 3,
+            command_telemetry: true,
             result_schema: Some(schema),
             hooks: vec![],
             wasm_plugins: vec![],

@@ -663,6 +663,7 @@ mod tests {
             preview: Default::default(),
             result_schema: None,
             show_thinking: false,
+            command_telemetry: true,
             sandbox: Default::default(),
             providers: vec![],
         };
@@ -680,6 +681,7 @@ mod tests {
             "preview",
             "result_schema",
             "show_thinking",
+            "command_telemetry",
             "sandbox",
             "providers",
         ];
