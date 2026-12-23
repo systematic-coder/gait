@@ -412,6 +412,9 @@ holds `code` and `class`. When gait knows why the provider turned the request aw
   there is no usable credential (no API key, not signed in, an expired or refused login,
   a linked CLI without one). A 403 counts only when its error code or type names the
   credential: a new login does not fix an account, plan, model, region or content refusal.
+  At the sign-in token service a 401 counts and a 403 counts only when its error code says
+  the sign-in is spent. A rejected client registration (`invalid_client`) has no kind, since
+  a new login reuses it: run `gait auth logout --id openai-signin --forget` first.
 - `rate_limit`: the provider answered 429 or reported its own limit code.
 
 Any other failure has no `errorKind`. A failure with one answers with JSON-RPC code

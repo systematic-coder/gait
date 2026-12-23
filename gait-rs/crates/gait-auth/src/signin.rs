@@ -406,33 +406,49 @@ fn credential(
     }
 }
 
-fn oauth_code(body: &str) -> Option<String> {
-    serde_json::from_str::<serde_json::Value>(body)
-        .ok()
-        .and_then(|v| v.get("error").and_then(|x| x.as_str()).map(str::to_owned))
+/// The names a token service gives its error, from `{"error": "x"}` or
+/// `{"error": {"code": "x", "type": "y"}}`.
+fn oauth_codes(body: &str) -> Vec<String> {
+    let value: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let Some(error) = value.get("error") else {
+        return Vec::new();
+    };
+    [Some(error), error.get("code"), error.get("type")]
+        .into_iter()
+        .flatten()
+        .filter_map(|name| name.as_str().map(str::to_owned))
+        .collect()
 }
 
 fn classify_oauth_error(status: u16, body: &str) -> AuthError {
-    match oauth_code(body).as_deref() {
-        Some(
-            "invalid_grant"
-            | "invalid_refresh_token"
-            | "token_expired"
-            | "refresh_token_expired"
-            | "refresh_token_invalidated"
-            | "refresh_token_reused",
-        ) => AuthError::LoginRequired("start login again".into()),
-        _ if status >= 500 || status == 429 => {
-            AuthError::Retryable("temporary token service failure".into())
-        }
-        Some("invalid_client") => AuthError::LoginRejected(
+    let codes = oauth_codes(body);
+    let names = |wanted: &[&str]| codes.iter().any(|code| wanted.contains(&code.as_str()));
+    if names(&[
+        "invalid_grant",
+        "invalid_refresh_token",
+        "token_expired",
+        "refresh_token_expired",
+        "refresh_token_invalidated",
+        "refresh_token_reused",
+    ]) {
+        AuthError::LoginRequired("start login again".into())
+    } else if status >= 500 || status == 429 {
+        AuthError::Retryable("temporary token service failure".into())
+    } else if names(&["invalid_client"]) {
+        // Not a login failure a client can act on: a new login sends the same
+        // client id until the registration is forgotten.
+        AuthError::Other(
             "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again"
                 .into(),
-        ),
-        _ if matches!(status, 401 | 403) => AuthError::LoginRejected(format!(
-            "token service refused the login (HTTP {status}); run `gait auth login --id openai-signin`"
-        )),
-        Some(_) | None => AuthError::Other("token exchange failed".into()),
+        )
+    } else if status == 401 {
+        AuthError::LoginRejected(
+            "token service refused the login (HTTP 401); run `gait auth login --id openai-signin`"
+                .into(),
+        )
+    } else {
+        // A 403 here may be a proxy or region block, which no login lifts.
+        AuthError::Other("token exchange failed".into())
     }
 }
 
