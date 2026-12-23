@@ -67,6 +67,16 @@ impl FakeModel {
             release: release_tx,
         }
     }
+    /// Wait for a [`Reply::Hold`] request to arrive.
+    pub(super) fn wait_held(&self) {
+        self.hold
+            .recv_timeout(Duration::from_secs(60))
+            .expect("the held model request arrives");
+    }
+    /// Answer one held request, now or when it arrives.
+    pub(super) fn release(&self) {
+        self.release.send(()).unwrap();
+    }
 }
 fn handle(
     mut stream: TcpStream,

@@ -33,6 +33,7 @@ mode_show
 models
 persist
 processes_list
+processes_reconcile
 processes_stop
 ps
 register

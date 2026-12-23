@@ -11,6 +11,7 @@ config_get
 config_set
 config_show
 processes_list
+processes_reconcile
 processes_stop
 deny
 disable

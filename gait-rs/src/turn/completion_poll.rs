@@ -382,17 +382,7 @@ mod tests {
                     crate::proto::gait::log::v1::ProcessStatus::try_from(du.status).unwrap(),
                     crate::proto::gait::log::v1::ProcessStatus::Done
                 );
-                assert!(
-                    du.log_path.ends_with("done1.log"),
-                    "log_path under processes/: {}",
-                    du.log_path
-                );
-                assert!(
-                    du.log_path.contains("processes/S/"),
-                    "log_path must be namespaced under the owning session's \
-                     own processes/<session_id>/ dir, got: {}",
-                    du.log_path
-                );
+                assert_eq!(du.log_path, "/tmp/done1.log", "the recorded log");
             }
         }
 
@@ -401,65 +391,67 @@ mod tests {
         let _ = child.wait();
     }
 
-    #[test]
-    fn pending_includes_killed_without_stop() {
-        use crate::proto::gait::log::v1 as pb;
-        use crate::session::processes;
-
-        let dir = tempfile::TempDir::new().unwrap();
-        let gait_dir = dir.path();
-
-        // Register a Start whose pid points at a real but transient process:
-        // spawn sleep, immediately wait() it (no Stop appended), then poll.
-        let pid = 1_i32; // pid 1 is alive but identity (start-time) never matches
-        let start = pb::ProcessStart {
-            name: "dead-killed".into(),
-            pid,
-            pgid: pid,
-            started_at: u64::MAX, // forces is_alive() to false
-            cmd: "init".into(),
-            cwd: "/tmp".into(),
-            log_path: "/tmp/dead-killed.log".into(),
+    fn start_of(name: &str, started_at: u64) -> crate::proto::gait::log::v1::ProcessStart {
+        crate::proto::gait::log::v1::ProcessStart {
+            name: name.into(),
+            // Above the kernel's maximum: never alive.
+            pid: i32::MAX - 1,
+            pgid: i32::MAX - 1,
+            started_at,
+            log_path: format!("/runs/{name}-{started_at}/output.log"),
             session: "S".into(),
             ..Default::default()
-        };
-        processes::append_start(gait_dir, &start).unwrap();
+        }
+    }
 
-        // already starts empty — the new completion must be surfaced.
-        let already = HashSet::new();
-        let pending = pending_process_completions(gait_dir, "S", &already);
-
-        let mut names: Vec<String> = pending
+    fn reported(gait_dir: &Path) -> Vec<(String, i32, String)> {
+        pending_process_completions(gait_dir, "S", &HashSet::new())
             .iter()
             .map(|c| match completion_kind(c) {
-                payload::Kind::ProcessUpdate(du) => du.name,
-                _ => unreachable!(),
+                payload::Kind::ProcessUpdate(du) => (du.idempotency_key, du.exit_code, du.log_path),
+                other => panic!("{other:?}"),
             })
-            .collect();
-        names.sort();
-        assert_eq!(names, vec!["dead-killed".to_string()], "got: {names:?}");
+            .collect()
+    }
 
-        for c in &pending {
-            if let payload::Kind::ProcessUpdate(du) = completion_kind(c) {
-                assert_eq!(du.name, "dead-killed");
-                assert_eq!(du.exit_code, -9, "killed-no-stop uses exit_code = -9");
-                assert_eq!(
-                    crate::proto::gait::log::v1::ProcessStatus::try_from(du.status).unwrap(),
-                    crate::proto::gait::log::v1::ProcessStatus::Killed
-                );
-            }
+    /// Only the holder of a process's lock says that it ended.
+    #[test]
+    fn a_command_gone_with_no_stop_line_is_not_reported() {
+        let dir = tempfile::TempDir::new().unwrap();
+        crate::session::processes::append_start(dir.path(), &start_of("gone", 1)).unwrap();
+        assert_eq!(reported(dir.path()), vec![]);
+    }
+
+    #[test]
+    fn a_command_that_never_started_is_not_reported() {
+        use crate::session::processes::{self, NotifiedOutcome};
+        let dir = tempfile::TempDir::new().unwrap();
+        processes::append_start(dir.path(), &start_of("refused", 1)).unwrap();
+        processes::append_stop_if_open(dir.path(), "refused", 1, 126).unwrap();
+        processes::append_notified(dir.path(), "refused@1", NotifiedOutcome::NotStarted).unwrap();
+        // The same exit code from a command that did run is reported.
+        processes::append_start(dir.path(), &start_of("ran", 2)).unwrap();
+        processes::append_stop_if_open(dir.path(), "ran", 2, 126).unwrap();
+        assert_eq!(
+            reported(dir.path()),
+            vec![("ran@2".into(), 126, "/runs/ran-2/output.log".into())]
+        );
+    }
+
+    #[test]
+    fn every_ended_run_of_a_reused_name_is_reported_with_its_own_log() {
+        use crate::session::processes;
+        let dir = tempfile::TempDir::new().unwrap();
+        for (started_at, code) in [(1, 0), (2, 3)] {
+            processes::append_start(dir.path(), &start_of("build", started_at)).unwrap();
+            processes::append_stop_if_open(dir.path(), "build", started_at, code).unwrap();
         }
-
-        // Dedup: same registry, name already surfaced → empty.
-        let mut already_seen = HashSet::new();
-        // The surfaced set now keys on the process's idempotency_key
-        // (`format!("{name}@{started_at}")`), not the bare name. Mirror
-        // that here so a repeat surface is suppressed.
-        already_seen.insert(format!("dead-killed@{}", u64::MAX));
-        let pending2 = pending_process_completions(gait_dir, "S", &already_seen);
-        assert!(
-            pending2.is_empty(),
-            "already-surfaced killed-no-stop must be deduped"
+        assert_eq!(
+            reported(dir.path()),
+            vec![
+                ("build@1".into(), 0, "/runs/build-1/output.log".into()),
+                ("build@2".into(), 3, "/runs/build-2/output.log".into()),
+            ]
         );
     }
 

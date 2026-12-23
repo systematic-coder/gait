@@ -106,6 +106,19 @@ impl Gait {
 
     /// A signed gait whose parent session has run one turn against a fake model.
     fn with_parent() -> (Self, FakeModel) {
+        let plan = HashMap::from([
+            ((Role::Parent, 0), Reply::Text("ready")),
+            ((Role::Parent, 1), Reply::Text("noted")),
+        ]);
+        Self::with_parent_planned(plan, |_| {})
+    }
+
+    /// [`Gait::with_parent`] with the model's replies; `before` runs before the
+    /// parent's turn.
+    fn with_parent_planned(
+        plan: HashMap<(Role, usize), Reply>,
+        before: impl FnOnce(&FakeModel),
+    ) -> (Self, FakeModel) {
         let mut gait = Self::new();
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -125,10 +138,8 @@ impl Gait {
             .status()
             .unwrap()
             .success());
-        let model = FakeModel::start(HashMap::from([
-            ((Role::Parent, 0), Reply::Text("ready")),
-            ((Role::Parent, 1), Reply::Text("noted")),
-        ]));
+        let model = FakeModel::start(plan);
+        before(&model);
         gait.ok(&["init"]);
         // A wake names no inference, so the config does.
         let mut config: serde_json::Value =
@@ -178,6 +189,35 @@ impl Gait {
             "{args:?}: {}",
             String::from_utf8_lossy(&out.stderr)
         );
+    }
+
+    /// `gait <args>` on this gait dir, returned once any wake it left has exited.
+    fn cli(&self, args: &[&str]) -> Ran {
+        let mut command = self.command();
+        command.arg("--gait-dir").arg(&self.gait_dir).args(args);
+        ran(command)
+    }
+
+    /// Every record of every process, to see that a read changed none.
+    fn records(&self) -> (String, Vec<(PathBuf, Vec<u8>)>) {
+        let mut files = Vec::new();
+        let mut dirs = vec![self.gait_dir.join("supervise")];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.push((path.clone(), std::fs::read(&path).unwrap()));
+                }
+            }
+        }
+        files.sort();
+        (self.registry(), files)
+    }
+
+    fn stops(&self) -> usize {
+        self.registry().matches(r#""kind":"stop""#).count()
     }
 
     fn parent_dir(&self) -> PathBuf {
@@ -630,4 +670,279 @@ fn its_tmpdir_is_the_session_tmpdir_and_writable() {
         std::fs::read_to_string(tmpdir.join("made")).unwrap(),
         "ok\n"
     );
+}
+
+/// What a `gait` command printed, and its exit code.
+struct Ran {
+    code: Option<i32>,
+    stdout: String,
+    stderr: String,
+}
+
+impl Ran {
+    /// The printed value of a command that exited with `code`.
+    fn json(&self, code: i32) -> serde_json::Value {
+        assert_eq!(self.code, Some(code), "{} {}", self.stdout, self.stderr);
+        serde_json::from_str(self.stdout.trim())
+            .unwrap_or_else(|e| panic!("{e}: {:?} {:?}", self.stdout, self.stderr))
+    }
+}
+
+fn ran(mut command: Command) -> Ran {
+    let child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = child.id() as i32;
+    let out = child.wait_with_output().unwrap();
+    until("the wake to exit", || !group_alive(group));
+    Ran {
+        code: out.status.code(),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// What `processes reconcile` prints for one process of the parent.
+fn reconciled(name: &str, status: &str, notice: &str) -> serde_json::Value {
+    serde_json::json!({ "items": [
+        { "name": name, "session": PARENT, "status": status, "notice": notice }
+    ] })
+}
+
+fn nothing() -> serde_json::Value {
+    serde_json::json!({ "items": [] })
+}
+
+/// Start `name` and then kill its supervisor, leaving the command running.
+fn orphan(gait: &Gait, name: &str, cmd: &str) -> Supervisor {
+    let mut supervisor = gait.supervise(&Request::new(name, "r1", cmd));
+    supervisor.pid();
+    supervisor.child.kill().unwrap();
+    supervisor.child.wait().unwrap();
+    supervisor
+}
+
+const RECONCILE: &[&str] = &["processes", "reconcile"];
+
+#[test]
+fn a_lost_supervisors_command_is_ended_by_reconcile_with_one_notice() {
+    let gait = Gait::with_bare_parent();
+    let supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+    let group = supervisor.pid();
+    assert!(group_alive(group));
+
+    let out = gait.cli(RECONCILE).json(0);
+    assert_eq!(out, reconciled("svc", "killed", "sent"));
+    until("the command to be gone", || !group_alive(group));
+    assert_eq!(closed(&gait, "svc"), Some(-9));
+    assert_eq!(gait.cli(RECONCILE).json(0), nothing());
+    assert_eq!(gait.stops(), 1, "{}", gait.registry());
+    assert_eq!(gait.notices().len(), 1);
+}
+
+#[test]
+fn two_reconcile_commands_at_once_send_one_notice() {
+    let gait = Gait::with_bare_parent();
+    let _supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+
+    let both: Vec<serde_json::Value> = std::thread::scope(|scope| {
+        let all: Vec<_> = (0..2)
+            .map(|_| scope.spawn(|| gait.cli(RECONCILE).json(0)))
+            .collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    let items: Vec<_> = both
+        .iter()
+        .flat_map(|out| out["items"].as_array().unwrap().clone())
+        .collect();
+    assert_eq!(items.len(), 1, "{both:?}");
+    assert_eq!(closed(&gait, "svc"), Some(-9));
+    assert_eq!(gait.stops(), 1, "{}", gait.registry());
+    assert_eq!(gait.notices().len(), 1);
+}
+
+#[test]
+fn a_busy_parent_is_pending_and_a_failed_notice_exits_3() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let gait = Gait::with_bare_parent();
+    let _supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+
+    let turn = gait_state::session::lock::SessionLock::acquire(&gait.parent_dir()).unwrap();
+    let out = gait.cli(RECONCILE).json(0);
+    assert_eq!(out, reconciled("svc", "killed", "pending"));
+    drop(turn);
+
+    let log = gait_state::session::live::log_path(&gait.gait_dir, PARENT);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    std::fs::write(&log, "").unwrap();
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
+    let out = gait.cli(RECONCILE).json(3);
+    assert_eq!(out, reconciled("svc", "killed", "failed"));
+    assert!(!gait.registry().contains("notified"), "{}", gait.registry());
+
+    std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let out = gait.cli(RECONCILE).json(0);
+    assert_eq!(out, reconciled("svc", "killed", "sent"));
+    assert_eq!(gait.stops(), 1, "{}", gait.registry());
+}
+
+#[test]
+fn reconcile_says_when_there_is_no_parent_and_fails_without_a_gait_dir() {
+    let gait = Gait::new();
+    let _supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+    std::fs::remove_dir_all(gait.parent_dir()).ok();
+    let out = gait.cli(RECONCILE).json(0);
+    assert_eq!(out, reconciled("svc", "killed", "no_parent"));
+
+    let mut command = gait.command();
+    command
+        .arg("--gait-dir")
+        .arg(gait.tmp.path().join("absent"))
+        .args(RECONCILE);
+    let out = ran(command);
+    assert!(
+        !matches!(out.code, Some(0 | 2)),
+        "{:?} {} {}",
+        out.code,
+        out.stdout,
+        out.stderr
+    );
+}
+
+#[test]
+fn stop_asks_and_the_stop_line_waits_for_the_command_to_be_gone() {
+    let gait = Gait::with_bare_parent();
+    let cmd = "trap '' TERM; echo ready; exec sleep 60";
+    let mut supervisor = gait.supervise(&Request::new("stubborn", "r1", cmd));
+    let group = supervisor.pid();
+    until("the command to be ready", || gait.log("r1") == "ready\n");
+
+    let stop = ["processes", "stop", "--id", "stubborn"];
+    let out = gait.cli(&stop).json(0);
+    assert_eq!(out["signalled"], true, "{out}");
+    assert!(group_alive(group));
+    assert_eq!(gait.stops(), 0, "{}", gait.registry());
+    let listed = gait.cli(&["processes", "list"]).json(0);
+    assert_eq!(listed["items"][0]["status"], "kill pending", "{listed}");
+
+    until("the stop line", || gait.stops() == 1);
+    assert!(!group_alive(group), "stop is recorded after the group");
+    assert!(supervisor.finish().success());
+    assert_eq!(closed(&gait, "stubborn"), Some(-9));
+    assert_eq!(gait.notices().len(), 1);
+
+    let again = gait.cli(&stop);
+    assert_ne!(again.code, Some(0));
+    assert!(again.stderr.contains("is not running"), "{}", again.stderr);
+    assert_eq!(gait.stops(), 1, "{}", gait.registry());
+}
+
+#[test]
+fn an_old_live_record_is_left_and_once_dead_gets_one_notice() {
+    let gait = Gait::with_bare_parent();
+    let mut child = Command::new("sleep")
+        .arg("60")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = child.id() as i32;
+    let reaper = std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    processes::append_start(
+        &gait.gait_dir,
+        &gait_state::proto::gait::log::v1::ProcessStart {
+            name: "old".into(),
+            pid,
+            pgid: pid,
+            started_at: gait_state::process::proc_start_time(pid).unwrap(),
+            log_path: gait
+                .gait_dir
+                .join("processes")
+                .join(PARENT)
+                .join("old.log")
+                .to_string_lossy()
+                .into_owned(),
+            session: PARENT.into(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let left = gait.cli(RECONCILE);
+    let alive = group_alive(pid);
+    kill_group(pid);
+    reaper.join().unwrap();
+    assert!(alive, "a live old command is not killed");
+    assert_eq!(left.json(0), nothing());
+
+    let out = gait.cli(RECONCILE).json(0);
+    assert_eq!(out, reconciled("old", "ended, exit unknown", "sent"));
+    assert_eq!(gait.cli(RECONCILE).json(0), nothing());
+    assert_eq!(gait.notices().len(), 1);
+}
+
+#[test]
+fn reads_show_an_unreported_process_and_change_nothing() {
+    let gait = Gait::with_bare_parent();
+    let supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+    let group = supervisor.pid();
+    let listed = gait.cli(&["processes", "list"]).json(0);
+    assert_eq!(listed["items"][0]["status"], "running", "{listed}");
+    kill_group(group);
+    until("the command to be gone", || !group_alive(group));
+    let before = gait.records();
+
+    for args in [&["processes"][..], &["processes", "list", "--all"]] {
+        let listed = gait.cli(args).json(0);
+        assert_eq!(listed["items"].as_array().unwrap().len(), 1, "{listed}");
+        assert_eq!(listed["items"][0]["status"], "ended-unreported", "{listed}");
+    }
+    gait.cli(&["ps"]).json(0);
+
+    assert_eq!(gait.records(), before);
+    assert!(gait.notices().is_empty());
+}
+
+#[test]
+fn a_wake_from_reconcile_runs_in_the_parents_codebase() {
+    let plan = HashMap::from([((Role::Parent, 0), Reply::Hold)]);
+    // The parent's own turn is answered at once; the wake's is held.
+    let (gait, model) = Gait::with_parent_planned(plan, |model| model.release());
+    model.wait_held();
+    let _supervisor = orphan(&gait, "svc", WAIT_FOR_GO);
+
+    let mut command = gait.command();
+    command
+        .current_dir(gait.tmp.path())
+        .args(["--gait-dir", "g d:x"])
+        .args(RECONCILE)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .process_group(0);
+    let child = command.spawn().unwrap();
+    let group = child.id() as i32;
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success());
+    model.wait_held();
+    let code = gait.code.canonicalize().unwrap();
+    let cwds = cwds_of_group(group);
+    model.release();
+    until("the wake to exit", || !group_alive(group));
+    assert!(!cwds.is_empty());
+    assert!(cwds.iter().all(|cwd| *cwd == code), "{cwds:?}");
+}
+
+/// The working directories of the live members of a process group.
+fn cwds_of_group(group: i32) -> Vec<PathBuf> {
+    std::fs::read_dir("/proc")
+        .unwrap()
+        .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
+        // SAFETY: only asks for the group of a pid.
+        .filter(|pid| unsafe { libc::getpgid(*pid) } == group)
+        .filter_map(|pid| std::fs::read_link(format!("/proc/{pid}/cwd")).ok())
+        .collect()
 }
