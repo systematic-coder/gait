@@ -1,5 +1,8 @@
+use std::path::{Path, PathBuf};
+
 use crate::permissions::simple_command::BLANKS;
 use crate::permissions::{command_patterns, split_commands};
+use crate::sandbox::SandboxScope;
 use crate::tools::ToolCtx;
 use crate::tools::ToolError;
 use crate::types::{PermissionRequest, Tool, ToolPermission};
@@ -39,6 +42,67 @@ pub struct ShellExecution {
     pub exit_code: Option<i32>,
     /// Bounded captured output (stdout + stderr).
     pub output: String,
+}
+
+/// `cmd` as a command of the model's own: `sh -c` in `cwd`, with the
+/// environment such a command gets. The caller sets the streams.
+pub fn model_command(cmd: &str, cwd: &Path, command_telemetry: bool) -> std::process::Command {
+    let mut command = std::process::Command::new("sh");
+    command
+        .args(["-c", cmd])
+        .current_dir(cwd)
+        .env_clear()
+        .envs(
+            std::env::vars()
+                .filter(|(k, _)| crate::env_passes_to_model_commands(k, command_telemetry)),
+        )
+        // Suppress colour output: programs check TERM and NO_COLOR before emitting ANSI.
+        .env("TERM", "dumb")
+        .env("NO_COLOR", "1");
+    command
+}
+
+/// The directory one shell call runs in. Every call is independent: a relative
+/// `requested` resolves against the codebase `root`, an absolute one is used
+/// as-is, and none IS the root. A requested directory that resolves inside
+/// `scope` is recorded as a `Cwd` event; otherwise the message says why not.
+pub(crate) fn resolve_cwd(
+    root: &Path,
+    requested: Option<&str>,
+    scope: Option<&SandboxScope>,
+    rec: &dyn crate::types::Rec,
+) -> Result<PathBuf, String> {
+    let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(root.to_path_buf());
+    };
+    let p = Path::new(req);
+    let target = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        root.join(p)
+    };
+    let dir = match std::fs::canonicalize(&target) {
+        Ok(dir) if dir.is_dir() => dir,
+        _ => return Err(format!("cd: no such directory: {req}")),
+    };
+    // canonicalize()+is_dir() only prove the path resolves — they say nothing
+    // about the kernel sandbox scope. A path outside scope can still pass
+    // (canonicalize is metadata-only and typically allowed broadly even when
+    // data access is scoped), so it is rejected here with a clean,
+    // immediately-attributable error rather than by the sandbox at spawn.
+    if let Some(scope) = scope {
+        let in_scope = scope.read_all
+            || scope.readable.iter().any(|r| dir.starts_with(r))
+            || scope.writable.iter().any(|w| dir.starts_with(w));
+        if !in_scope {
+            return Err(format!("cd: outside sandbox scope: {}", dir.display()));
+        }
+    }
+    // Audit trail only (published live and kept in the transcript): nothing
+    // folds it back into a "current directory" for later calls, so a record
+    // error does not fail the call.
+    let _ = rec.record(crate::proto::events::cwd(&dir.to_string_lossy()));
+    Ok(dir)
 }
 
 pub struct ShellTool {
@@ -121,62 +185,18 @@ impl Tool for ShellTool {
         let params: ShellParams = serde_json::from_value(args)
             .map_err(|e| crate::tools::ToolError::InvalidParams(e.to_string()))?;
 
-        // Every call is independent: a relative `cwd` resolves against the codebase
-        // root, an absolute `cwd` is used as-is, and an omitted `cwd` IS the root —
-        // never "wherever an earlier call happened to land." Nothing carries forward
-        // between calls; the per-result `[cwd: ...]` echo below is how the model
-        // learns where a command actually ran.
-        let root = &self.ctx.codebase_path;
-        let run_dir = match params
-            .cwd
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(req) => {
-                let p = std::path::Path::new(req);
-                let target = if p.is_absolute() {
-                    p.to_path_buf()
-                } else {
-                    root.join(p)
-                };
-                match std::fs::canonicalize(&target) {
-                    Ok(dir) if dir.is_dir() => {
-                        // canonicalize()+is_dir() only prove the path resolves — they say
-                        // nothing about the kernel sandbox scope. A path outside scope can
-                        // still pass this check (canonicalize is metadata-only and typically
-                        // allowed broadly even when data access is scoped), so it must be
-                        // rejected here with a clean, immediately-attributable error rather
-                        // than let the kernel sandbox reject the subprocess itself later.
-                        if let Some(scope) = &self.ctx.scope {
-                            let in_scope = scope.read_all
-                                || scope.readable.iter().any(|r| dir.starts_with(r))
-                                || scope.writable.iter().any(|w| dir.starts_with(w));
-                            if !in_scope {
-                                let error = format!("cd: outside sandbox scope: {}", dir.display());
-                                let model = serde_json::json!({ "output": error, "exit_code": 1 });
-                                return Err(ToolError::Failed { model, error });
-                            }
-                        }
-                        // Record via the Recorder: appends a plain historical `Cwd` event to
-                        // the session transcript and publishes it live (stderr via the
-                        // StdioSink, and to any REPL subscriber). Nothing folds this back into
-                        // an authoritative "current directory" for later calls anymore — it's
-                        // audit trail only. cwd event is best-effort: shell executed
-                        // successfully, do not fail on record error.
-                        let _ = rec.record(crate::proto::events::cwd(&dir.to_string_lossy()));
-                        dir
-                    }
-                    _ => {
-                        let error = format!("cd: no such directory: {}", req);
-                        let model = serde_json::json!({ "output": error, "exit_code": 1 });
-                        return Err(ToolError::Failed { model, error });
-                    }
-                }
-            }
-            None => root.clone(),
-        };
-        let cwd = run_dir;
+        // The per-result `[cwd: ...]` echo below is how the model learns where
+        // a command actually ran.
+        let cwd = resolve_cwd(
+            &self.ctx.codebase_path,
+            params.cwd.as_deref(),
+            self.ctx.scope.as_ref(),
+            rec,
+        )
+        .map_err(|error| {
+            let model = serde_json::json!({ "output": error, "exit_code": 1 });
+            ToolError::Failed { model, error }
+        })?;
 
         // ── Detached process branch ─────────────────────────────────────────
         if params.detached {
@@ -283,19 +303,14 @@ impl Tool for ShellTool {
 
         let timeout_secs = self.ctx.shell_timeout_secs;
 
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.args(["-c", &params.cmd])
-            .current_dir(&cwd)
-            .stdin(std::process::Stdio::null())
+        let mut cmd = tokio::process::Command::from(model_command(
+            &params.cmd,
+            &cwd,
+            self.ctx.command_telemetry,
+        ));
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| {
-                crate::env_passes_to_model_commands(k, self.ctx.command_telemetry)
-            }))
-            // Suppress colour output: programs check TERM and NO_COLOR before emitting ANSI.
-            .env("TERM", "dumb")
-            .env("NO_COLOR", "1");
+            .stderr(std::process::Stdio::piped());
         crate::process::scope::configure_own_group(&mut cmd);
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         // Open before the command can swap the name; truncate only once the command has started
@@ -487,18 +502,11 @@ impl ShellTool {
 
         let timeout_secs = self.ctx.shell_timeout_secs;
 
-        let mut cmd = tokio::process::Command::new("sh");
-        cmd.args(["-c", command])
-            .current_dir(&cwd)
-            .stdin(std::process::Stdio::null())
+        let mut cmd =
+            tokio::process::Command::from(model_command(command, &cwd, self.ctx.command_telemetry));
+        cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| {
-                crate::env_passes_to_model_commands(k, self.ctx.command_telemetry)
-            }))
-            .env("TERM", "dumb")
-            .env("NO_COLOR", "1");
+            .stderr(std::process::Stdio::piped());
         crate::process::scope::configure_own_group(&mut cmd);
         let mut child = cmd.spawn().map_err(|e| {
             // Spawn error: no exit code

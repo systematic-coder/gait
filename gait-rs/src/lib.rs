@@ -262,6 +262,10 @@ pub async fn __dispatch_role(argv: &[String]) {
                 /// this call only. Missing = false.
                 #[arg(long, default_value = "false")]
                 unix_connect: String,
+                /// The command of a detached shell call: the hand answers, then
+                /// becomes the command with its output on this new file.
+                #[arg(long)]
+                detached_log: Option<std::path::PathBuf>,
                 /// Passed by the spine on Linux (`Containment::configure_enrolled`)
                 /// so this hand joins the brain's cascade group before it runs.
                 #[arg(long = "cascade-group", hide = true)]
@@ -286,6 +290,7 @@ pub async fn __dispatch_role(argv: &[String]) {
                 output_spool: a.output_spool,
                 seal: a.seal != "false",
                 unix_connect: a.unix_connect != "false",
+                detached_log: a.detached_log,
             };
             run_hand(config).await;
         }

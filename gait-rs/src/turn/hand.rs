@@ -5,10 +5,14 @@
 //! the `Impulse.requested` scope, runs the requested tool against a buffering
 //! `Recorder`, writes a binary `Feedback` on stdout, exits.
 //!
+//! For a detached shell command (`--detached-log`) it writes its response once
+//! sealed and then becomes the command, so the hand's pid is the command's.
+//!
 //! This is the Phase 2a subprocess boundary between the brain (turn loop) and
 //! a sealed hand. Wire encoding is binary protobuf (prost `encode_to_vec` /
 //! `decode`).
 
+use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -29,14 +33,23 @@ use gait_proto::gait::sandbox::v1::{
 
 // ── respond helpers ───────────────────────────────────────────────────────────
 
-/// Encode one `HandResponse` to stdout and exit. Every hand outcome goes
-/// through here — there is no other reply channel.
-fn respond(outcome: hand_response::Outcome) -> ! {
+/// A detached hand that runs nothing exits with this, so that whoever waits
+/// for the command never reads a refusal as its success.
+const DETACHED_REFUSED_EXIT: i32 = 126;
+/// The sealed hand could not become the command.
+#[cfg(unix)]
+const DETACHED_EXEC_FAILED_EXIT: i32 = 127;
+
+/// Encode one `HandResponse` to stdout. Every hand outcome goes through here —
+/// there is no other reply channel.
+fn write_response(outcome: hand_response::Outcome) {
     let resp = HandResponse {
         outcome: Some(outcome),
     };
     let bytes = resp.encode_to_vec();
-    if let Err(e) = std::io::Write::write_all(&mut std::io::stdout(), &bytes) {
+    let written = std::io::Write::write_all(&mut std::io::stdout(), &bytes)
+        .and_then(|()| std::io::Write::flush(&mut std::io::stdout()));
+    if let Err(e) = written {
         // stdout is gone — nothing more we can do; the spine's crash fallback handles it.
         // stderr may be closed too (the reader process is gone), so ignore any write failure.
         let _ = std::io::Write::write_fmt(
@@ -45,8 +58,29 @@ fn respond(outcome: hand_response::Outcome) -> ! {
         );
         crate::trace::exit(1);
     }
-    let _ = std::io::Write::flush(&mut std::io::stdout());
-    crate::trace::exit(0);
+}
+
+/// Write the response and exit.
+fn respond(outcome: hand_response::Outcome, code: i32) -> ! {
+    write_response(outcome);
+    crate::trace::exit(code);
+}
+
+/// Write the response, then become `command`. Its streams replace the hand's,
+/// which closes the reply pipe: the reader gets the response and end of file
+/// while the command runs.
+#[cfg(unix)]
+fn respond_and_become(outcome: hand_response::Outcome, detached: Detached) -> ! {
+    use std::os::unix::process::CommandExt as _;
+    let Detached {
+        mut command,
+        mut log,
+    } = detached;
+    write_response(outcome);
+    // Returns only on failure, after the response said the command starts.
+    let error = command.exec();
+    let _ = std::io::Write::write_fmt(&mut log, format_args!("gait: could not run sh: {error}\n"));
+    std::process::exit(DETACHED_EXEC_FAILED_EXIT);
 }
 
 fn err_outcome(msg: impl Into<String>) -> hand_response::Outcome {
@@ -112,6 +146,26 @@ pub struct HandConfig {
     /// `sockets` whitelist grant, read by the spine off the raw grant strings).
     /// Never comes from the wire's scope.
     pub unix_connect: bool,
+    /// Set for a detached shell command: the new file its output goes to.
+    pub detached_log: Option<PathBuf>,
+}
+
+/// A sealed detached command, ready for the hand to become it.
+struct Detached {
+    command: std::process::Command,
+    log: File,
+}
+
+/// How a hand ends.
+enum HandEnd {
+    Respond(hand_response::Outcome),
+    Become(hand_response::Outcome, Detached),
+}
+
+impl From<hand_response::Outcome> for HandEnd {
+    fn from(outcome: hand_response::Outcome) -> Self {
+        HandEnd::Respond(outcome)
+    }
 }
 
 // ── run_hand ──────────────────────────────────────────────────────────────────
@@ -152,6 +206,9 @@ macro_rules! tmark {
 /// 2. Build `SandboxScope` from `Impulse.requested` and apply the seal.
 /// 3. Run the requested tool against a buffering `Recorder`.
 /// 4. Write binary `Feedback` on stdout.
+///
+/// With `detached_log`, step 3 is instead: write the response and become the
+/// command.
 pub async fn run_hand(config: HandConfig) {
     #[cfg(unix)]
     install_sigterm_guard();
@@ -159,25 +216,38 @@ pub async fn run_hand(config: HandConfig) {
     // process, so the span is exported.
     // The hand's span and exporter start inside `hand_body`, after the seal.
     tmark!("start");
-    let outcome = hand_body(config).await;
-    respond(outcome)
+    let refused = if config.detached_log.is_some() {
+        DETACHED_REFUSED_EXIT
+    } else {
+        0
+    };
+    match hand_body(config).await {
+        HandEnd::Respond(outcome) => respond(outcome, refused),
+        #[cfg(unix)]
+        HandEnd::Become(outcome, detached) => respond_and_become(outcome, detached),
+        #[cfg(not(unix))]
+        HandEnd::Become(..) => respond(
+            err_outcome("a detached command needs a unix system"),
+            refused,
+        ),
+    }
 }
 
-async fn hand_body(config: HandConfig) -> hand_response::Outcome {
+async fn hand_body(config: HandConfig) -> HandEnd {
     // Read binary Impulse from stdin.
     let mut buf = Vec::new();
     if let Err(e) = std::io::stdin().read_to_end(&mut buf) {
-        return err_outcome(format!("stdin read failed: {e}"));
+        return err_outcome(format!("stdin read failed: {e}")).into();
     }
     let impulse = match Impulse::decode(buf.as_slice()) {
         Ok(r) => r,
-        Err(e) => return err_outcome(format!("bad Impulse: {e}")),
+        Err(e) => return err_outcome(format!("bad Impulse: {e}")).into(),
     };
     let declared_output_mode = match ProtoOutputCaptureMode::try_from(impulse.output_capture_mode) {
         Ok(ProtoOutputCaptureMode::Returned) => crate::types::OutputCaptureMode::Returned,
         Ok(ProtoOutputCaptureMode::Spool) => crate::types::OutputCaptureMode::Spool,
         Ok(ProtoOutputCaptureMode::Unspecified) | Err(_) => {
-            return err_outcome("invalid or unspecified output capture mode")
+            return err_outcome("invalid or unspecified output capture mode").into()
         }
     };
 
@@ -204,7 +274,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         gait_types::config::ConfigLoadPolicy::Strict,
     ) {
         Ok(c) => c,
-        Err(e) => return err_outcome(config_invalid_message(&e)),
+        Err(e) => return err_outcome(config_invalid_message(&e)).into(),
     };
     tmark!("config_loaded");
 
@@ -222,9 +292,13 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
         config.unix_connect,
     ) {
         Ok(scope) => scope,
-        Err(e) => return err_outcome(deny_home_unresolved_message(&e)),
+        Err(e) => return err_outcome(deny_home_unresolved_message(&e)).into(),
     };
     tmark!("seal_scope_built");
+
+    if let Some(log) = config.detached_log.as_deref() {
+        return become_detached(&config, &args_json, &local_config, &seal_scope, log);
+    }
 
     let ctx = {
         let mut ctx = ToolCtx::new(
@@ -257,7 +331,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     let tools = builtin_tools(ctx, vec![], vec![], vec![], Repos::production());
     let tool = match tools.iter().find(|t| t.name() == config.tool) {
         Some(t) => t,
-        None => return err_outcome(format!("unknown tool: {}", config.tool)),
+        None => return err_outcome(format!("unknown tool: {}", config.tool)).into(),
     };
     if tool.output_capture_mode() != declared_output_mode
         || declared_output_mode != supplied_output_mode
@@ -268,7 +342,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             tool.output_capture_mode(),
             declared_output_mode,
             supplied_output_mode
-        ));
+        )).into();
     }
 
     // Schema-guided coercion (string -> scalar, float -> int) needs the tool's
@@ -292,19 +366,10 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     }
     tmark!("precreate_write_allows");
 
-    // Apply the seal BEFORE any tool I/O. The hand enforces the kernel sandbox
-    // itself — this is irreversible.
-    let seal_status = if config.seal {
-        // The applier reads this to fail closed only when require demands it.
-        crate::sandbox::set_sandbox_require(local_config.sandbox.require);
-        let applied = crate::sandbox::platform_sandbox().apply(&seal_scope);
-        tmark!("seal_applied");
-        match settle_seal(local_config.sandbox.require, applied) {
-            Ok(status) => status,
-            Err(required) => return err_outcome(required),
-        }
-    } else {
-        crate::sandbox::SandboxStatus::Noop
+    // Apply the seal BEFORE any tool I/O.
+    let seal_status = match seal(config.seal, &local_config, &seal_scope) {
+        Ok(status) => status,
+        Err(required) => return err_outcome(required).into(),
     };
 
     // Start telemetry only now: its exporter threads begin life under the seal
@@ -314,28 +379,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
     tmark!("init_deferred");
     let span = crate::trace::hand_span(&config.tool, &config.session);
 
-    // Emit the SandboxApplied event so the brain can log it.
-    let scope_paths: Vec<String> = seal_scope
-        .writable
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    let (enforcement_str, reason) = match &seal_status {
-        crate::sandbox::SandboxStatus::Active => ("active", None),
-        crate::sandbox::SandboxStatus::ActiveWithNotes { notes } => {
-            ("active", Some(notes.join("; ")))
-        }
-        crate::sandbox::SandboxStatus::Unavailable { reason } => {
-            ("unavailable", Some(reason.clone()))
-        }
-        crate::sandbox::SandboxStatus::Noop => ("noop", None),
-    };
-    rec.record(crate::proto::events::sandbox_applied(
-        enforcement_str,
-        scope_paths,
-        reason,
-    ))
-    .ok();
+    record_sandbox_applied(&rec, &seal_status, &seal_scope);
 
     let mut execute_failed = false;
     let mut script_error: Option<String> = None;
@@ -634,7 +678,131 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             None
         },
     };
-    hand_response::Outcome::Feedback(feedback)
+    hand_response::Outcome::Feedback(feedback).into()
+}
+
+/// Apply the seal when `engaged`. The hand enforces the kernel sandbox itself
+/// — this is irreversible.
+fn seal(
+    engaged: bool,
+    local_config: &gait_types::config::GaitConfig,
+    scope: &SandboxScope,
+) -> Result<crate::sandbox::SandboxStatus, SandboxRequired> {
+    if !engaged {
+        return Ok(crate::sandbox::SandboxStatus::Noop);
+    }
+    // The applier reads this to fail closed only when require demands it.
+    crate::sandbox::set_sandbox_require(local_config.sandbox.require);
+    let applied = crate::sandbox::platform_sandbox().apply(scope);
+    tmark!("seal_applied");
+    settle_seal(local_config.sandbox.require, applied)
+}
+
+/// Record the `SandboxApplied` event so the brain can log it.
+fn record_sandbox_applied(
+    rec: &Recorder,
+    status: &crate::sandbox::SandboxStatus,
+    scope: &SandboxScope,
+) {
+    let scope_paths: Vec<String> = scope
+        .writable
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect();
+    let (enforcement_str, reason) = match status {
+        crate::sandbox::SandboxStatus::Active => ("active", None),
+        crate::sandbox::SandboxStatus::ActiveWithNotes { notes } => {
+            ("active", Some(notes.join("; ")))
+        }
+        crate::sandbox::SandboxStatus::Unavailable { reason } => {
+            ("unavailable", Some(reason.clone()))
+        }
+        crate::sandbox::SandboxStatus::Noop => ("noop", None),
+    };
+    rec.record(crate::proto::events::sandbox_applied(
+        enforcement_str,
+        scope_paths,
+        reason,
+    ))
+    .ok();
+}
+
+// ── detached ──────────────────────────────────────────────────────────────────
+
+/// The log of a detached command: a file this call creates, never one that is
+/// already there and never through a link. It is opened before the seal, so the
+/// command needs no write access to it.
+fn open_new_log(path: &Path) -> std::io::Result<File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.append(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NOFOLLOW);
+    }
+    options.open(path)
+}
+
+/// Seal this process for a detached shell command and prepare what it becomes.
+/// Anything that stops short of that is the response, and nothing runs.
+fn become_detached(
+    config: &HandConfig,
+    args: &serde_json::Value,
+    local_config: &gait_types::config::GaitConfig,
+    scope: &SandboxScope,
+    log_path: &Path,
+) -> HandEnd {
+    if config.tool != "shell" {
+        return err_outcome(format!("{} cannot run detached", config.tool)).into();
+    }
+    let Some(cmd) = args.get("cmd").and_then(|v| v.as_str()) else {
+        return err_outcome("a detached shell call needs `cmd`").into();
+    };
+    let rec = Recorder::buffering();
+    let requested_cwd = args.get("cwd").and_then(|v| v.as_str());
+    let cwd = match crate::tools::shell::resolve_cwd(
+        &config.codebase,
+        requested_cwd,
+        Some(scope),
+        &rec,
+    ) {
+        Ok(cwd) => cwd,
+        Err(e) => return err_outcome(e).into(),
+    };
+    let opened =
+        open_new_log(log_path).and_then(|log| Ok((log.try_clone()?, log.try_clone()?, log)));
+    let (stdout, stderr, log) = match opened {
+        Ok(files) => files,
+        Err(e) => {
+            return err_outcome(format!("cannot create the log {}: {e}", log_path.display())).into()
+        }
+    };
+    if config.seal {
+        precreate_write_allows(&config.gait_dir, &config.session, &config.tool);
+    }
+    let status = match seal(config.seal, local_config, scope) {
+        Ok(status) => status,
+        Err(required) => return err_outcome(required).into(),
+    };
+    // The hand's span has to leave now: becoming the command ends the exporters.
+    crate::telemetry::init_deferred();
+    drop(crate::trace::hand_span(&config.tool, &config.session));
+    crate::telemetry::flush();
+    record_sandbox_applied(&rec, &status, scope);
+
+    let mut command = crate::tools::shell::model_command(cmd, &cwd, local_config.command_telemetry);
+    command
+        .stdin(std::process::Stdio::null())
+        .stdout(stdout)
+        .stderr(stderr);
+    let feedback = Feedback {
+        events: rec.take_buffer(),
+        ..Default::default()
+    };
+    HandEnd::Become(
+        hand_response::Outcome::Feedback(feedback),
+        Detached { command, log },
+    )
 }
 
 // ── build_scope_from_impulse ──────────────────────────────────────────────────
