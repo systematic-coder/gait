@@ -515,6 +515,11 @@ fn a_turn_that_launches_the_brain_does_not_overflow_the_stack() {
         "no exit code (a signal?): {}",
         stderr(&out)
     );
+    let line = stdout(&out);
+    assert!(
+        !line.contains("brain exited without a finalized turn"),
+        "the failure does not say why: {line}"
+    );
 }
 
 #[test]

@@ -810,6 +810,75 @@ mod tests {
     }
 
     #[test]
+    fn a_403_a_new_login_cannot_fix_has_no_kind() {
+        for body in [
+            r#"{"error":{"code":"chatpass_v2_entitlement"}}"#,
+            r#"{"error":{"code":"subscription_sharing_user_not_eligible"}}"#,
+            r#"{"error":{"code":"subscription_sharing_route_not_supported"}}"#,
+            r#"{"error":{"code":"unsupported_country_region_territory"}}"#,
+            r#"{"error":{"code":"model_not_found","type":"invalid_request_error"}}"#,
+            r#"{"error":{"code":"content_policy_violation"}}"#,
+            r#"{"type":"error","error":{"type":"permission_error"}}"#,
+            r#"{"error":{"code":403,"message":"flagged by moderation"}}"#,
+            r#"{"error":{"code":"mystery_code"}}"#,
+            "<html>blocked</html>",
+            "",
+        ] {
+            let e = http_error(403, body);
+            assert_eq!(e.refusal(), None, "{body}");
+            assert_eq!(e.code(), "gait.provider.http", "{body}");
+            assert_eq!(e.class(), ErrorClass::Logical, "{body}");
+        }
+    }
+
+    #[test]
+    fn a_403_that_names_a_bad_credential_is_authentication_failed() {
+        for body in [
+            r#"{"error":{"code":"invalid_api_key"}}"#,
+            r#"{"error":{"code":"token_expired"}}"#,
+            r#"{"type":"error","error":{"type":"authentication_error"}}"#,
+        ] {
+            let e = http_error(403, body);
+            assert_eq!(e.refusal(), Some(Refusal::Authentication), "{body}");
+        }
+        assert_eq!(http_error(401, "").refusal(), Some(Refusal::Authentication));
+    }
+
+    #[test]
+    fn a_refusal_inside_a_stream_has_the_class_of_the_http_status() {
+        for (refusal, status) in [(Refusal::Authentication, 401), (Refusal::RateLimit, 429)] {
+            let streamed = ProviderError::Refused {
+                refusal,
+                message: "refused".into(),
+            };
+            let http = http_error(status, "");
+            assert_eq!(streamed.code(), http.code(), "{refusal:?}");
+            assert_eq!(streamed.class(), http.class(), "{refusal:?}");
+        }
+        // A limit the provider names on another status is the same failure.
+        let limit = http_error(400, r#"{"error":{"code":"insufficient_quota"}}"#);
+        assert_eq!(limit.class(), ErrorClass::Transient);
+    }
+
+    #[test]
+    fn login_failures_have_a_kind_and_temporary_ones_do_not() {
+        for code in [
+            "gait.auth.login_required",
+            "gait.auth.login_rejected",
+            "gait.auth_store.external_credential_missing",
+        ] {
+            assert_eq!(error_kind(code), Some("authentication_failed"), "{code}");
+        }
+        for code in [
+            "gait.auth.retryable",
+            "gait.auth.other",
+            "gait.provider.http",
+        ] {
+            assert_eq!(error_kind(code), None, "{code}");
+        }
+    }
+
+    #[test]
     fn auth_error_variant_keeps_the_expired_code() {
         let e = ProviderError::Auth(gait_auth::AuthError::Expired(
             "run `codex login` again".into(),

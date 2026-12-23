@@ -951,4 +951,16 @@ mod tests {
             "the error must name the entry: {error}"
         );
     }
+
+    #[test]
+    fn a_turn_that_cannot_start_reports_the_errors_own_message() {
+        let cause = gait_auth::AuthError::MissingApiKey;
+        let error = coded_error::attach(anyhow::anyhow!("provider: {cause}"), &cause);
+        let turn = super::uncompleted_turn(&error).expect("a coded error has a turn");
+        assert_eq!(turn.message, "provider: API key is required");
+        assert_eq!(
+            turn.error_code.as_deref(),
+            Some("gait.auth.missing_api_key")
+        );
+    }
 }
