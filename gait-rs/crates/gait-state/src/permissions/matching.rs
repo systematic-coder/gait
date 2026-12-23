@@ -2,6 +2,8 @@ use crate::types::{PermissionRequest, ToolPermission};
 use gait_types::config::SandboxWhitelistEntry;
 use gait_types::sandbox_grant::SandboxGrant;
 
+use super::simple_command::BLANKS;
+
 /// The user's decision when prompted about a pending tool call.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PermissionChoice {
@@ -266,22 +268,22 @@ fn scan_operators(cmd: &str) -> Vec<String> {
         match bytes[i] {
             b'|' => {
                 if bytes.get(i + 1) == Some(&b'|') {
-                    segments.push(cmd[start..i].trim().to_string());
+                    segments.push(cmd[start..i].trim_matches(BLANKS).to_string());
                     i += 2;
                 } else {
-                    segments.push(cmd[start..i].trim().to_string());
+                    segments.push(cmd[start..i].trim_matches(BLANKS).to_string());
                     i += 1;
                 }
                 start = i;
             }
             b';' => {
-                segments.push(cmd[start..i].trim().to_string());
+                segments.push(cmd[start..i].trim_matches(BLANKS).to_string());
                 i += 1;
                 start = i;
             }
             b'&' => {
                 if bytes.get(i + 1) == Some(&b'&') {
-                    segments.push(cmd[start..i].trim().to_string());
+                    segments.push(cmd[start..i].trim_matches(BLANKS).to_string());
                     i += 2;
                     start = i;
                 } else {
@@ -291,7 +293,7 @@ fn scan_operators(cmd: &str) -> Vec<String> {
                         // fd-dup redirect (2>&1, 1>&2, &>file) — not an operator.
                         i += 1;
                     } else {
-                        segments.push(cmd[start..i].trim().to_string());
+                        segments.push(cmd[start..i].trim_matches(BLANKS).to_string());
                         i += 1;
                         start = i;
                     }
@@ -300,7 +302,7 @@ fn scan_operators(cmd: &str) -> Vec<String> {
             _ => i += 1,
         }
     }
-    segments.push(cmd[start..].trim().to_string());
+    segments.push(cmd[start..].trim_matches(BLANKS).to_string());
     segments.retain(|s| !s.is_empty());
     segments
 }
@@ -314,14 +316,14 @@ pub fn command_patterns(cmd: &str) -> Vec<String> {
         // Not one simple command: no wildcard pattern may stand for it, so a
         // saved "allow cmd *" cannot cover `cmd $(anything)`. Only the exact
         // text can be allowed.
-        let exact = cmd.trim();
+        let exact = cmd.trim_matches(BLANKS);
         return if exact.is_empty() {
             vec![]
         } else {
             vec![exact.to_string()]
         };
     }
-    let tokens: Vec<&str> = cmd.split_whitespace().collect();
+    let tokens: Vec<&str> = cmd.split(BLANKS).filter(|t| !t.is_empty()).collect();
     if tokens.is_empty() {
         return vec![];
     }
@@ -362,7 +364,7 @@ pub fn whitelist_match<'a>(
     if !super::simple_command::is_simple_command(cmd) {
         return None;
     }
-    let candidate = cmd.trim();
+    let candidate = cmd.trim_matches(BLANKS);
     whitelist.iter().find_map(|entry| {
         wildcard_match(&entry.pattern, candidate).then(|| {
             let grants = entry
@@ -1071,5 +1073,27 @@ mod tests {
             &shell_request("ls 'rm x'"),
             &deny
         ));
+    }
+
+    /// `sh` takes these characters as part of a file name, so a grant for
+    /// `./run.sh` must not cover the other file they name.
+    #[test]
+    fn unicode_whitespace_is_not_trimmed_from_a_grant() {
+        let wl = vec![SandboxWhitelistEntry {
+            pattern: "./run.sh".into(),
+            grants: vec!["unsandbox".into()],
+        }];
+        let allow = vec!["shell:./run.sh *".to_string()];
+        assert!(whitelist_match("./run.sh \n", &wl).is_some());
+        for cmd in [
+            "./run.sh\u{a0}",
+            "./run.sh\u{c}",
+            "./run.sh\u{2003}",
+            "\u{a0}./run.sh",
+        ] {
+            assert!(whitelist_match(cmd, &wl).is_none(), "{cmd:?}");
+            assert!(!is_request_approved("shell", &shell_request(cmd), &allow), "{cmd:?}");
+        }
+        assert!(!is_request_approved("shell", &shell_request("./run.sh\u{a0}x"), &allow));
     }
 }

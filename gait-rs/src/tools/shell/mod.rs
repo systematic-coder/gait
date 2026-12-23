@@ -1,3 +1,4 @@
+use crate::permissions::simple_command::BLANKS;
 use crate::permissions::{command_patterns, split_commands};
 use crate::tools::ToolCtx;
 use crate::tools::ToolError;
@@ -86,11 +87,11 @@ impl Tool for ShellTool {
         // its quotes. Anything else is split on its operators, and every
         // segment must be allowed (a pipeline is allowed stage by stage).
         let segs = if crate::permissions::simple_command::is_simple_command(cmd) {
-            vec![cmd.trim().to_string()]
+            vec![cmd.trim_matches(BLANKS).to_string()]
         } else {
             let split = split_commands(cmd);
             if split.is_empty() {
-                vec![cmd.trim().to_string()]
+                vec![cmd.trim_matches(BLANKS).to_string()]
             } else {
                 split
             }

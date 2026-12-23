@@ -41,6 +41,7 @@ pub struct Analysis {
     /// included, in the order they open. Used so a deny rule still sees a
     /// command that runs inside a substitution.
     pub nested: Vec<String>,
+    depth: usize,
 }
 
 /// True when `cmd` is one simple command that no grant text can be stretched
@@ -56,12 +57,25 @@ pub fn nested_commands(cmd: &str) -> Vec<String> {
 
 /// Lex `cmd`. Never fails: whatever does not lex makes it not simple.
 pub fn analyze(cmd: &str) -> Analysis {
+    analyze_at(cmd, 0)
+}
+
+/// Substitutions nested deeper than this are not read: the command is already
+/// not simple, and reading on would recurse without bound.
+const MAX_DEPTH: usize = 8;
+
+/// The characters a shell trims around a command. Not `str::trim`: to `sh` a
+/// no-break space or a form feed is part of a file name.
+pub const BLANKS: [char; 3] = [' ', '\t', '\n'];
+
+fn analyze_at(cmd: &str, depth: usize) -> Analysis {
     // Trailing newlines start nothing. A `\r` is an ordinary byte to the
     // shell (`>&1\r` names a file), so it stays and is refused.
-    let cmd = cmd.trim_end_matches(['\n', ' ', '\t']);
+    let cmd = cmd.trim_end_matches(BLANKS);
     let mut out = Analysis {
-        simple: !cmd.trim().is_empty(),
+        simple: !cmd.trim_matches(BLANKS).is_empty(),
         nested: Vec::new(),
+        depth,
     };
     // The shell joins a line ending in a backslash before it reads it, so the
     // joined text is what names the nested commands; the command is not simple.
@@ -363,10 +377,14 @@ fn record_inner(inner: &str, out: &mut Analysis) {
     if inner.starts_with('(') {
         return;
     }
-    if !inner.trim().is_empty() {
-        out.nested.push(inner.trim().to_string());
+    if out.depth >= MAX_DEPTH {
+        return;
     }
-    let nested = analyze(inner);
+    let text = inner.trim_matches(BLANKS);
+    if !text.is_empty() {
+        out.nested.push(text.to_string());
+    }
+    let nested = analyze_at(inner, out.depth + 1);
     out.nested.extend(nested.nested);
 }
 
@@ -507,6 +525,7 @@ mod tests {
             "t {Z..a}#'\necho INJECTED >&2\n`'",
             "t {a,b}",
             "t >&1\r",
+            "\u{a0}FOO=1 t\n\r",
         ] {
             assert!(!simple(cmd), "{cmd:?}");
         }
@@ -520,5 +539,12 @@ mod tests {
         assert!(simple("t a#b"));
         assert!(simple("find . -name x -exec cat {} +"));
         assert!(simple("t '{a,b}' \"{c}\""));
+    }
+
+    #[test]
+    fn deep_nesting_is_bounded() {
+        let cmd = format!("{}x{}", "$(".repeat(20_000), ")".repeat(20_000));
+        assert!(!simple(&cmd));
+        assert!(nested_commands(&cmd).len() <= 8);
     }
 }
