@@ -614,7 +614,8 @@ fn build_config_tool(
                 for (key, _) in std::env::vars_os() {
                     if key
                         .to_str()
-                        .is_some_and(|k| crate::is_kept_from_commands(k, command_telemetry)) {
+                        .is_some_and(|k| crate::is_kept_from_commands(k, command_telemetry))
+                    {
                         command.env_remove(&key);
                     }
                 }

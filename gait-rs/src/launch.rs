@@ -399,12 +399,7 @@ impl ProcessExitLaunch {
     /// `tools::shell::shell_quote` so a value containing spaces/quotes
     /// survives the shell round-trip — same quoting discipline the wrapper
     /// used before this was centralized.
-    pub fn to_shell_fragment(
-        &self,
-        exe: &str,
-        user_cmd: &str,
-        command_telemetry: bool,
-    ) -> String {
+    pub fn to_shell_fragment(&self, exe: &str, user_cmd: &str, command_telemetry: bool) -> String {
         use crate::tools::shell::shell_quote;
         let mut argv_str = String::new();
         for tok in self.to_argv_prefix() {
@@ -799,7 +794,10 @@ mod tests {
             name: "t".to_string(),
         };
         let with_telemetry = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", true);
-        assert!(with_telemetry.starts_with("(:\necho hi\n)\n"), "{with_telemetry}");
+        assert!(
+            with_telemetry.starts_with("(:\necho hi\n)\n"),
+            "{with_telemetry}"
+        );
         let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
         let expected = "(unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OTEL_RESOURCE_ATTRIBUTES\necho hi\n)\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
         assert_eq!(fragment, expected);
