@@ -259,26 +259,34 @@ fn a_401_is_authentication_failed() {
 }
 
 #[test]
-fn a_403_is_authentication_failed() {
+fn a_403_that_names_no_bad_credential_has_no_kind() {
     let error = prompt_against(refusing("403 Forbidden"));
-    assert_kind(
-        &error,
-        -32603,
-        "authentication_failed",
-        "gait.provider.authentication_failed",
-    );
+    assert!(error["data"].get("errorKind").is_none(), "{error}");
+    assert_eq!(error["data"]["class"], "logical", "{error}");
 }
 
 #[test]
 fn a_429_is_rate_limit() {
     let error = prompt_against(refusing("429 Too Many Requests"));
     assert_kind(&error, -32603, "rate_limit", "gait.provider.rate_limit");
+    assert_eq!(error["data"]["class"], "transient", "{error}");
 }
 
 #[test]
 fn a_limit_error_inside_a_200_stream_is_rate_limit() {
     let error = prompt_against(streaming_error("rate_limit_exceeded"));
     assert_kind(&error, -32603, "rate_limit", "gait.provider.rate_limit");
+    assert_eq!(error["data"]["class"], "transient", "{error}");
+}
+
+#[test]
+fn a_credential_error_inside_a_200_stream_is_logical_like_a_401() {
+    for error in [
+        prompt_against(streaming_error("invalid_api_key")),
+        prompt_against(refusing("401 Unauthorized")),
+    ] {
+        assert_eq!(error["data"]["class"], "logical", "{error}");
+    }
 }
 
 #[test]

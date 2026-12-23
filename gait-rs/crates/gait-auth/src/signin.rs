@@ -2091,6 +2091,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_unrecognised_403_on_refresh_keeps_the_tokens() {
+        let server = StubServer::new().await;
+        server.respond("/token", 403, "<html>blocked</html>");
+        let auth = ChatGptSignIn::for_tests(test_endpoints(&server), clock(100));
+        let store = MemoryStore::new();
+        save(&store, live_credential("oaiapp_x", "subject")).await;
+        let error = auth
+            .ensure_fresh(SIGNIN_PROVIDER_ID, &AuthContext { store: &store })
+            .await
+            .unwrap_err();
+        assert_eq!(
+            coded_error::CodedError::code(&error),
+            "gait.auth.login_rejected"
+        );
+        assert_eq!(
+            persisted_secret(&store).await.tokens.unwrap().refresh_token,
+            "old-refresh"
+        );
+    }
+
+    #[tokio::test]
     async fn write_failure_after_rotation_attempts_null_tokens() {
         let server = StubServer::new().await;
         server.respond(
@@ -2103,7 +2124,7 @@ mod tests {
         save(&store, live_credential("oaiapp_x", "subject")).await;
         store.fail_next_write();
         assert!(
-            matches!(auth.ensure_fresh(SIGNIN_PROVIDER_ID,&AuthContext{store:&store}).await,Err(AuthError::Other(message)) if message.contains("re-login"))
+            matches!(auth.ensure_fresh(SIGNIN_PROVIDER_ID,&AuthContext{store:&store}).await,Err(AuthError::LoginRequired(message)) if message.contains("re-login"))
         );
         assert!(persisted_secret(&store).await.tokens.is_none());
     }
@@ -2566,11 +2587,27 @@ mod tests {
     }
 
     #[test]
-    fn classify_invalid_client_is_other_with_registration_hint() {
+    fn classify_invalid_client_needs_a_login_with_registration_hint() {
         let error = classify_oauth_error(400, r#"{"error":"invalid_client"}"#);
-        assert!(
-            matches!(&error, AuthError::Other(message) if message == "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again")
-        );
+        assert_eq!(code(&error), "gait.auth.login_rejected");
+        assert!(error.to_string().ends_with(
+            "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again"
+        ));
+    }
+
+    fn code(error: &AuthError) -> &'static str {
+        coded_error::CodedError::code(error)
+    }
+
+    #[test]
+    fn classify_unrecognised_401_and_403_need_a_login() {
+        for status in [401, 403] {
+            for body in [r#"{"error":"something_new"}"#, "not json"] {
+                let error = classify_oauth_error(status, body);
+                assert_eq!(code(&error), "gait.auth.login_rejected", "{status} {body}");
+                assert!(!error.to_string().contains("something_new"));
+            }
+        }
     }
 
     #[test]
