@@ -2141,7 +2141,7 @@ Paths: cli
 ### gait processes stop
 
 ```text
-Stop a running process by name and record the stop.
+Ask a running process to stop.
 
 Usage: gait processes stop [OPTIONS] --id <id>
 
@@ -2170,6 +2170,51 @@ Options:
 Access: writes, destructive
 
 Paths: cli
+
+| Code | Class | Exit |
+|---|---|---|
+| gait.op.not_found | logical | 65 |
+| gait.op.conflict | logical | 65 |
+| gait.op.session_busy | transient | 75 |
+| gait.op.confirmation_required | logical | 65 |
+| gait.op.invalid | logical | 65 |
+| gait.cli.usage | logical | 65 |
+| gait.cli.invalid_input | logical | 65 |
+| gait.cli.not_found | logical | 65 |
+| gait.cli.failed | infrastructure | 69 |
+
+### gait processes reconcile
+
+```text
+End what lost supervisors left running and send the notices still owed to parent sessions.
+
+Usage: gait processes reconcile [OPTIONS]
+
+Options:
+      --pretty
+          Indent the JSON output.
+
+      --compact
+          Print the JSON output on one line.
+
+      --gait-dir <gait_dir>
+          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          
+          [env: GAIT_DIR]
+
+      --identity-dir <identity_dir>
+          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
+
+  -h, --help
+          Print help
+```
+
+Access: writes
+
+Paths: cli
+
+Exits:
+- 3: a notice could not be sent
 
 | Code | Class | Exit |
 |---|---|---|
