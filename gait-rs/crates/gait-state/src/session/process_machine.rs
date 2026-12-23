@@ -2,7 +2,7 @@
 //! happen next to a detached process. The facts are the lines of
 //! `processes.jsonl`; a process's state is the fold over them.
 
-use state_graph::{machine, Machine};
+use state_graph::machine;
 
 machine! {
     name: ProcessLifecycle;
@@ -82,6 +82,7 @@ pub(crate) fn input_of_stop(state: &State) -> Option<Input> {
 mod tests {
     use super::*;
     use coded_error::CodedError;
+    use state_graph::Machine;
 
     #[test]
     fn the_table_refuses_every_pair_the_spec_does_not_list() {
@@ -105,18 +106,53 @@ mod tests {
         use Input as I;
         use State as S;
         let allowed = [
-            (S::Starting(Starting), I::HandRunning(HandRunning), S::Running(Running)),
-            (S::Starting(Starting), I::HandFailed(HandFailed), S::Ended(Ended)),
-            (S::Starting(Starting), I::SupervisorLost(SupervisorLost), S::Ended(Ended)),
+            (
+                S::Starting(Starting),
+                I::HandRunning(HandRunning),
+                S::Running(Running),
+            ),
+            (
+                S::Starting(Starting),
+                I::HandFailed(HandFailed),
+                S::Ended(Ended),
+            ),
+            (
+                S::Starting(Starting),
+                I::SupervisorLost(SupervisorLost),
+                S::Ended(Ended),
+            ),
             (S::Running(Running), I::Exited(Exited), S::Ended(Ended)),
-            (S::Running(Running), I::StopAsked(StopAsked), S::KillAsked(KillAsked)),
-            (S::Running(Running), I::SupervisorLost(SupervisorLost), S::Ended(Ended)),
-            (S::KillAsked(KillAsked), I::StopAsked(StopAsked), S::KillAsked(KillAsked)),
-            (S::KillAsked(KillAsked), I::GroupGone(GroupGone), S::Ended(Ended)),
+            (
+                S::Running(Running),
+                I::StopAsked(StopAsked),
+                S::KillAsked(KillAsked),
+            ),
+            (
+                S::Running(Running),
+                I::SupervisorLost(SupervisorLost),
+                S::Ended(Ended),
+            ),
+            (
+                S::KillAsked(KillAsked),
+                I::StopAsked(StopAsked),
+                S::KillAsked(KillAsked),
+            ),
+            (
+                S::KillAsked(KillAsked),
+                I::GroupGone(GroupGone),
+                S::Ended(Ended),
+            ),
             (S::Ended(Ended), I::Noticed(Noticed), S::Closed(Closed)),
-            (S::Ended(Ended), I::ParentGone(ParentGone), S::Closed(Closed)),
+            (
+                S::Ended(Ended),
+                I::ParentGone(ParentGone),
+                S::Closed(Closed),
+            ),
         ];
-        assert_eq!(ProcessLifecycle::GRAPH.rows.len(), states.len() * inputs.len());
+        assert_eq!(
+            ProcessLifecycle::GRAPH.rows.len(),
+            states.len() * inputs.len()
+        );
         for state in &states {
             for input in &inputs {
                 let step = ProcessLifecycle::transition(state.clone(), input.clone());

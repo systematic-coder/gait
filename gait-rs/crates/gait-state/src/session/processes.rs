@@ -32,8 +32,13 @@ use crate::session::process_machine::{
 enum Line {
     Start(pb::ProcessStart),
     Stop(pb::ProcessStop),
-    KillAsked { id: String },
-    Notified { id: String, outcome: NotifiedOutcome },
+    KillAsked {
+        id: String,
+    },
+    Notified {
+        id: String,
+        outcome: NotifiedOutcome,
+    },
 }
 
 /// What became of the notice to the parent session.
@@ -783,7 +788,10 @@ mod tests {
         assert_eq!(history(dir.path()).unwrap().len(), 1);
 
         let raw = std::fs::read_to_string(dir.path().join(REGISTRY_FILE)).unwrap();
-        assert!(raw.contains(r#"{"kind":"kill_asked","id":"svc@12345"}"#), "{raw}");
+        assert!(
+            raw.contains(r#"{"kind":"kill_asked","id":"svc@12345"}"#),
+            "{raw}"
+        );
         assert!(
             raw.contains(r#"{"kind":"notified","id":"svc@12345","outcome":"no_parent"}"#),
             "{raw}"
@@ -826,5 +834,4 @@ mod tests {
             ]
         );
     }
-
 }
