@@ -476,6 +476,9 @@ mod call_span_tests {
         };
         assert_eq!(value("attempt").as_deref(), Some("2"));
         assert_eq!(value("http_status").as_deref(), Some("429"));
-        assert_eq!(value("error.code").as_deref(), Some("gait.provider.http"));
+        assert_eq!(
+            value("error.code").as_deref(),
+            Some("gait.provider.rate_limit")
+        );
     }
 }

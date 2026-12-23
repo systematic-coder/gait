@@ -146,7 +146,14 @@ pub async fn ensure_fresh_with(
     method
         .ensure_fresh(provider, &AuthContext { store })
         .await
-        .map_err(map_auth_error)
+        .map_err(|error| match error {
+            // A turn that needs a login keeps the auth code, which clients read.
+            gait_auth::AuthError::LoginRequired(_) => coded_error::attach(
+                map_auth_error(error),
+                &gait_auth::AuthError::LoginRequired(String::new()),
+            ),
+            other => map_auth_error(other),
+        })
 }
 
 pub async fn logout_signin_with(

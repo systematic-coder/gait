@@ -76,6 +76,13 @@ impl ErrorBody {
         &self.raw
     }
 
+    /// The limit the provider's own error code names, if it names one.
+    fn limit(&self) -> Option<Refusal> {
+        let value: Value = serde_json::from_str(&self.raw).unwrap_or(Value::Null);
+        Refusal::in_error(value.get("error").unwrap_or(&value))
+            .filter(|refusal| *refusal == Refusal::RateLimit)
+    }
+
     /// Replaces the summary with `message`, cut to at most 1024 bytes the
     /// same way as the built-in summary.
     pub fn with_message(self, message: &str) -> Self {
@@ -222,17 +229,71 @@ fn provider_class(e: &ProviderError) -> ErrorClass {
     }
 }
 
-#[derive(Debug, thiserror::Error, coded_error::CodedError)]
-#[coded(namespace = "gait.provider")]
+/// Why a provider turned a request away, when its answer says so. Read from the
+/// HTTP status or the provider's own error code, never from message text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    Authentication,
+    RateLimit,
+}
+
+impl Refusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Refusal::Authentication => "gait.provider.authentication_failed",
+            Refusal::RateLimit => "gait.provider.rate_limit",
+        }
+    }
+
+    /// A provider's error code or type name.
+    pub(crate) fn for_code(code: &str) -> Option<Self> {
+        match code {
+            "rate_limit_exceeded"
+            | "rate_limit_error"
+            | "insufficient_quota"
+            | "usage_limit_reached"
+            | "subscription_sharing_usage_limit_exceeded" => Some(Refusal::RateLimit),
+            "authentication_error"
+            | "permission_error"
+            | "invalid_api_key"
+            | "token_expired"
+            | "invalid_token"
+            | "subscription_sharing_invalid_user" => Some(Refusal::Authentication),
+            _ => None,
+        }
+    }
+
+    fn for_status(status: u64) -> Option<Self> {
+        match status {
+            401 | 403 => Some(Refusal::Authentication),
+            429 => Some(Refusal::RateLimit),
+            _ => None,
+        }
+    }
+
+    /// An `error` object from a provider: its `code` (a name, or an HTTP
+    /// status as a number), else its `type`.
+    pub(crate) fn in_error(error: &Value) -> Option<Self> {
+        let code = error.get("code");
+        code.and_then(Value::as_str)
+            .and_then(Self::for_code)
+            .or_else(|| code.and_then(Value::as_u64).and_then(Self::for_status))
+            .or_else(|| {
+                error
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .and_then(Self::for_code)
+            })
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("connect error: {0}")]
-    #[coded(code = "connect", class_with = provider_class)]
     Connect(String),
     #[error("timeout ({phase:?})")]
-    #[coded(code = "timeout", class_with = provider_class)]
     Timeout { phase: TimeoutPhase },
     #[error("HTTP error {status}: {body}")]
-    #[coded(code = "http", class_with = provider_class)]
     Http {
         status: u16,
         body: ErrorBody,
@@ -240,31 +301,95 @@ pub enum ProviderError {
         request_id: Option<String>,
     },
     #[error("server overloaded")]
-    #[coded(code = "overloaded", class_with = provider_class)]
     Overloaded,
     #[error("SSE parse error: {0}")]
-    #[coded(code = "sse", class_with = provider_class)]
     Sse(String),
     #[error("stream ended after {received_bytes} bytes with no terminal marker")]
-    #[coded(code = "stream_incomplete", class_with = provider_class)]
     StreamIncomplete { received_bytes: usize },
     #[error("JSON response exceeded the {max_bytes}-byte limit")]
-    #[coded(code = "response_too_large", class_with = provider_class)]
     ResponseTooLarge { max_bytes: usize },
     #[error("Serialization error: {0}")]
-    #[coded(code = "json", class_with = provider_class)]
     Json(serde_json::Error),
     #[error("{0}")]
-    #[coded(code = "other", class_with = provider_class)]
     Other(String),
+    /// A refusal that arrived inside a stream, after the HTTP status.
+    #[error("{message}")]
+    Refused { refusal: Refusal, message: String },
     /// The provider rejected the credential as expired; carries the auth
     /// error's own code and class.
     #[error(transparent)]
-    #[coded(transparent)]
     Auth(#[from] gait_auth::AuthError),
 }
 
+/// Written out rather than derived: a refusal has its own code whichever
+/// variant carries it, and the derive gives one code per variant.
+impl coded_error::CodedError for ProviderError {
+    fn code(&self) -> &'static str {
+        if let Some(refusal) = self.refusal() {
+            return refusal.code();
+        }
+        match self {
+            ProviderError::Connect(_) => "gait.provider.connect",
+            ProviderError::Timeout { .. } => "gait.provider.timeout",
+            ProviderError::Http { .. } => "gait.provider.http",
+            ProviderError::Overloaded => "gait.provider.overloaded",
+            ProviderError::Sse(_) => "gait.provider.sse",
+            ProviderError::StreamIncomplete { .. } => "gait.provider.stream_incomplete",
+            ProviderError::ResponseTooLarge { .. } => "gait.provider.response_too_large",
+            ProviderError::Json(_) => "gait.provider.json",
+            ProviderError::Other(_) => "gait.provider.other",
+            ProviderError::Refused { refusal, .. } => refusal.code(),
+            ProviderError::Auth(inner) => coded_error::CodedError::code(inner),
+        }
+    }
+
+    fn class(&self) -> ErrorClass {
+        match self {
+            ProviderError::Auth(inner) => coded_error::CodedError::class(inner),
+            _ => provider_class(self),
+        }
+    }
+
+    fn type_name(&self) -> &'static str {
+        std::any::type_name::<Self>()
+    }
+
+    fn overrides(&self) -> coded_error::Overrides {
+        match self {
+            ProviderError::Auth(inner) => coded_error::CodedError::overrides(inner),
+            _ => coded_error::Overrides::NONE,
+        }
+    }
+}
+
 impl ProviderError {
+    /// Every code of this enum's own, for the uniqueness test.
+    pub const ALL_CODES: &'static [&'static str] = &[
+        "gait.provider.connect",
+        "gait.provider.timeout",
+        "gait.provider.http",
+        "gait.provider.overloaded",
+        "gait.provider.sse",
+        "gait.provider.stream_incomplete",
+        "gait.provider.response_too_large",
+        "gait.provider.json",
+        "gait.provider.other",
+        "gait.provider.authentication_failed",
+        "gait.provider.rate_limit",
+    ];
+
+    /// Whether the provider refused the credential or a limit. The provider's
+    /// limit code wins over the status, which is otherwise what decides.
+    pub fn refusal(&self) -> Option<Refusal> {
+        match self {
+            ProviderError::Http { status, body, .. } => body
+                .limit()
+                .or_else(|| Refusal::for_status(u64::from(*status))),
+            ProviderError::Refused { refusal, .. } => Some(*refusal),
+            _ => None,
+        }
+    }
+
     /// Map a raw `reqwest::Error` into a classified `ProviderError`.
     /// Raw request execution is centralized in `ProviderTransport`; keeping the
     /// mapping here preserves the provider-neutral error vocabulary.
@@ -525,7 +650,7 @@ mod tests {
             ("gait.provider.timeout", ErrorClass::Transient),
             ("gait.provider.timeout", ErrorClass::Transient),
             ("gait.provider.timeout", ErrorClass::Infrastructure),
-            ("gait.provider.http", ErrorClass::Transient),
+            ("gait.provider.rate_limit", ErrorClass::Transient),
             ("gait.provider.http", ErrorClass::Transient),
             ("gait.provider.http", ErrorClass::Logical),
             ("gait.provider.http", ErrorClass::Infrastructure),

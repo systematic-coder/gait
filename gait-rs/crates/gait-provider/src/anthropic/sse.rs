@@ -1,5 +1,5 @@
 use crate::anthropic::types::{AnthropicEvent, ContentBlock, ContentDelta};
-use crate::provider::{error_summary, ProviderError, StreamChunk};
+use crate::provider::{error_summary, ProviderError, Refusal, StreamChunk};
 use futures_util::{Stream, StreamExt};
 use gait_types::types::Usage;
 use std::collections::HashMap;
@@ -171,10 +171,12 @@ pub(crate) fn body_stream(
                     let e = if error.kind == "overloaded_error" {
                         ProviderError::Overloaded
                     } else {
-                        ProviderError::Sse(
-                            error_summary(Some(&error.kind), None, Some(&error.message))
-                                .unwrap_or_default(),
-                        )
+                        let summary = error_summary(Some(&error.kind), None, Some(&error.message))
+                            .unwrap_or_default();
+                        match Refusal::for_code(&error.kind) {
+                            Some(refusal) => ProviderError::Refused { refusal, message: summary },
+                            None => ProviderError::Sse(summary),
+                        }
                     };
                     call.fail(&e);
                     Err(e)?;

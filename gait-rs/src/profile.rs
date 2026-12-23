@@ -405,7 +405,7 @@ impl Profile {
                 Some(session_id.clone()),
                 self.provider_stall_timeout_secs,
             )
-            .map_err(|e| anyhow::anyhow!("provider: {e}"))?,
+            .map_err(|e| coded_error::attach(anyhow::anyhow!("provider: {e}"), &e))?,
         );
 
         // MCP connect + discover. Errors are silently swallowed: a failed server

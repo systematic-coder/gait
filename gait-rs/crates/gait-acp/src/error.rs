@@ -209,10 +209,29 @@ impl AttestationStateError {
     }
 }
 
+/// The `data.errorKind` of an error code, which a client reads to offer a new
+/// login or to wait out a limit. A code, never a message: it crosses the
+/// brain's process boundary and the session log.
+fn error_kind(code: &str) -> Option<&'static str> {
+    match code {
+        "gait.provider.authentication_failed"
+        | "gait.provider.factory.missing_api_key"
+        | "gait.provider.factory.missing_subscription"
+        | "gait.auth.missing_api_key"
+        | "gait.auth.login_required"
+        | "gait.auth.expired" => Some("authentication_failed"),
+        "gait.provider.rate_limit" => Some("rate_limit"),
+        _ => None,
+    }
+}
+
 pub fn acp_error(err: &AnyhowError, method: &'static str) -> agent_client_protocol::Error {
     let wire = coded_error::acp::to_acp_error_anyhow_redacted(err, method, "request failed");
     concord_telemetry::error_anyhow!(err, source = method, rpc.method = method);
     let mut data = wire.data;
+    if let Some(kind) = data["code"].as_str().and_then(error_kind) {
+        data["errorKind"] = serde_json::Value::String(kind.to_owned());
+    }
     if let Some(already) = coded_error::downcast_ref::<PromptError>(err)
         && let PromptError::AlreadySeen { key } = already
     {
@@ -255,6 +274,24 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn credential_errors_from_before_any_request_are_authentication_failed() {
+        for err in [
+            gait_auth::AuthError::Expired("x".into()),
+            gait_auth::AuthError::LoginRequired("x".into()),
+            gait_auth::AuthError::MissingApiKey,
+        ] {
+            let wire = acp_error(&coded_error::into_anyhow(err), PROMPT);
+            assert_eq!(
+                wire.data.as_ref().unwrap()["errorKind"],
+                "authentication_failed"
+            );
+        }
+        let err = coded_error::into_anyhow(gait_auth::AuthError::Retryable("x".into()));
+        let wire = acp_error(&err, PROMPT);
+        assert!(wire.data.as_ref().unwrap().get("errorKind").is_none());
     }
 
     #[test]

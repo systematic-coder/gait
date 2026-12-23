@@ -445,7 +445,7 @@ pub async fn run_brain(config: BrainConfig, gait_dir: PathBuf, codebase_path: Pa
                 {
                     eprintln!("[brain] error resolving profile: {e}");
                 }
-                (None, true)
+                (uncompleted_turn(&e), true)
             }
             Ok(profile) => {
                 // 2. Build TurnInput from turn_config (KEEP relay handle — required for world tools).
@@ -542,6 +542,22 @@ pub async fn run_brain(config: BrainConfig, gait_dir: PathBuf, codebase_path: Pa
     // and 15s ping loop only stop when their pipes close. The finite relays have
     // already drained above, so forced exit cannot discard queued turn events.
     crate::trace::exit(0);
+}
+
+/// The turn to report when it could not start for a coded reason, so the code
+/// reaches the log. `None` leaves the spine to describe an uncoded one.
+fn uncompleted_turn(
+    error: &anyhow::Error,
+) -> Option<crate::proto::gait::sandbox::v1::FinalizedTurn> {
+    let facts = coded_error::from_anyhow(error)?.facts();
+    Some(crate::proto::gait::sandbox::v1::FinalizedTurn {
+        outcome: crate::proto::gait::sandbox::v1::FinalizedTurnOutcome::Failed as i32,
+        failure_reason: "aborted".into(),
+        message: "brain exited without a finalized turn".into(),
+        error_code: Some(facts.code.to_owned()),
+        error_class: Some(facts.class.as_str().to_owned()),
+        ..Default::default()
+    })
 }
 
 // ── BrainSink ─────────────────────────────────────────────────────────────────
