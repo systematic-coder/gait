@@ -575,6 +575,34 @@ fn identity_dir_env_is_read_and_the_old_env_is_ignored() {
 }
 
 #[test]
+fn a_relative_identity_dir_is_refused_at_start() {
+    let (dir, cwd) = workspace();
+    let gait_dir = dir.path().display().to_string();
+    let sessions = ["--gait-dir", gait_dir.as_str(), "sessions"];
+    let flagged = ["--identity-dir", "rel-identity", "--help"];
+    let cases: [(&[&str], Option<&str>); 5] = [
+        (&sessions, Some("rel-identity")),
+        (&flagged, None),
+        (&["__brain"], Some("rel-identity")),
+        (&["__run-tool"], Some("rel-identity")),
+        (&["__supervise"], Some("rel-identity")),
+    ];
+    for (args, env) in cases {
+        let mut cmd = gait();
+        cmd.args(args).current_dir(cwd.path());
+        if let Some(value) = env {
+            cmd.env("GAIT_IDENTITY_DIR", value);
+        }
+        let out = cmd.output().unwrap();
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(65), "{args:?}: {err}");
+        for part in ["GAIT_IDENTITY_DIR", "rel-identity", "absolute path"] {
+            assert!(err.contains(part), "{args:?} lacks {part}: {err}");
+        }
+    }
+}
+
+#[test]
 fn the_old_agent_dir_flag_is_gone() {
     let (dir, cwd) = workspace();
     let old_identity = tempfile::TempDir::new().unwrap();

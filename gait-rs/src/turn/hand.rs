@@ -1931,6 +1931,29 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_gait_dir_gives_only_absolute_deny_and_allow_paths() {
+        let dir = tempfile::TempDir::new().unwrap();
+        gait_ops::workspace::run_init(dir.path()).unwrap();
+        let relative = Path::new("relative-gait");
+        let policy =
+            local_deny_policy(&loaded(dir.path()), relative, Path::new("/codebase")).unwrap();
+        let allow = gait_dir_write_allow(relative, "s1");
+        for path in policy
+            .read
+            .paths
+            .iter()
+            .chain(&policy.write.paths)
+            .chain(&allow)
+        {
+            assert!(path.is_absolute(), "{}", path.display());
+        }
+        let key = std::env::current_dir()
+            .unwrap()
+            .join("relative-gait/identity/device.jwk.json");
+        assert!(classify_denial_by_path(&key, &policy.read, &[]).is_some());
+    }
+
+    #[test]
     fn machine_identity_dir_is_denied_with_gait_identity_dir_and_deny_env_unset() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();

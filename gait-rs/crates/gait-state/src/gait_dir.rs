@@ -184,6 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_gait_dir_resolves_to_an_absolute_one() {
+        let cwd = std::env::current_dir().unwrap();
+        let flag = resolve(
+            Some(PathBuf::from("relative-gait")),
+            Path::new("/unrelated"),
+        )
+        .unwrap();
+        assert_eq!(flag, cwd.join("relative-gait"));
+        let platform = FakePlatform {
+            home: None,
+            gait_dir: Some(OsString::from("from-env")),
+        };
+        let env = resolve_with(&platform, None, Path::new("/unrelated")).unwrap();
+        assert_eq!(env, cwd.join("from-env"));
+    }
+
+    #[test]
     fn explicit_wins() {
         let p = PathBuf::from("/x/explicit");
         assert_eq!(

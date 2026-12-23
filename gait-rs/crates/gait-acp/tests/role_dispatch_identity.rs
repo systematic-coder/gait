@@ -24,3 +24,24 @@ fn role_argv_loads_the_agent_identity_before_dispatching() {
         "the identity must be loaded before the role is dispatched, got: {stderr}"
     );
 }
+
+#[test]
+fn a_relative_identity_dir_is_refused_by_the_top_process_and_the_roles() {
+    let cwd = tempfile::tempdir().unwrap();
+    for args in [&[][..], &["__brain"], &["__run-tool"], &["__supervise"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_gait-acp"))
+            .args(args)
+            .env("GAIT_IDENTITY_DIR", "rel-identity")
+            .env_remove("GAIT_DIR")
+            .current_dir(cwd.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(65), "{args:?}: {stderr}");
+        for part in ["GAIT_IDENTITY_DIR", "rel-identity", "absolute path"] {
+            assert!(stderr.contains(part), "{args:?} lacks {part}: {stderr}");
+        }
+    }
+}

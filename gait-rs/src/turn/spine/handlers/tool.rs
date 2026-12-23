@@ -2450,6 +2450,25 @@ mod tests {
     }
 
     #[test]
+    fn a_relative_gait_dir_never_puts_a_relative_path_in_the_deny_env() {
+        let value =
+            hand_identity_deny_env(Path::new("relative-gait"), env_of(&[("HOME", "/h")])).unwrap();
+        for part in value.split(':') {
+            assert!(Path::new(part).is_absolute(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_relative_identity_dir_never_reaches_the_deny_env() {
+        let err = hand_identity_deny_env(
+            Path::new("/g"),
+            env_of(&[("GAIT_IDENTITY_DIR", "rel-identity"), ("HOME", "/h")]),
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("absolute path"), "{err:#}");
+    }
+
+    #[test]
     fn hand_deny_env_covers_machine_dir_without_gait_identity_dir() {
         let value = hand_identity_deny_env(
             Path::new("/g"),
