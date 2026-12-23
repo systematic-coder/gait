@@ -1007,8 +1007,8 @@ impl Projection for ActiveRawMessages {
                 });
             }
             payload::Kind::ProcessUpdate(du) => {
-                // The detached-process exit hook cannot sign, so a process notice
-                // with no provenance at all is unverified too.
+                // A process notice with no provenance is unverified too: a gait
+                // with no identity sends one, and so does the session's own poll.
                 let unverified =
                     ev.provenance.is_empty() || self.is_unverifiable_signed(ev, &st.session_id);
                 let status = process_status_words(du);

@@ -22,7 +22,8 @@ pub(crate) struct ShellParams {
     cwd: Option<String>,
     /// Do not wait: the command runs on after this call and this turn, under the
     /// same sandbox and permissions. Its output goes to a log file, and you are
-    /// told when it ends.
+    /// told when it ends. On Linux, sandboxed, it can write to `>&2` but cannot
+    /// open `/dev/stdout` or `/dev/stderr` by name.
     #[serde(default)]
     detached: bool,
     /// Name for this process (used in registry and log filename).

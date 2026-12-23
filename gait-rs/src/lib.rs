@@ -43,7 +43,7 @@ pub(crate) fn env_passes_to_model_commands(key: &str, command_telemetry: bool) -
     env_passes_to_children(key) && (command_telemetry || !GAIT_TELEMETRY_ENV.contains(&key))
 }
 
-/// The environment a child gait process (a hand, the exit hook) inherits
+/// The environment a hand, and so the command it becomes, inherits
 /// (everything else is cleared). `TRACEPARENT` and `BAGGAGE` carry the trace;
 /// [`GAIT_TELEMETRY_ENV`] lets the child export its spans.
 /// `OTEL_EXPORTER_OTLP_HEADERS` is left out on purpose: it can carry auth

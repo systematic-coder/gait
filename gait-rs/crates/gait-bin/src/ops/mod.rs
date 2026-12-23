@@ -257,7 +257,7 @@ pub mod decl {
         "config show" => { params: ConfigShowParams, output: serde_json::Value,
                            access: reads, audience: owner, op: super::config::show,
                            errors: [OpError, CliError], paths: [cli] },
-        /// List the running background processes, or all of them with `--all`.
+        /// List detached commands that are running or not yet reported; with `--all`, also the last finished run of each name.
         "processes list" => { params: ProcessListParams, output: Vec<TrackedProcessItem>,
                             access: reads, audience: owner, op: super::processes::list,
                             errors: [OpError, CliError], default: true, paths: [cli] },

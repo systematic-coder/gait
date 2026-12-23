@@ -224,7 +224,7 @@ pub struct PersistParams {
     /// The object to act on: a session id, or the name of an inference, mode, extension, provider, config key or process.
     #[op(subject = "session", id_only)]
     pub id: Option<Ref>,
-    /// Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+    /// Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
     pub all: bool,
     /// Confirm acting on all sessions.
     pub yes: bool,
@@ -243,7 +243,7 @@ pub struct DiscardParams {
     /// The object to act on: a session id, or the name of an inference, mode, extension, provider, config key or process.
     #[op(subject = "session", id_only)]
     pub id: Option<Ref>,
-    /// Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+    /// Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
     pub all: bool,
     /// Confirm acting on all sessions.
     pub yes: bool,

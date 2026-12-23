@@ -120,6 +120,38 @@ it onto `main` or `gait discard` tears it down without merging (unrecoverable).
 background processes the agent started, which are separate from the turn's own
 processes.
 
+**Background processes.** A `shell` call with `detached: true` only means gait does
+not wait for the command. Permissions, sandbox scope and whitelist grants are decided
+as for the same command in the foreground:
+
+- It has network only if the config or a `sandbox.shell_whitelist` entry grants it. A
+  whitelist entry covers one simple command.
+- A whitelist entry that grants `unsandbox` or `sockets` applies to it too.
+- With `sandbox.tools.shell.network` on and network allowed by `sandbox.network`,
+  every shell command has it, detached or not.
+
+Its output goes to `<gait-dir>/supervise/<session>/<id>/output.log`; the call's result
+names the file. On Linux a sandboxed detached command can write to `>&2` but cannot
+open `/dev/stdout` or `/dev/stderr` by name. The command has no time limit and runs on
+after the turn ends.
+
+`gait processes` shows `running`, `kill pending` (asked to stop and not yet gone) and
+`ended-unreported` (over, and the session not yet told); `--all` adds the last finished
+run of each name as `done`, `killed` or `ended, exit unknown`. `gait processes stop`
+sends SIGTERM, and a command still running 10 seconds later is killed.
+
+When a command ends, gait records a notice in the session that started it and wakes
+that session if it is idle. The notice is signed when an identity is configured. It is
+unsigned, and shown as `[process:<name>] [unverified]`, when there is no identity or
+when the session's own running turn records it. If a configured identity cannot be
+loaded or the notice cannot be written, nothing is sent and it is tried again. A
+discarded session gets none.
+
+If the process watching a command is lost (killed, or the machine restarted), `gait
+processes reconcile` kills the command if it still runs and sends the notices owed.
+Each turn of a session does this when it starts; after a restart with no turn to come,
+run it yourself. It exits 3 when a notice could not be sent.
+
 **Undo.** A "turn" in undo is one request you sent, and turn N is the state right
 after that request finished, so restoring to turn 2 after three requests rolls back
 the third. Gait snapshots the codebase at the start and end of each request in a
@@ -314,11 +346,6 @@ If no gait-dir is found, commands that need one exit 65 with `no gait dir: pass
 It sets `GAIT_IDENTITY_DIR` for the process and every child it spawns, so brain
 processes read the same identity. If the directory cannot be loaded, gait exits 65 at
 startup and names the directory.
-
-Known gap: the detached-process exit hook runs in the sandboxed hand, which cannot read
-the agent directory, so it cannot sign. Its completion notice is appended unsigned; it
-still wakes an idle parent, and the parent shows it as `[process:<name>] [unverified]`.
-The planned fix is a supervisor outside the sandbox that runs the hook and signs.
 
 Most commands exit 0 on success. A rejected command exits with a code by error class:
 65 when the input or request is wrong, 69 when gait itself failed, 75 when retrying
@@ -769,7 +796,7 @@ Options:
           The object to act on: a session id, or the name of an inference, mode, extension, provider, config key or process.
 
       --all
-          Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+          Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
 
       --pretty
           Indent the JSON output.
@@ -819,7 +846,7 @@ Options:
           The object to act on: a session id, or the name of an inference, mode, extension, provider, config key or process.
 
       --all
-          Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+          Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
 
       --pretty
           Indent the JSON output.
@@ -2096,13 +2123,13 @@ Paths: cli
 ### gait processes list
 
 ```text
-List the running background processes, or all of them with `--all`.
+List detached commands that are running or not yet reported; with `--all`, also the last finished run of each name.
 
 Usage: gait processes list [OPTIONS]
 
 Options:
       --all
-          Widen the set: for `processes list`, also finished processes; for `persist` and `discard`, every idle session that is not running (needs `--yes`).
+          Widen the set: for `processes list`, also the last finished run of each name; for `persist` and `discard`, every idle session (needs `--yes`; `discard` of more than one also needs `--force`).
 
       --pretty
           Indent the JSON output.

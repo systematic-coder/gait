@@ -207,6 +207,7 @@ gait workflow log <run-id>
 gait processes list
 gait processes list --all
 gait processes stop --id <process-name>
+gait processes reconcile
 ```
 
 ## Common command options

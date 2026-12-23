@@ -248,7 +248,7 @@ mod tests {
         let _ = child.wait();
     }
 
-    /// A record of the old exit hook with a `stop` is history: `"done"` for exit
+    /// A record from a gait without supervisors that has a `stop` is history: `"done"` for exit
     /// code 0, and only under `--all`.
     #[test]
     fn list_all_classifies_clean_stop_as_done() {
