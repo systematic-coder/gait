@@ -834,4 +834,32 @@ mod tests {
             ]
         );
     }
+
+    #[test]
+    fn two_starts_with_one_name_at_once_admit_one() {
+        for _ in 0..20 {
+            let dir = TempDir::new().unwrap();
+            let barrier = std::sync::Barrier::new(4);
+            let admitted = std::thread::scope(|scope| {
+                let all: Vec<_> = (0..4)
+                    .map(|i| {
+                        let (barrier, dir) = (&barrier, &dir);
+                        scope.spawn(move || {
+                            barrier.wait();
+                            append_start(dir.path(), &make_rec("same", i)).is_ok()
+                        })
+                    })
+                    .collect();
+                all.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+            });
+            assert_eq!(admitted, 1);
+        }
+    }
+
+    #[test]
+    fn an_unknown_exit_is_not_called_killed() {
+        assert_eq!(classify_exit(EXIT_UNKNOWN), "ended, exit unknown");
+        assert_eq!(classify_exit(-9), "killed");
+    }
+
 }

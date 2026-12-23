@@ -17,6 +17,7 @@ pub mod retrace;
 pub use ingestor::Ingestor;
 pub mod session_meta;
 pub mod session_obj;
+pub mod supervise_dir;
 pub use log::*;
 pub use retrace::messages_from_path;
 pub use session_meta::{from_events as session_meta_from_events, read_session_meta, SessionMeta};
