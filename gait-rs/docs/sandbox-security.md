@@ -139,9 +139,11 @@ not permitted" bubbling up from the tool.
     "webfetch": { "network": true }
   },
 
-  // Layer 3 — shell-only overrides: widen shell's floor for one exact
-  // single-segment command shape. Compound commands (cd &&, |, ;) never
-  // match on purpose — use the shell tool's cwd param instead of cd &&.
+  // Layer 3 — shell-only overrides: widen shell's floor for one simple
+  // command. A grant never covers a second command: pipes, `;`, `&&`, `&`,
+  // newlines, $(..), backticks, <(..), >(..), a leading VAR=x, a redirect to
+  // or from a file, and text that does not lex all run without it (`2>&1` and
+  // `>/dev/null` are fine). Use the shell tool's cwd param instead of `cd &&`.
   // A miss here surfaces as a SandboxDenied transcript event naming the
   // closest-matching pattern, not a silent generic failure.
   "shell_whitelist": [

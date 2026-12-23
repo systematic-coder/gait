@@ -82,14 +82,26 @@ impl Tool for ShellTool {
 
     fn permission(&self, args: &serde_json::Value) -> ToolPermission {
         let cmd = args.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
-        let segs = split_commands(cmd);
-        let segs = if segs.is_empty() {
+        // One simple command is one request, however many `;` or `|` sit inside
+        // its quotes. Anything else is split on its operators, and every
+        // segment must be allowed (a pipeline is allowed stage by stage).
+        let segs = if crate::permissions::simple_command::is_simple_command(cmd) {
             vec![cmd.trim().to_string()]
         } else {
-            segs
+            let split = split_commands(cmd);
+            if split.is_empty() {
+                vec![cmd.trim().to_string()]
+            } else {
+                split
+            }
         };
+        // A command that runs inside `$(..)` or backticks is asked about too,
+        // so a deny rule still sees it. (The outer segment is not simple, so
+        // no wildcard allow covers it and the call is asked in any case.)
+        let nested = crate::permissions::simple_command::nested_commands(cmd);
         let requests = segs
             .iter()
+            .chain(nested.iter())
             .map(|seg| PermissionRequest {
                 display: seg.clone(),
                 patterns: command_patterns(seg)

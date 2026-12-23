@@ -976,7 +976,7 @@ fn build_network_denial_hint(cmd: &str, shell_whitelist_patterns: &[String]) -> 
                 .find(|p| wildcard_match(p, first))
             {
                 return Some(format!(
-                    "{prefix}sandbox denied network for this command; pattern \"{pattern}\" would grant it, but shell_whitelist doesn't match compound commands (yours has {} segments: \"{cmd}\"). Try running \"{first}\" verbatim, or use the shell tool's cwd param instead of \"cd &&\".",
+                    "{prefix}sandbox denied network for this command; pattern \"{pattern}\" would grant it, but shell_whitelist grants cover one simple command only (yours has {} segments: \"{cmd}\"). Try running \"{first}\" verbatim, or use the shell tool's cwd param instead of \"cd &&\".",
                     segments.len(),
                 ));
             }

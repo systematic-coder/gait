@@ -163,15 +163,9 @@ fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> She
             pattern: entry.pattern.clone(),
         });
     }
-    // `sockets` lifts a root-equivalent deny, so it applies only to one exact
-    // command. A pattern ending in `*` also matches `allowed.sh $(docker ps)`,
-    // a backtick or `<(..)` substitution, or a newline plus a second command,
-    // all of which run in the same shell with the deny lifted. A pipeline
-    // matches on its first segment (`allowed.sh | docker ps`), and the brain
-    // writes the later segments, so more than one segment never qualifies.
-    let unix_connect = entry.grants.iter().any(|g| g == "sockets")
-        && !entry.pattern.contains('*')
-        && crate::permissions::matching::split_commands(cmd).len() == 1;
+    // `whitelist_match` already returned only for one simple command, so a
+    // `sockets` entry applies to that command alone, whatever its pattern.
+    let unix_connect = entry.grants.iter().any(|g| g == "sockets");
     if unix_connect {
         access.unix_connect = true;
         items.push(crate::proto::gait::log::v1::SandboxWhitelistMatchItem {

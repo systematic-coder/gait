@@ -65,6 +65,7 @@ pub mod gate;
 pub mod grants;
 pub mod matching;
 pub mod persist;
+pub mod simple_command;
 
 // Facade surface — every item an external consumer may rely on by name.
 // `matches_pattern_entry` itself stays private to `matching`; it is the
