@@ -24,6 +24,18 @@ pub enum GaitDirError {
     HomeUnavailable(String),
 }
 
+/// `gait_dir` against the working directory, as the sandbox deny list must hold
+/// it: a relative entry never matches.
+pub fn absolute(gait_dir: &Path) -> PathBuf {
+    let dir = if gait_dir.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        gait_dir
+    };
+    // Fails only when the working directory is gone, and then so does any access.
+    std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
 pub fn resolve(explicit: Option<PathBuf>, start: &Path) -> anyhow::Result<PathBuf> {
     resolve_with(&NativePlatform, explicit, start)
 }
@@ -34,10 +46,10 @@ pub fn resolve_with(
     start: &Path,
 ) -> anyhow::Result<PathBuf> {
     if let Some(dir) = explicit {
-        return Ok(dir);
+        return Ok(absolute(&dir));
     }
     if let Some(dir) = platform.env("GAIT_DIR").filter(|value| !value.is_empty()) {
-        return Ok(PathBuf::from(dir));
+        return Ok(absolute(Path::new(&dir)));
     }
     discover_with(platform, start)
 }

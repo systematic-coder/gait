@@ -1082,24 +1082,3 @@ fn a_replaced_binary_still_wakes_the_parent() {
     assert_eq!(gait.notices().len(), 1);
     assert_eq!(requests(&model), 2, "one wake turn");
 }
-
-/// The codebase is writable by commands, so a relative identity directory must
-/// not come to mean a folder in it.
-#[test]
-fn a_relative_identity_dir_is_resolved_where_the_supervisor_started() {
-    let (gait, model) = Gait::with_parent();
-    let identity = gait.identity.as_ref().unwrap().path();
-    gait.write(&Request::new("build", "r1", "echo done"));
-    let mut command = gait.command();
-    command
-        .current_dir(identity.parent().unwrap())
-        .env("GAIT_IDENTITY_DIR", identity.file_name().unwrap());
-    let mut supervisor = gait.launch_from(command, "r1");
-    supervisor.pid();
-    assert!(supervisor.finish().success());
-
-    let notices = gait.notices();
-    assert_eq!(notices.len(), 1);
-    assert!(!notices[0].provenance.is_empty(), "the notice is signed");
-    assert_eq!(requests(&model), 2, "one wake turn");
-}

@@ -70,6 +70,9 @@ pub enum IdentityError {
         #[source]
         source: KeyfileError,
     },
+    #[error("GAIT_IDENTITY_DIR (set directly or by --identity-dir) is {value:?}, a relative path: it must be an absolute path")]
+    #[coded(code = "identity_dir_relative", class = Logical)]
+    IdentityDirRelative { value: PathBuf },
     #[error("the machine identity directory cannot be resolved: set MACHINE_IDENTITY_DIR, XDG_DATA_HOME or HOME to an absolute path (the hand's deny list must name it)")]
     #[coded(code = "machine_dir_unresolved", class = Logical)]
     MachineDirUnresolved {
@@ -251,12 +254,27 @@ pub fn renew_minted(layout: &identity_keyfile::IdentityLayout, now: i64) -> Resu
 /// Names the identity folder [`IdentityContext::from_env`] loads.
 pub const IDENTITY_DIR_ENV: &str = "GAIT_IDENTITY_DIR";
 
-/// The folder [`IDENTITY_DIR_ENV`] names, made absolute against the working
-/// directory, for a caller about to change it or to start a process elsewhere.
-pub fn absolute_identity_dir() -> Option<PathBuf> {
-    let dir = PathBuf::from(std::env::var_os(IDENTITY_DIR_ENV)?);
-    // Only an empty value fails, which names no folder either way.
-    Some(std::path::absolute(&dir).unwrap_or(dir))
+/// The folder [`IDENTITY_DIR_ENV`] names, and the one place that reads it. A
+/// relative value is refused: the sandbox deny list cannot match it, and it
+/// names a different folder from every working directory. An empty value is
+/// returned as it is.
+pub fn identity_dir_with(
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Result<Option<PathBuf>> {
+    let Some(dir) = var(IDENTITY_DIR_ENV).map(PathBuf::from) else {
+        return Ok(None);
+    };
+    if !dir.as_os_str().is_empty() && !dir.is_absolute() {
+        return Err(coded_error::into_anyhow(
+            IdentityError::IdentityDirRelative { value: dir },
+        ));
+    }
+    Ok(Some(dir))
+}
+
+/// [`identity_dir_with`] with the process environment.
+pub fn identity_dir() -> Result<Option<PathBuf>> {
+    identity_dir_with(|name| std::env::var_os(name))
 }
 
 /// Identity material is deliberately represented by its directory, not cached keys.
@@ -267,10 +285,7 @@ pub struct IdentityContext {
 
 impl IdentityContext {
     pub fn from_env() -> Result<Option<Self>> {
-        match std::env::var_os(IDENTITY_DIR_ENV) {
-            Some(path) => Self::new(PathBuf::from(path)).map(Some),
-            None => Ok(None),
-        }
+        identity_dir()?.map(Self::new).transpose()
     }
 
     /// Load the folder `GAIT_IDENTITY_DIR` names (load only, never written); when
@@ -279,8 +294,8 @@ impl IdentityContext {
     /// every sandbox grant). The caller exports `GAIT_IDENTITY_DIR` afterwards,
     /// before any thread or child exists, so role children only load.
     pub fn from_env_or_mint(gait_dir: &Path) -> Result<Self> {
-        if let Some(path) = std::env::var_os("GAIT_IDENTITY_DIR") {
-            return Self::new(PathBuf::from(path));
+        if let Some(path) = identity_dir()? {
+            return Self::new(path);
         }
         Self::mint_or_load(gait_dir)
     }
@@ -481,6 +496,7 @@ mod tests {
                 "gait.identity.delegation_expired",
                 "gait.identity.identity_not_private",
                 "gait.identity.orphan_root",
+                "gait.identity.identity_dir_relative",
                 "gait.identity.machine_dir_unresolved",
             ]
         );

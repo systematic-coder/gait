@@ -814,6 +814,7 @@ fn local_deny_policy_with(
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
     native_home: impl Fn() -> Option<PathBuf>,
 ) -> Result<LocalDenyPolicy, gait_sandbox::sandbox::ceiling::DenyHomeUnresolved> {
+    let gait_dir = &gait_state::gait_dir::absolute(gait_dir);
     let home = var("HOME")
         .and_then(|v| v.into_string().ok())
         .map(PathBuf::from)
@@ -1004,7 +1005,8 @@ pub(super) fn classify_denial_by_path(
 /// of detached commands among it.
 /// Set by the hand from its own layout, never from `impulse.requested`.
 fn gait_dir_write_allow(gait_dir: &Path, session: &str) -> Vec<PathBuf> {
-    vec![gait_state::session::live::outputs_dir(gait_dir, session)]
+    let gait_dir = gait_state::gait_dir::absolute(gait_dir);
+    vec![gait_state::session::live::outputs_dir(&gait_dir, session)]
 }
 
 /// Build a `SandboxScope` from `Impulse.requested` for the seal. The brain

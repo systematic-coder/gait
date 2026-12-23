@@ -271,8 +271,9 @@ guides:
 
       `--identity-dir <path>` names the agent identity directory whose keys sign direct events.
       It sets `GAIT_IDENTITY_DIR` for the process and every child it spawns, so brain
-      processes read the same identity. If the directory cannot be loaded, gait exits 65 at
-      startup and names the directory.
+      processes read the same identity. The path, given by the flag or the variable, must be
+      an absolute path: gait refuses a relative one. If the directory cannot be loaded, gait
+      exits 65 at startup and names the directory.
 
       Most commands exit 0 on success. A rejected command exits with a code by error class:
       65 when the input or request is wrong, 69 when gait itself failed, 75 when retrying

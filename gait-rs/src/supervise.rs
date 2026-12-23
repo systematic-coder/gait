@@ -59,10 +59,6 @@ pub fn run_supervisor(args: &SuperviseArgs) -> i32 {
             return 1;
         }
     };
-    // Before the directory changes: the codebase is writable by commands.
-    if let Some(dir) = gait_identity::absolute_identity_dir() {
-        std::env::set_var(gait_identity::IDENTITY_DIR_ENV, dir);
-    }
     let locked = try_lock(&lock_path(&args.gait_dir, &args.session, &args.id))
         .with_context(|| format!("supervise request {}", run_dir.display()))
         .and_then(|lock| {

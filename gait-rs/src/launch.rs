@@ -239,10 +239,6 @@ pub fn spawn_wake_with(exe: &std::path::Path, req: &crate::session::completion::
     if let Some(codebase) = codebase {
         cmd.current_dir(codebase);
     }
-    // A relative one would be looked for in that codebase.
-    if let Some(dir) = gait_identity::absolute_identity_dir() {
-        cmd.env(gait_identity::IDENTITY_DIR_ENV, dir);
-    }
     if let Err(e) = cmd.spawn() {
         // Diagnostic warn: a failed wake is invisible to the parent, so we
         // surface it via the diagnostic module + stderr. The next process

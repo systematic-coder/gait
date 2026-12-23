@@ -26,9 +26,12 @@ fn remove_jail(jail: &Path) {
 #[coded(namespace = "gait.hand")]
 pub(crate) enum HandDenyError {
     #[coded(code = "deny_path_has_colon", class = Logical)]
-    ColonPath { path: std::path::PathBuf },
+    ColonPath {
+        path: std::path::PathBuf,
+    },
     #[coded(code = "machine_dir_unresolved", class = Logical)]
     MachineDirUnresolved(anyhow::Error),
+    IdentityDir(anyhow::Error),
 }
 
 impl std::fmt::Display for HandDenyError {
@@ -47,7 +50,7 @@ impl HandDenyError {
                 "identity path {} contains ':' and cannot be carried in the hand's deny list; move it",
                 path.display()
             ),
-            Self::MachineDirUnresolved(source) => format!("{source:#}"),
+            Self::MachineDirUnresolved(source) | Self::IdentityDir(source) => format!("{source:#}"),
         }
     }
 }
@@ -62,13 +65,15 @@ fn hand_identity_deny_env(
     gait_dir: &Path,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> Result<String, HandDenyError> {
-    let identity_dir = match var("GAIT_IDENTITY_DIR") {
-        Some(dir) if !dir.is_empty() => std::path::PathBuf::from(dir),
-        _ => gait_dir.join("identity"),
-    };
+    let named = gait_identity::identity_dir_with(&var)
+        .map_err(HandDenyError::IdentityDir)?
+        .filter(|dir| !dir.as_os_str().is_empty());
+    let gait_dir = &gait_state::gait_dir::absolute(gait_dir);
+    let identity_in_use = named.is_some();
+    let identity_dir = named.unwrap_or_else(|| gait_dir.join("identity"));
     // An unreadable path counts as present: fail closed.
     let present = |p: std::path::PathBuf| p.try_exists().unwrap_or(true);
-    let identity_in_use = var("GAIT_IDENTITY_DIR").is_some_and(|d| !d.is_empty())
+    let identity_in_use = identity_in_use
         || present(gait_dir.join("identity"))
         || present(gait_dir.join("identity-root"));
     let machine = match gait_identity::machine_dir_with(&var) {
