@@ -1181,8 +1181,7 @@ mod tests {
 
         let mut returned_scope = SandboxScope::default();
         let outputs =
-            grant_session_runtime_paths(&mut returned_scope, gait_dir.path(), session_id, "read")
-                .unwrap();
+            grant_session_runtime_paths(&mut returned_scope, gait_dir.path(), session_id).unwrap();
         let returned_path =
             crate::tools::prepare_tool_output_path(gait_dir.path(), session_id, "read").unwrap();
         grant_output_capture_target(
@@ -1196,8 +1195,7 @@ mod tests {
 
         let mut spool_scope = SandboxScope::default();
         let outputs =
-            grant_session_runtime_paths(&mut spool_scope, gait_dir.path(), session_id, "grep")
-                .unwrap();
+            grant_session_runtime_paths(&mut spool_scope, gait_dir.path(), session_id).unwrap();
         let spool_path =
             crate::tools::prepare_tool_output_path(gait_dir.path(), session_id, "grep").unwrap();
         let spool_parent = spool_path.parent().unwrap().canonicalize().unwrap();
@@ -1222,7 +1220,6 @@ mod tests {
             &mut SandboxScope::default(),
             gait_dir.path(),
             "not-started",
-            "shell",
         )
         .unwrap_err();
 
@@ -1247,8 +1244,8 @@ mod tests {
         .unwrap();
 
         let mut scope = SandboxScope::default();
-        let error = grant_session_runtime_paths(&mut scope, gait_dir.path(), "session-a", "shell")
-            .unwrap_err();
+        let error =
+            grant_session_runtime_paths(&mut scope, gait_dir.path(), "session-a").unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
         assert!(scope.readable.is_empty());
         assert!(scope.writable.is_empty());
