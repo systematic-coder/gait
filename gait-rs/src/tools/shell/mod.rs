@@ -221,7 +221,11 @@ impl Tool for ShellTool {
                 session: self.ctx.session_id.clone(),
                 name: name.clone(),
             }
-            .to_shell_fragment(&exe.to_string_lossy(), &params.cmd);
+            .to_shell_fragment(
+                &exe.to_string_lossy(),
+                &params.cmd,
+                self.ctx.command_telemetry,
+            );
 
             let mut cmd = std::process::Command::new("sh");
             cmd.args(["-c", &wrapped])
@@ -286,7 +290,9 @@ impl Tool for ShellTool {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_model_commands(k)))
+            .envs(std::env::vars().filter(|(k, _)| {
+                crate::env_passes_to_model_commands(k, self.ctx.command_telemetry)
+            }))
             // Suppress colour output: programs check TERM and NO_COLOR before emitting ANSI.
             .env("TERM", "dumb")
             .env("NO_COLOR", "1");
@@ -488,7 +494,9 @@ impl ShellTool {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .env_clear()
-            .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_model_commands(k)))
+            .envs(std::env::vars().filter(|(k, _)| {
+                crate::env_passes_to_model_commands(k, self.ctx.command_telemetry)
+            }))
             .env("TERM", "dumb")
             .env("NO_COLOR", "1");
         crate::process::scope::configure_own_group(&mut cmd);

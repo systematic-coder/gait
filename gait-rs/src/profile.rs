@@ -464,7 +464,12 @@ impl Profile {
                 repos,
             );
             for ct in &self.config_tools {
-                tools.push(build_config_tool(ct, &gait_dir, &codebase_path));
+                tools.push(build_config_tool(
+                    ct,
+                    &gait_dir,
+                    &codebase_path,
+                    command_telemetry,
+                ));
             }
             if crate::send::offered() {
                 tools.push(std::sync::Arc::new(crate::send::SendMessageTool::new()));
@@ -576,6 +581,7 @@ fn build_config_tool(
     ct: &crate::config::ConfigTool,
     gait_dir: &std::path::Path,
     codebase_path: &std::path::Path,
+    command_telemetry: bool,
 ) -> Arc<dyn crate::types::Tool> {
     let cmd = ct.cmd.clone();
     let cwd = if ct.cwd == "workspace" {
@@ -602,7 +608,9 @@ fn build_config_tool(
                 let mut command = tokio::process::Command::new("sh");
                 command.arg("-c").arg(&cmd).current_dir(&cwd);
                 for (key, _) in std::env::vars_os() {
-                    if key.to_str().is_some_and(crate::is_telemetry_env) {
+                    if key
+                        .to_str()
+                        .is_some_and(|k| crate::is_kept_from_commands(k, command_telemetry)) {
                         command.env_remove(&key);
                     }
                 }
@@ -628,15 +636,13 @@ fn build_config_tool(
 mod tests {
     use super::*;
 
-    /// A config-defined tool is a command the model starts: it keeps the
-    /// environment but not the telemetry settings.
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn config_tool_gets_no_telemetry_settings() {
+    /// What a config-defined tool sees of the telemetry variables.
+    async fn config_tool_env(command_telemetry: bool) -> Vec<String> {
         let keys = [
             "OTEL_EXPORTER_OTLP_ENDPOINT",
             "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
             "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
             "OTEL_RESOURCE_ATTRIBUTES",
             "CONFIG_TOOL_KEPT",
         ];
@@ -646,19 +652,46 @@ mod tests {
         let ct = crate::config::ConfigTool {
             name: "check".into(),
             description: String::new(),
-            cmd: "env | grep -E '^(OTEL_|CONFIG_TOOL_)'".into(),
+            cmd: "env".into(),
             cwd: "workspace".into(),
         };
         let dir = tempfile::TempDir::new().unwrap();
-        let tool = build_config_tool(&ct, dir.path(), dir.path());
+        let tool = build_config_tool(&ct, dir.path(), dir.path(), command_telemetry);
         let result = tool
             .execute(serde_json::json!({}), &crate::Recorder::detached())
             .await;
         for key in keys {
             std::env::remove_var(key);
         }
-        let result = result.unwrap();
-        assert_eq!(result.as_str(), Some("CONFIG_TOOL_KEPT=set\n"));
+        let output = result.unwrap().as_str().expect("text").to_string();
+        let mut seen: Vec<String> = output
+            .lines()
+            .filter_map(|line| line.strip_suffix("=set"))
+            .filter(|key| keys.contains(key))
+            .map(str::to_string)
+            .collect();
+        seen.sort();
+        seen
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn config_tool_gets_telemetry_settings_but_never_headers() {
+        assert_eq!(
+            config_tool_env(true).await,
+            [
+                "CONFIG_TOOL_KEPT",
+                "OTEL_EXPORTER_OTLP_ENDPOINT",
+                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+                "OTEL_RESOURCE_ATTRIBUTES",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn config_tool_gets_no_telemetry_settings_when_switched_off() {
+        assert_eq!(config_tool_env(false).await, ["CONFIG_TOOL_KEPT"]);
     }
 
     #[test]

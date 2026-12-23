@@ -59,6 +59,8 @@ pub struct ToolCtx {
     /// Wall-clock timeout (seconds) for a single ripgrep invocation backed by
     /// grep/ls. Taken from the config the caller loaded, not re-read.
     pub tool_timeout_secs: u64,
+    /// Whether a command the model starts gets gait's telemetry settings.
+    pub command_telemetry: bool,
 }
 
 // Manual Debug so the trait-object `fs` field (which doesn't impl Debug) is
@@ -75,6 +77,7 @@ impl fmt::Debug for ToolCtx {
             .field("fs", &"<dyn FsBackend>")
             .field("shell_timeout_secs", &self.shell_timeout_secs)
             .field("tool_timeout_secs", &self.tool_timeout_secs)
+            .field("command_telemetry", &self.command_telemetry)
             .finish()
     }
 }
@@ -93,14 +96,16 @@ impl ToolCtx {
             identity: None,
             shell_timeout_secs: defaults.shell_timeout_secs,
             tool_timeout_secs: defaults.tool_timeout_secs,
+            command_telemetry: defaults.command_telemetry,
         }
     }
 
-    /// Takes the timeouts from a config the caller has already loaded (the hand's
+    /// Takes the command settings from a config the caller has already loaded (the hand's
     /// one strict load), so tools do not read `gait.jsonc` again.
-    pub fn with_timeouts(mut self, config: &crate::config::GaitConfig) -> Self {
+    pub fn with_config(mut self, config: &crate::config::GaitConfig) -> Self {
         self.shell_timeout_secs = config.shell_timeout_secs;
         self.tool_timeout_secs = config.tool_timeout_secs;
+        self.command_telemetry = config.command_telemetry;
         self
     }
 

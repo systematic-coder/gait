@@ -233,7 +233,7 @@ async fn hand_body(config: HandConfig) -> hand_response::Outcome {
             config.session.clone(),
         )
         .with_scope(seal_scope.clone());
-        ctx = ctx.with_timeouts(&local_config);
+        ctx = ctx.with_config(&local_config);
         if let Some(path) = config.output_spool.clone() {
             ctx = ctx.with_output_spool(path);
         }

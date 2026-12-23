@@ -391,15 +391,20 @@ impl ProcessExitLaunch {
     }
 
     /// The `sh -c` fragment for the detached-process wrapper: runs `user_cmd`
-    /// in a subshell without gait's telemetry settings (so an `exit` in it
-    /// still reaches the hook),
+    /// in a subshell (so an `exit` in it still reaches the hook), without gait's
+    /// telemetry settings when `command_telemetry` is false,
     /// captures its exit code, then fires `__process-exit` with the quoted
     /// argv from [`Self::to_argv_prefix`] plus `--exit $__ec`. Every
     /// interpolated value (not the flag names) is routed through
     /// `tools::shell::shell_quote` so a value containing spaces/quotes
     /// survives the shell round-trip — same quoting discipline the wrapper
     /// used before this was centralized.
-    pub fn to_shell_fragment(&self, exe: &str, user_cmd: &str) -> String {
+    pub fn to_shell_fragment(
+        &self,
+        exe: &str,
+        user_cmd: &str,
+        command_telemetry: bool,
+    ) -> String {
         use crate::tools::shell::shell_quote;
         let mut argv_str = String::new();
         for tok in self.to_argv_prefix() {
@@ -410,9 +415,13 @@ impl ProcessExitLaunch {
             }
             argv_str.push(' ');
         }
+        let unset = if command_telemetry {
+            String::new()
+        } else {
+            format!("unset {}", crate::GAIT_TELEMETRY_ENV.join(" "))
+        };
         format!(
-            "(unset {unset}\n{user}\n)\n__ec=$?\n{exe} __process-exit {argv}--exit $__ec\n",
-            unset = crate::GAIT_TELEMETRY_ENV.join(" "),
+            "({unset}\n{user}\n)\n__ec=$?\n{exe} __process-exit {argv}--exit $__ec\n",
             user = user_cmd,
             exe = shell_quote(exe),
             argv = argv_str,
@@ -714,7 +723,7 @@ mod tests {
             session: "session with spaces".to_string(),
             name: "it's-a-process".to_string(),
         };
-        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi");
+        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
 
         // Every interpolated value is single-quoted; embedded single quotes
         // are escaped via the POSIX '\'' sequence (see shell_quote).
@@ -769,7 +778,9 @@ mod tests {
             session: "parent1".to_string(),
             name: "t".to_string(),
         };
-        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi");
+        let with_telemetry = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", true);
+        assert!(with_telemetry.starts_with("(\necho hi\n)\n"), "{with_telemetry}");
+        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
         let expected = "(unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OTEL_RESOURCE_ATTRIBUTES\necho hi\n)\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
         assert_eq!(fragment, expected);
     }

@@ -378,6 +378,7 @@ or the REPL's `/skill` command — this works in every Gait build.
 ### Config fields
 
 - `allow` — Tool-name / pattern allowlist.
+- `command_telemetry` — Whether the commands gait runs for the model (shell and config-defined tools) get gait's telemetry settings, so that tools among them report into the same collector and trace. Default: true. Set false where a gait only implements and tests, so a project's tests do not report. `OTEL_EXPORTER_OTLP_*_HEADERS` are never passed: a header can hold a key.
 - `deny` — Tool-name / pattern denylist.
 - `hooks` — Lifecycle hook definitions (event, tool filter, shell command).
 - `hooks[].event` — Lifecycle event: `pre_turn`, `pre_step`, `post_step`, `pre_tool`, `post_tool`, or `post_turn`.

@@ -17,8 +17,7 @@ pub mod embed;
 pub mod launch;
 
 /// The telemetry settings gait's own processes export with. A command the model
-/// starts does not get them: it would report into the collector as the service
-/// (a project's tests did). A command that wants to export names its own.
+/// starts gets them unless the config's `command_telemetry` is false.
 pub(crate) const GAIT_TELEMETRY_ENV: [&str; 3] = [
     "OTEL_EXPORTER_OTLP_ENDPOINT",
     "OTEL_EXPORTER_OTLP_PROTOCOL",
@@ -26,14 +25,20 @@ pub(crate) const GAIT_TELEMETRY_ENV: [&str; 3] = [
 ];
 
 /// For a command that inherits the whole environment (a config-defined tool):
-/// the variables to take out, per-signal ones and headers included.
-pub(crate) fn is_telemetry_env(key: &str) -> bool {
-    key.starts_with("OTEL_EXPORTER_OTLP_") || GAIT_TELEMETRY_ENV.contains(&key)
+/// whether this variable is taken out. Headers always are, per-signal ones
+/// included.
+pub(crate) fn is_kept_from_commands(key: &str, command_telemetry: bool) -> bool {
+    let exporter = key.starts_with("OTEL_EXPORTER_OTLP_");
+    if command_telemetry {
+        exporter && key.ends_with("_HEADERS")
+    } else {
+        exporter || GAIT_TELEMETRY_ENV.contains(&key)
+    }
 }
 
 /// The environment a command the model starts inherits.
-pub(crate) fn env_passes_to_model_commands(key: &str) -> bool {
-    env_passes_to_children(key) && !GAIT_TELEMETRY_ENV.contains(&key)
+pub(crate) fn env_passes_to_model_commands(key: &str, command_telemetry: bool) -> bool {
+    env_passes_to_children(key) && (command_telemetry || !GAIT_TELEMETRY_ENV.contains(&key))
 }
 
 /// The environment a child gait process (a hand, the exit hook) inherits

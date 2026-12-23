@@ -500,6 +500,14 @@ pub struct GaitConfig {
     #[serde(default)]
     pub show_thinking: bool,
 
+    /// Whether the commands gait runs for the model (shell and config-defined
+    /// tools) get gait's telemetry settings, so that tools among them report
+    /// into the same collector and trace. Default: true. Set false where a
+    /// gait only implements and tests, so a project's tests do not report.
+    /// `OTEL_EXPORTER_OTLP_*_HEADERS` are never passed: a header can hold a key.
+    #[serde(default = "default_true")]
+    pub command_telemetry: bool,
+
     /// Sandbox policy for shell/process/file execution. Strict-by-default
     /// (`on: true`, empty allow-lists, network off) so that engagement is
     /// safe unless the user explicitly opts in.
@@ -569,6 +577,7 @@ impl Default for GaitConfig {
             preview: defaults::default_preview(),
             result_schema: None,
             show_thinking: defaults::default_show_thinking(),
+            command_telemetry: true,
             sandbox: defaults::default_sandbox(),
             providers: vec![],
         }
