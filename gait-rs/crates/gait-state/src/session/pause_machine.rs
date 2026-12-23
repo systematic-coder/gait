@@ -771,8 +771,8 @@ mod tests {
     /// (the old backward walk's answer, recorded before its deletion).
     #[test]
     fn every_prefix_of_every_recorded_log_has_its_recorded_state() {
-        let fixtures =
-            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/logs");
+        let fixtures = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("tests/fixtures/logs");
         let table = recorded_state_table();
         let mut seen = 0;
         for (name, transitions) in table {
@@ -825,8 +825,8 @@ mod tests {
         if std::env::var_os("GAIT_WRITE_BUILT_LOGS").is_none() {
             return;
         }
-        let fixtures =
-            std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("tests/fixtures/logs");
+        let fixtures = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("tests/fixtures/logs");
         let logs: &[(&str, Vec<pb::event::Body>)] = &[
             (
                 "built-clarify-pause",

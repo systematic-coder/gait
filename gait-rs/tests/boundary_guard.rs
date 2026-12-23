@@ -83,26 +83,27 @@ fn one_off_frontends_cannot_bypass_typed_credential_resolution() {
 /// directory is read when the code runs.
 #[test]
 fn the_manifest_directory_is_never_fixed_at_compile_time() {
-    fn hits(dir: &Path, needle: &str, out: &mut Vec<PathBuf>) {
+    fn hits(dir: &Path, needles: &[String], out: &mut Vec<PathBuf>) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 if path.file_name().is_some_and(|name| name != "target") {
-                    hits(&path, needle, out);
+                    hits(&path, needles, out);
                 }
             } else if path.extension().is_some_and(|x| x == "rs") {
                 let text = fs::read_to_string(&path).unwrap();
                 let packed: String = text.split_whitespace().collect();
-                if packed.contains(needle) {
+                if needles.iter().any(|n| packed.contains(n)) {
                     out.push(path);
                 }
             }
         }
     }
-    let needle = concat!("env!", "(\"CARGO_MANIFEST_DIR\"");
+    // Built here so that this file does not match itself.
+    let needles = ['(', '[', '{'].map(|open| format!("env!{open}\"CARGO_MANIFEST_DIR\""));
     let root = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap());
     let mut found = Vec::new();
-    hits(&root, needle, &mut found);
+    hits(&root, &needles, &mut found);
     assert!(
         found.is_empty(),
         "read CARGO_MANIFEST_DIR with std::env::var: {found:?}"

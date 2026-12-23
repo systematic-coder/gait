@@ -877,7 +877,8 @@ mod replay_tests {
     use std::path::PathBuf;
 
     fn logs_dir() -> PathBuf {
-        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap()).join("crates/gait-state/tests/fixtures/logs")
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
+            .join("crates/gait-state/tests/fixtures/logs")
     }
 
     fn read_log(path: &PathBuf) -> Vec<Event> {

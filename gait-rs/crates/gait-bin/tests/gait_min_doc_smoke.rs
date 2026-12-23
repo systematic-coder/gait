@@ -13,7 +13,6 @@
 //! shells out to `cargo`), so it runs under both `full` and `min` test
 //! invocations.
 
-use std::path::Path;
 use std::process::Command;
 
 fn extract_cargo_build_commands(markdown: &str) -> Vec<String> {
