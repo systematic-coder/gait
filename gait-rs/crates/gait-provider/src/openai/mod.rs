@@ -1,4 +1,4 @@
-use crate::provider::{ChunkStream, Provider, ProviderError, StreamChunk};
+use crate::provider::{error_summary, ChunkStream, Provider, ProviderError, Refusal, StreamChunk};
 use gait_types::types::{AssistantContent, AssistantPart, Message, MessageContent, Tool, Usage};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -160,6 +160,9 @@ struct StreamChunkData {
     /// The model the server says it used.
     #[serde(default)]
     model: Option<String>,
+    /// Set when the server reports a failure after the 200.
+    #[serde(default)]
+    error: Option<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -538,6 +541,16 @@ fn body_stream(
                 }
             };
 
+            if let Some(error) = &chunk.error {
+                if let Some(refusal) = Refusal::in_error(error) {
+                    let text = |field| error.get(field).and_then(serde_json::Value::as_str);
+                    let message = error_summary(text("type"), text("code"), text("message"))
+                        .unwrap_or_default();
+                    let error = ProviderError::Refused { refusal, message };
+                    call.fail(&error);
+                    Err(error)?;
+                }
+            }
             if let Some(model) = &chunk.model {
                 call.response_model(model);
             }

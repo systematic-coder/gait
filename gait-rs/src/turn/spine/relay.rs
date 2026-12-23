@@ -191,9 +191,7 @@ pub async fn prepare_credential_with(
     if !is_signin_credential(provider, &lease.credential) {
         return Ok(Some(lease.credential));
     }
-    let fresh = gait_ops::auth::ensure_fresh_with(method, store, provider)
-        .await
-        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let fresh = gait_ops::auth::ensure_fresh_with(method, store, provider).await?;
     let gait_auth::ResolvedCredential::Subscription(subscription) = fresh else {
         return Err(anyhow::anyhow!("sign-in returned an API key credential"));
     };
@@ -658,7 +656,7 @@ async fn relay_brain_turn_inner(
                 }
             }
         }
-        Err(error) => Some(Err(error.into())),
+        Err(error) => Some(Err(coded_error::into_anyhow(error))),
     };
     let credential = match credential {
         Some(credential) if !stop_requested(signal_slot) => credential?,

@@ -304,6 +304,18 @@ guides:
       `errorCode`, `errorClass` and `message`, copied from the failed turn. A failure with no
       code leaves `errorCode` and `errorClass` out, and `message` still says what happened.
 
+      A failed `session/prompt` over ACP (`gait acp`) answers with a JSON-RPC error whose `data`
+      holds `code` and `class`. When gait knows why the provider turned the request away,
+      `data.errorKind` says so:
+
+      - `authentication_failed`: the provider answered 401 or 403 or reported an authentication
+        error, or there is no usable credential (no API key, not signed in, an expired or refused
+        login).
+      - `rate_limit`: the provider answered 429 or reported its own limit code.
+
+      Any other failure has no `errorKind`. The JSON-RPC code follows the error's class as for
+      every error: -32602 for logical, -32603 otherwise.
+
   - title: Skills
     # No `requires` — skills are available in both full and min builds.
     cli_cmds: []

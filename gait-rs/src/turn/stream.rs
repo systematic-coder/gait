@@ -97,7 +97,7 @@ pub(crate) async fn run_step(
             });
         }
         // The coded error rides along, so a connect-phase 429 that exhausts its
-        // retries reaches the turn's error record as `gait.provider.http`.
+        // retries reaches the turn's error record as `gait.provider.rate_limit`.
         res = stream_fut => res.map_err(|e| coded_error::attach(anyhow::anyhow!("provider error: {e}"), &e))?,
     };
 

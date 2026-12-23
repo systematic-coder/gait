@@ -1,4 +1,6 @@
-use crate::provider::{short_label, short_message, ProviderError, RequestKind, StreamChunk};
+use crate::provider::{
+    short_label, short_message, ProviderError, Refusal, RequestKind, StreamChunk,
+};
 use futures_util::StreamExt;
 use gait_types::config::LlmParamsConfig;
 use gait_types::types::{AssistantContent, AssistantPart, Message, MessageContent, Tool, Usage};
@@ -173,13 +175,13 @@ pub fn response_stream(
                 }
                 "response.failed" => {
                     let failure = failure_from_value(&value, false);
-                    let e = ProviderError::Other(fmt(&failure));
+                    let e = failure_error(&failure, fmt);
                     call.fail(&e);
                     Err(e)?;
                 }
                 "error" => {
                     let failure = failure_from_value(&value, true);
-                    let e = ProviderError::Other(fmt(&failure));
+                    let e = failure_error(&failure, fmt);
                     call.fail(&e);
                     Err(e)?;
                 }
@@ -201,6 +203,17 @@ pub fn response_stream(
             call.fail(&e);
             Err(e)?;
         }
+    }
+}
+
+fn failure_error(
+    failure: &ResponsesFailure,
+    fmt: fn(&ResponsesFailure) -> String,
+) -> ProviderError {
+    let message = fmt(failure);
+    match failure.code.as_deref().and_then(Refusal::for_code) {
+        Some(refusal) => ProviderError::Refused { refusal, message },
+        None => ProviderError::Other(message),
     }
 }
 

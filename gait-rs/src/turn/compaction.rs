@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use crate::profile::ContextPolicy;
 use crate::types::{AssistantContent, AssistantPart, Message, Usage};
-use gait_provider::provider::{RequestKind, StreamChunk};
+use gait_provider::provider::{ProviderError, RequestKind, StreamChunk};
 
 /// Conservative replacement for a provider tokenizer.  Kept here so it can
 /// be replaced in one place when a provider-neutral tokenizer becomes viable.
@@ -140,6 +140,9 @@ pub enum Error {
     Cancelled,
     #[coded(code = "provider", class = Infrastructure)]
     Provider(anyhow::Error),
+    /// A refused credential or limit keeps the provider's own code and class.
+    #[coded(transparent)]
+    Refused(ProviderError),
     #[coded(code = "empty_response", class = Infrastructure)]
     EmptyResponse,
     #[coded(code = "summary_too_large", class = Infrastructure)]
@@ -154,6 +157,7 @@ impl std::fmt::Display for Error {
             Self::UnsafePendingToolCall => write!(f, "compaction unsafe: unmatched tool call"),
             Self::Cancelled => write!(f, "compaction cancelled"),
             Self::Provider(error) => write!(f, "compaction provider failed: {error}"),
+            Self::Refused(error) => write!(f, "compaction provider failed: {error}"),
             Self::EmptyResponse => write!(f, "compaction returned an empty response"),
             Self::SummaryTooLarge => write!(f, "compaction response exceeded its output budget"),
             Self::StillTooLarge { predicted, threshold } => write!(
@@ -310,7 +314,7 @@ pub async fn summarize(
             RequestKind::Compaction,
         )
         .await
-        .map_err(|error| Error::Provider(anyhow::anyhow!(error)))?;
+        .map_err(provider_failure)?;
     futures_util::pin_mut!(stream);
     let mut text = String::new();
     let mut usage = Usage::default();
@@ -318,7 +322,7 @@ pub async fn summarize(
         if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
             return Err(Error::Cancelled);
         }
-        match chunk.map_err(|error| Error::Provider(anyhow::anyhow!(error)))? {
+        match chunk.map_err(provider_failure)? {
             StreamChunk::Text(delta) => text.push_str(&delta),
             StreamChunk::StepUsage(delta) => usage = usage.add(&delta),
             StreamChunk::ToolCallComplete { .. } | StreamChunk::ToolCallDelta { .. } => {
@@ -349,6 +353,14 @@ pub async fn summarize(
     Ok(SummaryResponse { summary, usage })
 }
 
+fn provider_failure(error: ProviderError) -> Error {
+    if error.refusal().is_some() || matches!(error, ProviderError::Auth(_)) {
+        Error::Refused(error)
+    } else {
+        Error::Provider(anyhow::anyhow!(error))
+    }
+}
+
 /// A single retry prevents a transient provider overload from discarding a
 /// long-lived turn at the exact boundary where compaction is most valuable.
 pub async fn summarize_with_retry(
@@ -356,7 +368,9 @@ pub async fn summarize_with_retry(
     messages: &[Message],
 ) -> Result<SummaryResponse, Error> {
     match summarize(env, messages).await {
-        Err(Error::Provider(_)) if !env.cancel.is_some_and(|cancel| cancel.is_cancelled()) => {
+        Err(Error::Provider(_) | Error::Refused(_))
+            if !env.cancel.is_some_and(|cancel| cancel.is_cancelled()) =>
+        {
             summarize(env, messages).await
         }
         result => result,

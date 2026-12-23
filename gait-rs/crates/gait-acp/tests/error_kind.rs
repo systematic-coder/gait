@@ -290,6 +290,16 @@ fn a_plain_500_has_no_kind() {
 }
 
 #[test]
+fn a_missing_sign_in_is_authentication_failed() {
+    let error = prompt_error("openai-signin/model", json!({"inference": "t"}));
+    assert_eq!(
+        error["data"]["errorKind"], "authentication_failed",
+        "{error}"
+    );
+    assert_eq!(error["data"]["code"], "gait.auth.login_required", "{error}");
+}
+
+#[test]
 fn a_missing_credential_is_authentication_failed() {
     let error = prompt_error("groq/model", json!({"inference": "t"}));
     assert_kind(
