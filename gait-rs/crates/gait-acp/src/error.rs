@@ -1,4 +1,5 @@
 use anyhow::Error as AnyhowError;
+use gait_core::provider::error_kind;
 use gait_identity::{
     MODE_HINT_SUFFIX, OLD_FORMAT_HINT, OWNER_HINT_SUFFIX, mode_detail, owner_detail,
 };
@@ -209,28 +210,16 @@ impl AttestationStateError {
     }
 }
 
-/// The `data.errorKind` of an error code, which a client reads to offer a new
-/// login or to wait out a limit. A code, never a message: it crosses the
-/// brain's process boundary and the session log.
-fn error_kind(code: &str) -> Option<&'static str> {
-    match code {
-        "gait.provider.authentication_failed"
-        | "gait.provider.factory.missing_api_key"
-        | "gait.provider.factory.missing_subscription"
-        | "gait.auth.missing_api_key"
-        | "gait.auth.login_required"
-        | "gait.auth.expired" => Some("authentication_failed"),
-        "gait.provider.rate_limit" => Some("rate_limit"),
-        _ => None,
-    }
-}
-
 pub fn acp_error(err: &AnyhowError, method: &'static str) -> agent_client_protocol::Error {
     let wire = coded_error::acp::to_acp_error_anyhow_redacted(err, method, "request failed");
     concord_telemetry::error_anyhow!(err, source = method, rpc.method = method);
     let mut data = wire.data;
+    let mut code = wire.code;
     if let Some(kind) = data["code"].as_str().and_then(error_kind) {
         data["errorKind"] = serde_json::Value::String(kind.to_owned());
+        // `data.errorKind` is what names the failure; the JSON-RPC code of a
+        // failed prompt does not depend on it.
+        code = agent_client_protocol::Error::internal_error().code.into();
     }
     if let Some(already) = coded_error::downcast_ref::<PromptError>(err)
         && let PromptError::AlreadySeen { key } = already
@@ -238,7 +227,7 @@ pub fn acp_error(err: &AnyhowError, method: &'static str) -> agent_client_protoc
         data["reason"] = serde_json::Value::String("already_seen_by_agent".to_owned());
         data["idempotency_key"] = serde_json::Value::String(key.clone());
     }
-    agent_client_protocol::Error::new(wire.code, wire.message).data(data)
+    agent_client_protocol::Error::new(code, wire.message).data(data)
 }
 
 #[cfg(test)]

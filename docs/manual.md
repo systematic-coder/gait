@@ -413,8 +413,8 @@ holds `code` and `class`. When gait knows why the provider turned the request aw
   login).
 - `rate_limit`: the provider answered 429 or reported its own limit code.
 
-Any other failure has no `errorKind`. The JSON-RPC code follows the error's class as for
-every error: -32602 for logical, -32603 otherwise.
+Any other failure has no `errorKind`. A failure with one answers with JSON-RPC code
+-32603.
 
 ### Skills
 

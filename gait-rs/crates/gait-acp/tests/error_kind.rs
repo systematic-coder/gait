@@ -252,7 +252,7 @@ fn a_401_is_authentication_failed() {
     let error = prompt_against(refusing("401 Unauthorized"));
     assert_kind(
         &error,
-        -32602,
+        -32603,
         "authentication_failed",
         "gait.provider.authentication_failed",
     );
@@ -263,7 +263,7 @@ fn a_403_is_authentication_failed() {
     let error = prompt_against(refusing("403 Forbidden"));
     assert_kind(
         &error,
-        -32602,
+        -32603,
         "authentication_failed",
         "gait.provider.authentication_failed",
     );
@@ -284,7 +284,7 @@ fn a_limit_error_inside_a_200_stream_is_rate_limit() {
 #[test]
 fn a_plain_500_has_no_kind() {
     let error = prompt_against(refusing("500 Internal Server Error"));
-    assert_eq!(error["data"]["code"], "gait.provider.http", "{error}");
+    assert_eq!(error["data"]["code"], "gait.acp.prompt.internal", "{error}");
     assert!(error["data"].get("errorKind").is_none(), "{error}");
     assert_eq!(error["code"], -32603, "{error}");
 }
@@ -297,6 +297,7 @@ fn a_missing_sign_in_is_authentication_failed() {
         "{error}"
     );
     assert_eq!(error["data"]["code"], "gait.auth.login_required", "{error}");
+    assert_eq!(error["code"], -32603, "{error}");
 }
 
 #[test]
@@ -304,7 +305,7 @@ fn a_missing_credential_is_authentication_failed() {
     let error = prompt_error("groq/model", json!({"inference": "t"}));
     assert_kind(
         &error,
-        -32602,
+        -32603,
         "authentication_failed",
         "gait.provider.factory.missing_api_key",
     );
