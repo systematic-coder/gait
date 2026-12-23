@@ -31,6 +31,7 @@ pub(crate) enum HandDenyError {
     },
     #[coded(code = "machine_dir_unresolved", class = Logical)]
     MachineDirUnresolved(anyhow::Error),
+    #[coded(code = "identity_dir_refused", class = Logical)]
     IdentityDir(anyhow::Error),
 }
 
