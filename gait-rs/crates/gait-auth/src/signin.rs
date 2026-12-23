@@ -2104,14 +2104,30 @@ mod tests {
             .ensure_fresh(SIGNIN_PROVIDER_ID, &AuthContext { store: &store })
             .await
             .unwrap_err();
-        assert_eq!(
-            coded_error::CodedError::code(&error),
-            "gait.auth.login_rejected"
-        );
+        assert_eq!(coded_error::CodedError::code(&error), "gait.auth.other");
         assert_eq!(
             persisted_secret(&store).await.tokens.unwrap().refresh_token,
             "old-refresh"
         );
+    }
+
+    #[tokio::test]
+    async fn an_object_shaped_expired_refresh_token_is_login_required() {
+        let server = StubServer::new().await;
+        server.respond(
+            "/token",
+            401,
+            r#"{"error":{"code":"refresh_token_expired"}}"#,
+        );
+        let auth = ChatGptSignIn::for_tests(test_endpoints(&server), clock(100));
+        let store = MemoryStore::new();
+        save(&store, live_credential("oaiapp_x", "subject")).await;
+        assert!(matches!(
+            auth.ensure_fresh(SIGNIN_PROVIDER_ID, &AuthContext { store: &store })
+                .await,
+            Err(AuthError::LoginRequired(_))
+        ));
+        assert!(persisted_secret(&store).await.tokens.is_none());
     }
 
     #[tokio::test]
@@ -2589,27 +2605,51 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn classify_invalid_client_needs_a_login_with_registration_hint() {
-        let error = classify_oauth_error(400, r#"{"error":"invalid_client"}"#);
-        assert_eq!(code(&error), "gait.auth.login_rejected");
-        assert!(error.to_string().ends_with(
-            "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again"
-        ));
-    }
-
     fn code(error: &AuthError) -> &'static str {
         coded_error::CodedError::code(error)
     }
 
     #[test]
-    fn classify_unrecognised_401_and_403_need_a_login() {
-        for status in [401, 403] {
-            for body in [r#"{"error":"something_new"}"#, "not json"] {
+    fn classify_invalid_client_has_no_kind_and_keeps_the_registration_hint() {
+        for status in [400, 401, 403] {
+            for body in [
+                r#"{"error":"invalid_client"}"#,
+                r#"{"error":{"code":"invalid_client"}}"#,
+            ] {
                 let error = classify_oauth_error(status, body);
-                assert_eq!(code(&error), "gait.auth.login_rejected", "{status} {body}");
-                assert!(!error.to_string().contains("something_new"));
+                assert_eq!(code(&error), "gait.auth.other", "{status} {body}");
+                assert!(error.to_string().ends_with(
+                    "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again"
+                ));
             }
+        }
+    }
+
+    #[test]
+    fn classify_reads_an_object_shaped_error() {
+        for status in [400, 401, 403] {
+            for body in [
+                r#"{"error":{"code":"refresh_token_expired"}}"#,
+                r#"{"error":{"code":"refresh_token_reused","type":"invalid_request_error"}}"#,
+                r#"{"error":{"type":"invalid_grant"}}"#,
+            ] {
+                let error = classify_oauth_error(status, body);
+                assert_eq!(code(&error), "gait.auth.login_required", "{status} {body}");
+            }
+        }
+    }
+
+    #[test]
+    fn classify_an_unrecognised_401_needs_a_login_and_a_403_does_not() {
+        for body in [
+            r#"{"error":"something_new"}"#,
+            r#"{"error":{"code":"unsupported_country_region_territory"}}"#,
+            "<html>blocked</html>",
+        ] {
+            let unauthorized = classify_oauth_error(401, body);
+            assert_eq!(code(&unauthorized), "gait.auth.login_rejected", "{body}");
+            let forbidden = classify_oauth_error(403, body);
+            assert_eq!(code(&forbidden), "gait.auth.other", "{body}");
         }
     }
 
