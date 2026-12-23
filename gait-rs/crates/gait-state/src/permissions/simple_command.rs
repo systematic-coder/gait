@@ -336,7 +336,8 @@ mod tests {
     fn quoted_or_escaped_text_that_only_looks_like_a_substitution_is_simple() {
         assert!(simple("echo '$(x)'"));
         assert!(simple("echo '`x`'"));
-        assert!(simple("echo \\$(x)"));
+        assert!(simple("echo \\$HOME"));
+        assert!(simple("echo \\$\\(x\\)"));
         assert!(simple("echo '; rm -rf /'"));
         assert!(simple("grep \"a;b\" file"));
         assert!(simple("grep 'a|b' file"));

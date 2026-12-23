@@ -1467,7 +1467,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sockets_grant_applies_only_to_one_exact_command() {
+    fn a_sockets_grant_applies_only_to_one_simple_command() {
         use gait_types::config::{SandboxConfig, SandboxWhitelistEntry};
 
         let with = |pattern: &str| {
@@ -1503,8 +1503,8 @@ mod tests {
                 );
             }
         }
-        // A prefix pattern never carries `sockets`, even for a plain command.
-        assert!(!shell_access_and_whitelist_hit("run-tests.sh a", &prefix).unix_connect);
+        // A prefix pattern takes plain arguments, like every other grant.
+        assert!(shell_access_and_whitelist_hit("run-tests.sh a", &prefix).unix_connect);
     }
 
     #[test]
