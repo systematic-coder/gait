@@ -370,16 +370,6 @@ mod tests {
             let capture = crate::tools::OutputCapture::create(path).unwrap();
             std::fs::remove_file(capture.path()).unwrap();
             let original = "the original result";
-            let process = crate::proto::gait::sandbox::v1::ProcessRecordProto {
-                name: "background-shell".into(),
-                pid: 1234,
-                pgid: 1234,
-                started_at: 987654,
-                cmd: "sleep 10".into(),
-                cwd: "/tmp/work".into(),
-                log_path: "/tmp/work/process.log".into(),
-                session: "s-detached".into(),
-            };
             let events = vec![Default::default()];
             let denied = crate::proto::gait::log::v1::SandboxUnlockItem {
                 id: "denied".into(),
@@ -402,7 +392,6 @@ mod tests {
                 result: Some(
                     serde_json::from_value(serde_json::Value::String(original.into())).unwrap(),
                 ),
-                process: Some(process.clone()),
                 events: events.clone(),
                 denied: Some(denied.clone()),
                 sandbox_denied: Some(sandbox_denied.clone()),
@@ -422,7 +411,6 @@ mod tests {
             );
 
             assert_eq!(finalized.is_error, expected_is_error);
-            assert_eq!(finalized.process, Some(process));
             assert_eq!(finalized.events, events);
             assert_eq!(finalized.denied, Some(denied));
             assert_eq!(finalized.sandbox_denied, Some(sandbox_denied));

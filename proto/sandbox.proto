@@ -55,10 +55,11 @@ message Impulse {
 
 // Sent hand→brain: one tool invocation response.
 message Feedback {
+  reserved 5;
+  reserved "process";
   google.protobuf.Value result = 1;
   repeated gait.log.v1.Event events = 2;
   optional gait.log.v1.SandboxUnlockItem denied = 3;  // set when the hand signals a seal denial (Phase 2c)
-  optional ProcessRecordProto process = 5;        // set when the hand spawned a background process
   optional string final_content = 6;  // delegated write/edit: tool's final file content
   repeated gait.log.v1.SandboxWhitelistMatchItem whitelist_match_items = 7;
   optional gait.log.v1.SandboxDenied sandbox_denied = 8;
@@ -78,20 +79,6 @@ message Feedback {
 message ArchiveOutput {
   string tool = 1;
   google.protobuf.Value result = 2;
-}
-
-// Metadata for a process spawned by the shell tool (detached=true).
-// Carried from hand → spine via Feedback so the spine (sole gait-dir writer)
-// can append a ProcessStart entry to processes.jsonl.
-message ProcessRecordProto {
-  string name       = 1;
-  int32  pid        = 2;
-  int32  pgid       = 3;
-  uint64 started_at = 4;
-  string cmd        = 5;
-  string cwd        = 6;
-  string log_path   = 7;
-  string session    = 8;  // owning session id — which parent to notify/wake on exit
 }
 
 // Hand → spine reply: the single response a hand emits on stdout for one

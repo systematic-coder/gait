@@ -1095,7 +1095,6 @@ mod synapse_routing_tests {
                         None,
                     ))],
                     denied: None,
-                    process: None,
                     final_content: None,
                     whitelist_match_items: vec![pb::SandboxWhitelistMatchItem {
                         tool_name: "touch".into(),
@@ -2068,7 +2067,6 @@ mod synapse_routing_tests {
                         }),
                         events: vec![],
                         denied: None,
-                        process: None,
                         final_content: None,
                         whitelist_match_items: vec![],
                         sandbox_denied: None,
@@ -2426,7 +2424,6 @@ mod sandbox_hint_tests {
                     }),
                     events: vec![],
                     denied: None,
-                    process: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: Some(crate::proto::gait::log::v1::SandboxDenied {
