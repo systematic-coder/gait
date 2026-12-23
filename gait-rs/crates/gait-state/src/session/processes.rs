@@ -638,4 +638,90 @@ mod tests {
         let active = active(dir.path()).unwrap();
         assert_eq!(active.len(), n, "all {} records should be present", n);
     }
+
+    type Seen = Vec<(String, ProcessLifecycleState, Option<i32>)>;
+
+    fn seen(dir: &Path) -> Seen {
+        state_of(dir)
+            .unwrap()
+            .into_iter()
+            .map(|(rec, state, exit)| (process_id(&rec.name, rec.started_at), state, exit))
+            .collect()
+    }
+
+    fn one(state: ProcessLifecycleState, exit: Option<i32>) -> Seen {
+        vec![("svc@12345".to_owned(), state, exit)]
+    }
+
+    #[test]
+    fn state_is_the_fold_of_the_lines() {
+        use crate::session::process_machine::{Closed, Ended, KillAsked, Running, State};
+        let dir = TempDir::new().unwrap();
+        assert!(seen(dir.path()).is_empty());
+
+        append_start(dir.path(), &make_rec("svc", 1)).unwrap();
+        append_notified(dir.path(), "svc@12345", NotifiedOutcome::Sent).unwrap();
+        assert_eq!(seen(dir.path()), one(State::Running(Running), None));
+
+        append_kill_asked(dir.path(), "svc@1").unwrap();
+        assert_eq!(seen(dir.path()), one(State::Running(Running), None));
+        append_kill_asked(dir.path(), "svc@12345").unwrap();
+        append_kill_asked(dir.path(), "svc@12345").unwrap();
+        assert_eq!(seen(dir.path()), one(State::KillAsked(KillAsked), None));
+
+        append_stop(dir.path(), "svc", -9).unwrap();
+        append_stop(dir.path(), "svc", 0).unwrap();
+        append_kill_asked(dir.path(), "svc@12345").unwrap();
+        assert_eq!(seen(dir.path()), one(State::Ended(Ended), Some(-9)));
+
+        append_notified(dir.path(), "svc@12345", NotifiedOutcome::NoParent).unwrap();
+        assert_eq!(seen(dir.path()), one(State::Closed(Closed), Some(-9)));
+        assert!(active(dir.path()).unwrap().is_empty());
+        assert_eq!(history(dir.path()).unwrap().len(), 1);
+
+        let raw = std::fs::read_to_string(dir.path().join(REGISTRY_FILE)).unwrap();
+        assert!(raw.contains(r#"{"kind":"kill_asked","id":"svc@12345"}"#), "{raw}");
+        assert!(
+            raw.contains(r#"{"kind":"notified","id":"svc@12345","outcome":"no_parent"}"#),
+            "{raw}"
+        );
+        assert!(raw.contains(r#""outcome":"sent""#), "{raw}");
+    }
+
+    #[test]
+    fn a_name_reused_after_closing_is_a_new_process() {
+        use crate::session::process_machine::{Closed, Running, State};
+        let dir = TempDir::new().unwrap();
+        append_start(dir.path(), &make_rec("svc", 1)).unwrap();
+        append_stop(dir.path(), "svc", 0).unwrap();
+        append_notified(dir.path(), "svc@12345", NotifiedOutcome::Sent).unwrap();
+        let again = pb::ProcessStart {
+            started_at: 20000,
+            ..make_rec("svc", 2)
+        };
+        append_start(dir.path(), &again).unwrap();
+        append_kill_asked(dir.path(), "svc@12345").unwrap();
+        assert_eq!(
+            seen(dir.path()),
+            vec![
+                ("svc@12345".to_owned(), State::Closed(Closed), Some(0)),
+                ("svc@20000".to_owned(), State::Running(Running), None),
+            ]
+        );
+    }
+
+    #[test]
+    fn old_lines_without_notified_read_as_ended() {
+        use crate::session::process_machine::{Ended, Running, State};
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(REGISTRY_FILE), LEGACY).unwrap();
+        assert_eq!(
+            seen(dir.path()),
+            vec![
+                ("live@1".to_owned(), State::Running(Running), None),
+                ("gone@2".to_owned(), State::Ended(Ended), Some(0)),
+            ]
+        );
+    }
+
 }

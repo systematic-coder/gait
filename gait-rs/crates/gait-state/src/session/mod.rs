@@ -11,6 +11,7 @@ pub mod ingestor;
 pub mod live;
 pub mod log;
 pub mod pause_machine;
+pub mod process_machine;
 pub mod processes;
 pub mod retrace;
 pub use ingestor::Ingestor;
