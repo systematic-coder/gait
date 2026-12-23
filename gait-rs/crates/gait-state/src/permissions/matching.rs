@@ -1092,8 +1092,15 @@ mod tests {
             "\u{a0}./run.sh",
         ] {
             assert!(whitelist_match(cmd, &wl).is_none(), "{cmd:?}");
-            assert!(!is_request_approved("shell", &shell_request(cmd), &allow), "{cmd:?}");
+            assert!(
+                !is_request_approved("shell", &shell_request(cmd), &allow),
+                "{cmd:?}"
+            );
         }
-        assert!(!is_request_approved("shell", &shell_request("./run.sh\u{a0}x"), &allow));
+        assert!(!is_request_approved(
+            "shell",
+            &shell_request("./run.sh\u{a0}x"),
+            &allow
+        ));
     }
 }
