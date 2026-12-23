@@ -478,6 +478,32 @@ fn discarded_parent_closes_without_a_wake() {
 }
 
 #[test]
+fn an_identity_that_cannot_be_loaded_sends_nothing_until_it_can() {
+    let (gait, model) = Gait::with_parent();
+    let mut supervisor = gait.supervise(&Request::new("build", "r1", WAIT_FOR_GO));
+    // The supervisor started with the identity; it is gone when the command ends.
+    let identity = gait.identity.as_ref().unwrap().path().to_path_buf();
+    let away = gait.tmp.path().join("identity-away");
+    std::fs::rename(&identity, &away).unwrap();
+    std::fs::write(gait.code.join("go"), "").unwrap();
+    until("the stop line", || {
+        matches!(gait.run_of("build").1, State::Ended(_))
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(gait.notices().is_empty(), "nothing goes out unsigned");
+    assert!(!gait.registry().contains("notified"), "{}", gait.registry());
+    assert!(supervisor.child.try_wait().unwrap().is_none(), "it retries");
+
+    std::fs::rename(&away, &identity).unwrap();
+    assert!(supervisor.finish().success());
+    assert_eq!(closed(&gait, "build"), Some(0));
+    let notices = gait.notices();
+    assert_eq!(notices.len(), 1);
+    assert!(!notices[0].provenance.is_empty(), "the notice is signed");
+    assert_eq!(requests(&model), 2);
+}
+
+#[test]
 fn a_command_that_exits_at_once_still_records_start_then_its_code() {
     let gait = Gait::new();
     let mut supervisor = gait.supervise(&Request::new("quick", "r1", "exit 3"));
@@ -651,6 +677,19 @@ fn a_detached_command_cannot_read_an_identity_deny_path() {
     );
     assert!(!denied.contains("s3cr3t"), "{denied}");
     assert!(denied.ends_with("end\n"), "{denied}");
+}
+
+/// The log is handed over as an open file under the gait dir, which the seal
+/// does not let the command open by name.
+#[test]
+fn a_detached_command_can_write_to_stderr_but_not_reopen_it() {
+    let gait = Gait::new();
+    let cmd = "echo one >&2; (echo two > /dev/stderr) || echo refused";
+    let log = run_sealed(&gait, Request::new("err", "r1", cmd));
+    assert!(log.starts_with("one\n"), "{log}");
+    assert!(log.contains("Permission denied"), "{log}");
+    assert!(!log.contains("two\n"), "{log}");
+    assert!(log.ends_with("refused\n"), "{log}");
 }
 
 #[test]
