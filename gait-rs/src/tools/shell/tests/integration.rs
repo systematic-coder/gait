@@ -1269,42 +1269,108 @@ async fn baggage_env_reaches_shell_children() {
     assert!(output.contains("bag=action_id=A1"), "got: {output}");
 }
 
-/// A command can export its own spans to the collector: the endpoint, protocol
-/// and resource attributes pass, the headers (which can carry tokens) do not.
+/// The telemetry settings are gait's own: a command the model starts must not
+/// report into the collector as if it were the service, but may name its own.
+const GAIT_TELEMETRY_ENV: [(&str, &str); 4] = [
+    ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
+    ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
+    ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4319"),
+    ("OTEL_RESOURCE_ATTRIBUTES", "service.name=x"),
+];
+
+const PRINT_TELEMETRY_ENV: &str = "echo \"e=$OTEL_EXPORTER_OTLP_ENDPOINT p=$OTEL_EXPORTER_OTLP_PROTOCOL t=$OTEL_EXPORTER_OTLP_TRACES_ENDPOINT r=$OTEL_RESOURCE_ATTRIBUTES .\"";
+
+fn set_gait_telemetry_env() {
+    for (k, v) in GAIT_TELEMETRY_ENV {
+        std::env::set_var(k, v);
+    }
+}
+
+fn remove_gait_telemetry_env() {
+    for (k, _) in GAIT_TELEMETRY_ENV {
+        std::env::remove_var(k);
+    }
+}
+
 #[tokio::test]
 #[serial_test::serial]
-async fn otlp_env_reaches_shell_children_but_not_the_headers() {
-    std::env::set_var("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318");
-    std::env::set_var("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf");
-    std::env::set_var("OTEL_RESOURCE_ATTRIBUTES", "service.name=x");
-    std::env::set_var("OTEL_EXPORTER_OTLP_HEADERS", "authorization=secret");
+async fn telemetry_env_does_not_reach_foreground_commands() {
+    set_gait_telemetry_env();
     let dir = TempDir::new().unwrap();
     let tool = make_tool(&dir);
+    let cmd = format!(
+        "{PRINT_TELEMETRY_ENV}; OTEL_EXPORTER_OTLP_ENDPOINT=http://own sh -c 'echo own=$OTEL_EXPORTER_OTLP_ENDPOINT'"
+    );
     let result = tool
         .execute(
-            serde_json::json!({
-                "cmd": "echo \"e=$OTEL_EXPORTER_OTLP_ENDPOINT p=$OTEL_EXPORTER_OTLP_PROTOCOL r=$OTEL_RESOURCE_ATTRIBUTES h=$OTEL_EXPORTER_OTLP_HEADERS\"",
-                "reason": "test"
-            }),
+            serde_json::json!({ "cmd": cmd, "reason": "test" }),
             &crate::Recorder::detached(),
         )
         .await
         .unwrap();
-    for k in [
-        "OTEL_EXPORTER_OTLP_ENDPOINT",
-        "OTEL_EXPORTER_OTLP_PROTOCOL",
-        "OTEL_RESOURCE_ATTRIBUTES",
-        "OTEL_EXPORTER_OTLP_HEADERS",
-    ] {
-        std::env::remove_var(k);
+    let verifier = tool
+        .run_configured(PRINT_TELEMETRY_ENV, &crate::Recorder::detached())
+        .await
+        .unwrap();
+    remove_gait_telemetry_env();
+    let output = result["output"].as_str().expect("output field");
+    assert!(output.contains("e= p= t= r= ."), "got: {output}");
+    assert!(output.contains("own=http://own"), "got: {output}");
+    let verified = format!("{verifier:?}");
+    assert!(verified.contains("e= p= t= r= ."), "got: {verified}");
+}
+
+/// The exit hook is gait: it keeps the settings its command does not get. The
+/// hook also fires when the command leaves with `exit`.
+#[tokio::test]
+#[serial_test::serial]
+async fn telemetry_env_reaches_the_exit_hook_but_not_the_detached_command() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = TempDir::new().unwrap();
+    let seen = dir.path().join("hook.txt");
+    let hook = dir.path().join("hook.sh");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\n{{ {PRINT_TELEMETRY_ENV}; echo \"$*\"; }} > '{seen}.part'\nmv '{seen}.part' '{seen}'\n",
+            seen = seen.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    set_gait_telemetry_env();
+    std::env::set_var("GAIT_PROCESS_EXE", &hook);
+    let tool = make_tool(&dir);
+    let result = tool
+        .execute(
+            serde_json::json!({
+                "cmd": format!("{PRINT_TELEMETRY_ENV}; exit 3"),
+                "detached": true,
+                "name": "telemetry",
+                "reason": "test"
+            }),
+            &crate::Recorder::detached(),
+        )
+        .await;
+    std::env::remove_var("GAIT_PROCESS_EXE");
+    remove_gait_telemetry_env();
+    let log_path = result.unwrap()["__process"]["log_path"]
+        .as_str()
+        .expect("log path")
+        .to_string();
+    for _ in 0..200 {
+        if seen.exists() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    let output = result
-        .get("output")
-        .and_then(|v| v.as_str())
-        .expect("output field");
+    let hook_saw = std::fs::read_to_string(&seen).expect("the exit hook ran");
+    let log = std::fs::read_to_string(log_path).unwrap();
+    assert!(log.contains("e= p= t= r= ."), "got: {log}");
+    // The per-signal endpoint is not passed to any child.
     assert!(
-        output.contains("e=http://127.0.0.1:4318 p=http/protobuf r=service.name=x h="),
-        "got: {output}"
+        hook_saw.contains("e=http://127.0.0.1:4318 p=http/protobuf t= r=service.name=x ."),
+        "got: {hook_saw}"
     );
-    assert!(!output.contains("secret"), "got: {output}");
+    assert!(hook_saw.contains("--exit 3"), "got: {hook_saw}");
 }
