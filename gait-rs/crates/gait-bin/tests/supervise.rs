@@ -1,0 +1,625 @@
+//! `gait __supervise`: one detached command from its request record to a
+//! recorded exit, a notice to the parent session and a wake.
+#![cfg(target_os = "linux")]
+
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader, Read};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use gait_core::launch::SuperviseLaunch;
+use gait_proto::gait::sandbox::v1::{
+    hand_response, network_scope::Mode, HandResponse, Impulse, NetworkScope, OutputCaptureMode,
+    OutputPresentation, Scope,
+};
+use gait_state::proto::gait::log::v1::{payload, Event};
+use gait_state::session::process_machine::ProcessLifecycleState as State;
+use gait_state::session::processes;
+use gait_state::session::supervise_dir::{
+    supervise_dir, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE, RESPONSE_FILE,
+};
+use identity_keyfile::testkit::TempIdentityDir;
+use prost::Message as _;
+
+use crate::subagent_run::{providers_config, FakeModel, Reply, Role};
+
+const PARENT: &str = "sparent";
+const DEADLINE: Duration = Duration::from_secs(90);
+
+/// A shell loop that waits for `go` in the working directory, and gives up
+/// after a minute so a failed test leaves nothing behind.
+const WAIT_FOR_GO: &str =
+    "i=0; while [ ! -e go ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done";
+
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + DEADLINE;
+    while !done() {
+        assert!(Instant::now() < deadline, "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn group_alive(pgid: i32) -> bool {
+    // SAFETY: signal 0 only asks whether the group has a member.
+    unsafe { libc::killpg(pgid, 0) == 0 }
+}
+
+fn kill_group(pgid: i32) {
+    // SAFETY: a signal to a group this test started.
+    unsafe { libc::killpg(pgid, libc::SIGKILL) };
+}
+
+struct Gait {
+    tmp: tempfile::TempDir,
+    gait_dir: PathBuf,
+    code: PathBuf,
+    identity: Option<TempIdentityDir>,
+}
+
+struct Request<'a> {
+    name: &'a str,
+    id: &'a str,
+    cmd: &'a str,
+    seal: bool,
+    tmpdir: Option<PathBuf>,
+    deny_paths: String,
+}
+
+impl<'a> Request<'a> {
+    fn new(name: &'a str, id: &'a str, cmd: &'a str) -> Self {
+        Self {
+            name,
+            id,
+            cmd,
+            seal: false,
+            tmpdir: None,
+            deny_paths: String::new(),
+        }
+    }
+}
+
+impl Gait {
+    /// A gait dir whose path has a space and a colon, with no parent session.
+    fn new() -> Self {
+        let tmp = tempfile::tempdir().unwrap();
+        let gait_dir = tmp.path().join("g d:x");
+        let code = tmp.path().join("code");
+        for dir in [&gait_dir, &code, &tmp.path().join("home")] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        Self {
+            tmp,
+            gait_dir,
+            code,
+            identity: None,
+        }
+    }
+
+    /// The parent session as a bare directory: enough to be told, not to run.
+    fn with_bare_parent() -> Self {
+        let gait = Self::new();
+        std::fs::create_dir_all(gait.parent_dir()).unwrap();
+        gait
+    }
+
+    /// A signed gait whose parent session has run one turn against a fake model.
+    fn with_parent() -> (Self, FakeModel) {
+        let mut gait = Self::new();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
+        gait.identity = Some(TempIdentityDir::new(now, 3_600));
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&gait.code)
+            .status()
+            .unwrap()
+            .success());
+        assert!(Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+            .args(["commit", "--allow-empty", "-qm", "init"])
+            .current_dir(&gait.code)
+            .status()
+            .unwrap()
+            .success());
+        let model = FakeModel::start(HashMap::from([((Role::Parent, 0), Reply::Text("ready"))]));
+        gait.ok(&["init"]);
+        std::fs::write(
+            gait.gait_dir.join("gait.jsonc"),
+            providers_config(model.port),
+        )
+        .unwrap();
+        gait.ok(&[
+            "inference",
+            "add",
+            "--id",
+            "fake",
+            "--model",
+            "ollama/fake",
+            "--compaction-threshold-tokens",
+            "100000",
+        ]);
+        gait.ok(&["-s", PARENT, "--inference", "fake", "PARENT-PROMPT"]);
+        assert_eq!(model.requests.lock().unwrap().len(), 1);
+        assert!(gait.parent_dir().is_dir());
+        (gait, model)
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_gait"));
+        command
+            .env_clear()
+            .env("HOME", self.tmp.path().join("home"))
+            .env("PATH", "/usr/bin:/bin")
+            .current_dir(&self.code)
+            .stdin(Stdio::null());
+        if let Some(identity) = &self.identity {
+            command.env("GAIT_IDENTITY_DIR", identity.path());
+        }
+        command
+    }
+
+    fn ok(&self, args: &[&str]) {
+        let out = self
+            .command()
+            .arg("--gait-dir")
+            .arg(&self.gait_dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn parent_dir(&self) -> PathBuf {
+        gait_state::session::live::worktree_dir(&self.gait_dir, PARENT)
+    }
+
+    fn run_dir(&self, id: &str) -> PathBuf {
+        supervise_dir(&self.gait_dir, PARENT, id)
+    }
+
+    fn log(&self, id: &str) -> String {
+        std::fs::read_to_string(self.run_dir(id).join(LOG_FILE)).unwrap_or_default()
+    }
+
+    /// The records the spine writes before it starts a supervisor.
+    fn write(&self, request: &Request) {
+        let dir = self.run_dir(request.id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tmpdir = request.tmpdir.clone().unwrap_or_else(|| {
+            let dir = self.tmp.path().join("session-tmp");
+            std::fs::create_dir_all(&dir).unwrap();
+            dir
+        });
+        let mut writable = vec![self.code.to_string_lossy().into_owned()];
+        writable.push(tmpdir.to_string_lossy().into_owned());
+        let impulse = Impulse {
+            tool: "shell".into(),
+            args: Some(
+                serde_json::from_value(
+                    serde_json::json!({ "cmd": request.cmd, "detached": true }),
+                )
+                .unwrap(),
+            ),
+            requested: Some(Scope {
+                read_all: true,
+                readable: writable.clone(),
+                writable,
+                network: Some(NetworkScope {
+                    mode: Mode::Deny as i32,
+                    hosts: vec![],
+                }),
+                local_bind: false,
+                read_deny: None,
+                write_deny: None,
+            }),
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: OutputCaptureMode::Spool as i32,
+            output_presentation: OutputPresentation::Unspecified as i32,
+        };
+        std::fs::write(dir.join(IMPULSE_FILE), impulse.encode_to_vec()).unwrap();
+        let record = SuperviseRequest {
+            name: request.name.into(),
+            cwd: self.code.clone(),
+            cmd: request.cmd.into(),
+            seal: request.seal,
+            unix_connect: false,
+            traceparent: None,
+            tracestate: None,
+            baggage: None,
+            tmpdir,
+            deny_paths: request.deny_paths.clone(),
+        };
+        std::fs::write(dir.join(REQUEST_FILE), serde_json::to_vec(&record).unwrap()).unwrap();
+    }
+
+    /// Start a supervisor and read its whole reply, which ends while the
+    /// command may still be running.
+    fn supervise(&self, request: &Request) -> Supervisor {
+        self.write(request);
+        self.launch(request.id)
+    }
+
+    fn launch(&self, id: &str) -> Supervisor {
+        let argv = SuperviseLaunch {
+            gait_dir: self.gait_dir.clone(),
+            codebase: self.code.clone(),
+            session: PARENT.into(),
+            id: id.into(),
+        }
+        .to_process_argv();
+        let mut child = self
+            .command()
+            .args(argv)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut supervisor = Supervisor {
+            child,
+            reply: serde_json::Value::Null,
+        };
+        let mut line = String::new();
+        stdout.read_line(&mut line).unwrap();
+        supervisor.reply =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("reply {line:?}: {e}"));
+        let mut rest = String::new();
+        stdout.read_to_string(&mut rest).unwrap();
+        assert_eq!(rest, "", "the reply is one line");
+        supervisor
+    }
+
+    fn registry(&self) -> String {
+        std::fs::read_to_string(self.gait_dir.join(processes::REGISTRY_FILE)).unwrap_or_default()
+    }
+
+    fn run_of(&self, name: &str) -> (i32, State, Option<i32>) {
+        let (record, state, exit) = processes::state_of(&self.gait_dir)
+            .unwrap()
+            .into_iter()
+            .rev()
+            .find(|run| run.0.name == name)
+            .unwrap_or_else(|| panic!("no run {name}: {}", self.registry()));
+        (record.pgid, state, exit)
+    }
+
+    fn notices(&self) -> Vec<Event> {
+        let path = gait_state::session::live::log_path(&self.gait_dir, PARENT);
+        gait_state::proto::wire::read_events(&path)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|ev| {
+                matches!(
+                    gait_state::proto::event_kind(ev),
+                    Some(payload::Kind::ProcessUpdate(_))
+                )
+            })
+            .collect()
+    }
+
+    fn response(&self, id: &str) -> hand_response::Outcome {
+        let bytes = std::fs::read(self.run_dir(id).join(RESPONSE_FILE)).unwrap();
+        HandResponse::decode(bytes.as_slice())
+            .unwrap()
+            .outcome
+            .unwrap()
+    }
+}
+
+/// A supervisor in its own process group, which the wake it spawns stays in.
+/// Dropping it kills whatever is left.
+struct Supervisor {
+    child: Child,
+    reply: serde_json::Value,
+}
+
+impl Supervisor {
+    fn pid(&self) -> i32 {
+        self.reply["pid"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("not started: {}", self.reply)) as i32
+    }
+
+    fn error(&self) -> &str {
+        self.reply["error"]
+            .as_str()
+            .unwrap_or_else(|| panic!("expected an error: {}", self.reply))
+    }
+
+    /// Wait for the supervisor, then for the wake it may have left behind.
+    fn finish(&mut self) -> ExitStatus {
+        let mut status = None;
+        until("the supervisor to exit", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        let group = self.child.id() as i32;
+        until("the wake to exit", || !group_alive(group));
+        status.unwrap()
+    }
+}
+
+impl Drop for Supervisor {
+    fn drop(&mut self) {
+        if let Some(pid) = self.reply["pid"].as_i64() {
+            if group_alive(pid as i32) {
+                kill_group(pid as i32);
+            }
+        }
+        kill_group(self.child.id() as i32);
+        let _ = self.child.wait();
+    }
+}
+
+fn requests(model: &FakeModel) -> usize {
+    model.requests.lock().unwrap().len()
+}
+
+fn closed(gait: &Gait, name: &str) -> Option<i32> {
+    let (_, state, exit) = gait.run_of(name);
+    assert!(matches!(state, State::Closed(_)), "{}", gait.registry());
+    exit
+}
+
+#[test]
+fn parent_is_woken_once_with_a_signed_notice() {
+    let (gait, model) = Gait::with_parent();
+    let cmd = format!("{WAIT_FOR_GO}; echo finished");
+    let mut supervisor = gait.supervise(&Request::new("build", "r1", &cmd));
+    let pid = supervisor.pid();
+    let (pgid, state, _) = gait.run_of("build");
+    assert_eq!(pgid, pid);
+    assert!(matches!(state, State::Running(_)), "{state:?}");
+    assert!(group_alive(pid), "the command runs after the reply");
+    match gait.response("r1") {
+        hand_response::Outcome::Feedback(feedback) => assert!(!feedback.events.is_empty()),
+        other => panic!("{other:?}"),
+    }
+
+    std::fs::write(gait.code.join("go"), "").unwrap();
+    assert!(supervisor.finish().success());
+
+    assert_eq!(gait.log("r1"), "finished\n");
+    assert_eq!(closed(&gait, "build"), Some(0));
+    let notices = gait.notices();
+    assert_eq!(notices.len(), 1);
+    let ctx = gait_identity::IdentityContext::new(gait.identity.as_ref().unwrap().path()).unwrap();
+    let verifier = gait_identity::DirectVerifier::from_context(&ctx).unwrap();
+    assert_eq!(
+        gait_identity::ProvenanceVerifier::verify_direct(&verifier, &notices[0], PARENT),
+        Some(ctx.agent_id().clone())
+    );
+    assert_eq!(requests(&model), 2, "one wake turn");
+}
+
+#[test]
+fn busy_parent_gets_one_notice() {
+    let (gait, model) = Gait::with_parent();
+    let turn = gait_state::session::lock::SessionLock::acquire(&gait.parent_dir()).unwrap();
+    let mut supervisor = gait.supervise(&Request::new("build", "r1", "echo done"));
+    until("the stop line", || {
+        matches!(gait.run_of("build").1, State::Ended(_))
+    });
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(gait.notices().is_empty());
+    assert!(!gait.registry().contains("notified"), "{}", gait.registry());
+    assert!(supervisor.child.try_wait().unwrap().is_none(), "it retries");
+
+    drop(turn);
+    assert!(supervisor.finish().success());
+    assert_eq!(closed(&gait, "build"), Some(0));
+    assert_eq!(gait.notices().len(), 1);
+    assert_eq!(requests(&model), 2);
+}
+
+#[test]
+fn discarded_parent_closes_without_a_wake() {
+    let (gait, model) = Gait::with_parent();
+    let mut supervisor = gait.supervise(&Request::new("build", "r1", WAIT_FOR_GO));
+    std::fs::remove_dir_all(gait.parent_dir()).unwrap();
+    std::fs::write(gait.code.join("go"), "").unwrap();
+    assert!(supervisor.finish().success());
+
+    assert_eq!(closed(&gait, "build"), Some(0));
+    assert!(gait.registry().contains("no_parent"), "{}", gait.registry());
+    assert!(!gait.parent_dir().exists());
+    assert_eq!(requests(&model), 1);
+}
+
+#[test]
+fn a_command_that_exits_at_once_still_records_start_then_its_code() {
+    let gait = Gait::new();
+    let mut supervisor = gait.supervise(&Request::new("quick", "r1", "exit 3"));
+    supervisor.pid();
+    assert!(supervisor.finish().success());
+    assert_eq!(closed(&gait, "quick"), Some(3));
+    let registry = gait.registry();
+    let at = |kind: &str| registry.find(&format!(r#""kind":"{kind}""#)).unwrap();
+    assert!(at("start") < at("stop"), "{registry}");
+    assert!(at("stop") < at("notified"), "{registry}");
+}
+
+#[test]
+fn set_e_and_exit_still_report() {
+    for (cmd, code) in [
+        ("set -e; false; echo not-reached", 1),
+        ("echo out; exit 4", 4),
+        ("kill -9 $$", -9),
+    ] {
+        let gait = Gait::with_bare_parent();
+        let mut supervisor = gait.supervise(&Request::new("t", "r1", cmd));
+        assert!(supervisor.finish().success());
+        assert_eq!(closed(&gait, "t"), Some(code), "{cmd}");
+        assert_eq!(gait.notices().len(), 1, "{cmd}");
+    }
+}
+
+/// Ask for a stop as `processes stop` does, once the command says it is ready,
+/// and check that `stop` waits for the whole group.
+fn stop_outlasts_the_grace(cmd: &str, code: i32) {
+    let gait = Gait::with_bare_parent();
+    let mut supervisor = gait.supervise(&Request::new("stubborn", "r1", cmd));
+    let group = supervisor.pid();
+    until("the command to be ready", || gait.log("r1") == "ready\n");
+    let record = processes::state_of(&gait.gait_dir).unwrap().remove(0).0;
+    let asked = Instant::now();
+    processes::append_kill_asked(
+        &gait.gait_dir,
+        &processes::process_id(&record.name, record.started_at),
+    )
+    .unwrap();
+    // SAFETY: the group of the command this test started.
+    unsafe { libc::killpg(group, libc::SIGTERM) };
+
+    std::thread::sleep(Duration::from_secs(5));
+    assert!(group_alive(group));
+    assert!(
+        !gait.registry().contains(r#""kind":"stop""#),
+        "{}",
+        gait.registry()
+    );
+    until("the stop line", || {
+        gait.registry().contains(r#""kind":"stop""#)
+    });
+    assert!(asked.elapsed() >= Duration::from_secs(10), "killed early");
+    assert!(!group_alive(group), "stop is recorded after the group");
+    assert!(supervisor.finish().success());
+    assert_eq!(closed(&gait, "stubborn"), Some(code));
+    assert_eq!(gait.notices().len(), 1);
+}
+
+#[test]
+fn ignored_sigterm_is_killed_and_stop_comes_after() {
+    stop_outlasts_the_grace("trap '' TERM; echo ready; exec sleep 60", -9);
+}
+
+#[test]
+fn a_group_member_that_ignores_sigterm_is_killed_before_stop() {
+    stop_outlasts_the_grace("sh -c \"trap '' TERM; echo ready; exec sleep 60\" & wait", -15);
+}
+
+#[test]
+fn a_child_that_outlives_the_command_is_not_waited_for() {
+    let gait = Gait::new();
+    let mut supervisor = gait.supervise(&Request::new("forks", "r1", "sleep 30 & echo $!"));
+    let group = supervisor.pid();
+    until("the supervisor to exit", || {
+        supervisor.child.try_wait().unwrap().is_some()
+    });
+    assert_eq!(closed(&gait, "forks"), Some(0));
+    assert!(group_alive(group), "the child is left running");
+    kill_group(group);
+}
+
+#[test]
+fn a_taken_name_runs_nothing() {
+    let gait = Gait::new();
+    let mut first = gait.supervise(&Request::new("same", "r1", WAIT_FOR_GO));
+    let mut second = gait.supervise(&Request::new("same", "r2", "echo ran > second"));
+    assert!(
+        second.error().contains("already registered"),
+        "{}",
+        second.error()
+    );
+    assert!(!second.finish().success());
+    assert!(!gait.code.join("second").exists());
+    assert_eq!(gait.log("r2"), "");
+    assert_eq!(processes::state_of(&gait.gait_dir).unwrap().len(), 1);
+    std::fs::write(gait.code.join("go"), "").unwrap();
+    assert!(first.finish().success());
+}
+
+#[test]
+fn a_refused_hand_is_a_failed_start() {
+    let gait = Gait::with_bare_parent();
+    let request = Request::new("refused", "r1", "echo ran > marker");
+    gait.write(&request);
+    std::fs::write(gait.run_dir("r1").join(LOG_FILE), "old").unwrap();
+    let mut supervisor = gait.launch("r1");
+    assert!(supervisor.error().contains("log"), "{}", supervisor.error());
+    assert!(!supervisor.finish().success());
+
+    assert!(!gait.code.join("marker").exists());
+    assert_eq!(closed(&gait, "refused"), Some(126));
+    assert!(gait.registry().contains("not_started"), "{}", gait.registry());
+    assert!(gait.notices().is_empty(), "the caller was told instead");
+    assert!(matches!(
+        gait.response("r1"),
+        hand_response::Outcome::Error(_)
+    ));
+}
+
+#[test]
+fn a_missing_request_is_reported_and_records_nothing() {
+    let gait = Gait::new();
+    let mut supervisor = gait.launch("absent");
+    assert!(
+        supervisor.error().contains("request"),
+        "{}",
+        supervisor.error()
+    );
+    assert!(!supervisor.finish().success());
+    assert_eq!(gait.registry(), "");
+}
+
+fn run_sealed(gait: &Gait, request: Request) -> String {
+    let id = request.id;
+    let mut supervisor = gait.supervise(&Request {
+        seal: true,
+        ..request
+    });
+    supervisor.pid();
+    assert!(supervisor.finish().success());
+    gait.log(id)
+}
+
+#[test]
+fn a_detached_command_cannot_read_an_identity_deny_path() {
+    let gait = Gait::new();
+    let secrets = gait.tmp.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    std::fs::write(secrets.join("key"), "s3cr3t\n").unwrap();
+    let cmd = "cat ../secrets/key; echo end";
+
+    let open = run_sealed(&gait, Request::new("open", "r1", cmd));
+    assert!(open.contains("s3cr3t"), "{open}");
+
+    let denied = run_sealed(
+        &gait,
+        Request {
+            deny_paths: secrets.to_string_lossy().into_owned(),
+            ..Request::new("denied", "r2", cmd)
+        },
+    );
+    assert!(!denied.contains("s3cr3t"), "{denied}");
+    assert!(denied.ends_with("end\n"), "{denied}");
+}
+
+#[test]
+fn its_tmpdir_is_the_session_tmpdir_and_writable() {
+    let gait = Gait::new();
+    let tmpdir: &Path = &gait.tmp.path().join("call-tmp");
+    std::fs::create_dir(tmpdir).unwrap();
+    let log = run_sealed(
+        &gait,
+        Request {
+            tmpdir: Some(tmpdir.to_path_buf()),
+            ..Request::new("tmp", "r1", "echo \"$TMPDIR\"; echo ok > \"$TMPDIR/made\"")
+        },
+    );
+    assert_eq!(log, format!("{}\n", tmpdir.display()));
+    assert_eq!(
+        std::fs::read_to_string(tmpdir.join("made")).unwrap(),
+        "ok\n"
+    );
+}

@@ -29,6 +29,7 @@ mod signin_stop;
 mod socket_deny_hand;
 mod stop_run;
 mod subagent_run;
+mod supervise;
 mod turn_fallback;
 mod unlock;
 mod workflow_gait_dir_order;
