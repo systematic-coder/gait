@@ -262,7 +262,8 @@ fn a_401_is_authentication_failed() {
 fn a_403_that_names_no_bad_credential_has_no_kind() {
     let error = prompt_against(refusing("403 Forbidden"));
     assert!(error["data"].get("errorKind").is_none(), "{error}");
-    assert_eq!(error["data"]["class"], "logical", "{error}");
+    // Like any failure without a kind, the failed brain's code is not kept.
+    assert_eq!(error["data"]["code"], "gait.acp.prompt.internal", "{error}");
 }
 
 #[test]
