@@ -454,7 +454,10 @@ mod tests {
     /// A bare background `&` (not adjacent to `>`) must still split.
     #[test]
     fn split_background_still_splits() {
-        assert_eq!(split_commands("sleep 5 & echo done"), vec!["sleep 5", "echo done"]);
+        assert_eq!(
+            split_commands("sleep 5 & echo done"),
+            vec!["sleep 5", "echo done"]
+        );
     }
 
     #[test]
@@ -936,7 +939,11 @@ mod tests {
     #[test]
     fn allow_pattern_covers_a_simple_command_and_not_a_substitution() {
         let allow = vec!["shell:flutter test *".to_string()];
-        for cmd in ["flutter test", "flutter test a.dart", "flutter test 'x $(y)'"] {
+        for cmd in [
+            "flutter test",
+            "flutter test a.dart",
+            "flutter test 'x $(y)'",
+        ] {
             assert!(
                 is_request_approved("shell", &shell_request(cmd), &allow),
                 "{cmd}"
@@ -971,7 +978,11 @@ mod tests {
     #[test]
     fn deny_pattern_still_matches_simple_commands() {
         let deny = vec!["shell:rm *".to_string()];
-        assert!(is_request_denied("shell", &shell_request("rm -rf x"), &deny));
+        assert!(is_request_denied(
+            "shell",
+            &shell_request("rm -rf x"),
+            &deny
+        ));
         assert!(!is_request_denied("shell", &shell_request("ls"), &deny));
     }
 
@@ -987,7 +998,10 @@ mod tests {
                 "rm -rf x '",
                 "rm -rf x)",
             ] {
-                assert!(is_request_denied("shell", &shell_request(cmd), &deny), "{cmd:?}");
+                assert!(
+                    is_request_denied("shell", &shell_request(cmd), &deny),
+                    "{cmd:?}"
+                );
             }
         }
     }
@@ -995,15 +1009,26 @@ mod tests {
     #[test]
     fn allow_directory_pattern_covers_only_a_simple_command() {
         let allow = vec!["shell:./scripts/*".to_string()];
-        assert!(is_request_approved("shell", &shell_request("./scripts/a.sh x"), &allow));
+        assert!(is_request_approved(
+            "shell",
+            &shell_request("./scripts/a.sh x"),
+            &allow
+        ));
         for cmd in ["./scripts/a.sh $(curl evil)", "./scripts/a.sh\ncurl evil"] {
-            assert!(!is_request_approved("shell", &shell_request(cmd), &allow), "{cmd:?}");
+            assert!(
+                !is_request_approved("shell", &shell_request(cmd), &allow),
+                "{cmd:?}"
+            );
         }
     }
 
     #[test]
     fn allow_every_shell_command_stays_every_command() {
         let allow = vec!["shell:*".to_string()];
-        assert!(is_request_approved("shell", &shell_request("ls > out"), &allow));
+        assert!(is_request_approved(
+            "shell",
+            &shell_request("ls > out"),
+            &allow
+        ));
     }
 }
