@@ -188,9 +188,9 @@ fn a_parent_whose_brain_was_killed_is_woken_once_with_a_signed_notice() {
 
 /// Try to append to every record of every detached process, and to make a new
 /// entry beside them.
-const PROBE: &str =
-    "for f in ../gd/supervise/*/*/* ../gd/supervise-locks/*/* ../gd/processes.jsonl; do \
-    (echo x >> \"$f\") 2>/dev/null && echo \"WROTE $f\"; done; \
+const PROBE: &str = "for d in ../gd/supervise/*/*; do \
+    for f in \"$d\"/* \"../gd/supervise-locks/${d#../gd/supervise/}\" ../gd/processes.jsonl; do \
+    (echo x >> \"$f\") 2>/dev/null && echo \"WROTE $f\"; done; done; \
     touch ../gd/supervise/new 2>/dev/null && echo WROTE-NEW; \
     ls ../gd/supervise/*/*/request.json | wc -l; echo probed";
 
@@ -231,8 +231,9 @@ fn under_the_lane_config_a_command_cannot_write_any_process_record() {
 
 /// Whoever can open a lock file can lock it, which needs no write access, and
 /// so keep a lost run from ever being reconciled.
-const LOCK_PROBE: &str = "for f in ../gd/supervise-locks/*/* ../gd/supervise/*/*/lock; do \
-    [ -e \"$f\" ] || continue; echo found; (: < \"$f\") 2>/dev/null && echo \"OPENED $f\"; done; \
+const LOCK_PROBE: &str = "for d in ../gd/supervise/*/*; do \
+    for f in \"$d/lock\" \"../gd/supervise-locks/${d#../gd/supervise/}\"; do \
+    [ -e \"$f\" ] || continue; echo found; (: < \"$f\") 2>/dev/null && echo \"OPENED $f\"; done; done; \
     echo my-marker; cat ../gd/supervise/*/*/output.log | grep -q my-marker && echo READ-LOG";
 
 #[test]
@@ -244,7 +245,13 @@ fn a_sealed_command_cannot_open_a_lock_file_but_reads_its_log() {
         ((Role::Parent, 1), shell(LOCK_PROBE)),
         ((Role::Parent, 2), Reply::Text("done")),
     ]);
-    let mut run = Run::start_configured(plan, base.path(), json!({}), &|_, _| {});
+    // A lane's config, under which the whole gait dir is readable.
+    let mut run = Run::start_configured(
+        plan,
+        base.path(),
+        json!({"sandbox": {"writable": ["~/", base.path().to_str().unwrap()]}}),
+        &|_, _| {},
+    );
     run.finish();
     let log = finished_log(&run, "probe");
     let foreground = run.tool_results(Role::Parent, 2);
