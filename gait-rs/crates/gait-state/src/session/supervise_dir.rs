@@ -1,9 +1,217 @@
 //! The directory of one supervised process, the lock that makes one writer of
 //! its records, and the reconcile that finishes what a lost supervisor left.
 
+use std::fs::File;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use gait_identity::IdentityContext;
+
+use crate::git::Repos;
+use crate::proto::gait::log::v1 as pb;
+use crate::session::completion::{deliver_notice, NotifyOutcome, WakeRequest};
+use crate::session::process_machine::State;
+use crate::session::processes::{
+    append_stop_if_open, is_alive, process_id, state_of, EXIT_UNKNOWN,
+};
+
+pub const SUPERVISE_DIR: &str = "supervise";
+pub const IMPULSE_FILE: &str = "impulse.bin";
+pub const REQUEST_FILE: &str = "request.json";
+pub const LOCK_FILE: &str = "lock";
+pub const LOG_FILE: &str = "output.log";
+
+const MAX_NAME_BYTES: usize = 64;
+const KILL_CHECKS: u32 = 40;
+const KILL_CHECK_PAUSE: Duration = Duration::from_millis(50);
+/// The exit code recorded for a command killed because its supervisor was lost.
+const KILLED: i32 = -9;
+
+/// `<gait_dir>/supervise/<session>/<request_id>`.
+pub fn supervise_dir(gait_dir: &Path, session: &str, request_id: &str) -> PathBuf {
+    gait_dir
+        .join(SUPERVISE_DIR)
+        .join(session)
+        .join(request_id)
+}
+
+/// The already decided detached command, as the supervisor is to start it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SuperviseRequest {
+    pub name: String,
+    pub cwd: PathBuf,
+    pub cmd: String,
+    pub seal: bool,
+    pub unix_connect: bool,
+    pub traceparent: Option<String>,
+    pub tracestate: Option<String>,
+    pub baggage: Option<String>,
+}
+
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.state.supervise")]
+pub enum NameError {
+    #[error(
+        "process name {name:?} is not allowed: use 1 to 64 of A-Z a-z 0-9 . _ - and no leading dot"
+    )]
+    #[coded(code = "invalid_process_name", class = Logical)]
+    Invalid { name: String },
+}
+
+pub fn validate_process_name(name: &str) -> Result<(), NameError> {
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-');
+    if name.is_empty()
+        || name.len() > MAX_NAME_BYTES
+        || name.starts_with('.')
+        || !name.bytes().all(allowed)
+    {
+        return Err(NameError::Invalid {
+            name: name.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Held by the one writer of a process's records; released when dropped or
+/// when its holder dies.
+pub struct ProcessLock {
+    _file: File,
+}
+
+/// Take the lock of the process directory `dir`; `None` when it is held.
+pub fn try_lock(dir: &Path) -> io::Result<Option<ProcessLock>> {
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(ProcessLock { _file: file })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(e)) => Err(e),
+    }
+}
+
+/// Move every process that no one is looking after as far towards closed as it
+/// can go now, and return the wakes its notices asked for. A process whose
+/// parent is busy or whose notice failed is left for the next call.
+pub fn reconcile(
+    gait_dir: &Path,
+    signer: Option<(&IdentityContext, &dyn Fn() -> i64)>,
+) -> Vec<WakeRequest> {
+    let runs = match state_of(gait_dir) {
+        Ok(runs) => runs,
+        Err(e) => {
+            crate::err_line!("[gait] reconcile: read the process registry: {e}");
+            return Vec::new();
+        }
+    };
+    let repos = Repos::production();
+    let mut wakes = Vec::new();
+    for (rec, state, _) in runs {
+        if matches!(state, State::Closed(_)) {
+            continue;
+        }
+        let id = process_id(&rec.name, rec.started_at);
+        match reconcile_run(gait_dir, &repos, &rec, &id, signer) {
+            Ok(Some(NotifyOutcome::Woke(wake))) => {
+                if !wakes.contains(&wake) {
+                    wakes.push(wake);
+                }
+            }
+            Ok(Some(NotifyOutcome::Failed(why))) => {
+                crate::err_line!("[gait] reconcile: notice for {id} not sent: {why}");
+            }
+            Ok(_) => {}
+            Err(e) => crate::err_line!("[gait] reconcile: process {id}: {e}"),
+        }
+    }
+    wakes
+}
+
+/// The directory a supervised run's `log_path` is in; `None` for a run the old
+/// exit hook started. Both sides are resolved, so another spelling of the gait
+/// dir does not make a supervised run look like an old one.
+fn directory_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
+    let dir = Path::new(&rec.log_path).parent()?;
+    let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    let under = dir.starts_with(gait_dir.join(SUPERVISE_DIR))
+        || resolve(dir).starts_with(resolve(&gait_dir.join(SUPERVISE_DIR)));
+    under.then(|| dir.to_path_buf())
+}
+
+/// One run of [`reconcile`]; `None` when there is nothing to send.
+fn reconcile_run(
+    gait_dir: &Path,
+    repos: &Repos,
+    rec: &pb::ProcessStart,
+    id: &str,
+    signer: Option<(&IdentityContext, &dyn Fn() -> i64)>,
+) -> io::Result<Option<NotifyOutcome>> {
+    let dir = directory_of(gait_dir, rec);
+    let _lock = match &dir {
+        Some(dir) => {
+            std::fs::create_dir_all(dir)?;
+            match try_lock(dir)? {
+                Some(lock) => Some(lock),
+                None => return Ok(None),
+            }
+        }
+        None => None,
+    };
+    // Read again: the holder of the lock before us may have moved this run.
+    let Some((rec, state, exit)) = state_of(gait_dir)?
+        .into_iter()
+        .rev()
+        .find(|run| process_id(&run.0.name, run.0.started_at) == id)
+    else {
+        return Ok(None);
+    };
+    match state {
+        State::Running(_) | State::KillAsked(_) => {
+            let code = if dir.is_some() {
+                if is_alive(&rec) && !kill_group(&rec) {
+                    return Ok(None);
+                }
+                KILLED
+            } else {
+                if is_alive(&rec) {
+                    return Ok(None);
+                }
+                EXIT_UNKNOWN
+            };
+            append_stop_if_open(gait_dir, &rec.name, rec.started_at, code)?;
+        }
+        // An old run that was stopped by anything but a reconcile is history.
+        State::Ended(_) if dir.is_none() && exit != Some(EXIT_UNKNOWN) => return Ok(None),
+        State::Ended(_) => {}
+        State::Starting(_) | State::Closed(_) => return Ok(None),
+    }
+    Ok(Some(deliver_notice(gait_dir, repos, id, signer)))
+}
+
+/// SIGKILL the command's group and report whether its leader is gone. The
+/// caller has just checked the leader's identity with [`is_alive`].
+fn kill_group(rec: &pb::ProcessStart) -> bool {
+    if rec.pgid <= 1 {
+        return false;
+    }
+    // SAFETY: a plain signal to a group whose leader's identity was checked.
+    unsafe { libc::killpg(rec.pgid, libc::SIGKILL) };
+    for _ in 0..KILL_CHECKS {
+        if !is_alive(rec) {
+            return true;
+        }
+        std::thread::sleep(KILL_CHECK_PAUSE);
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::processes::{append_start, append_stop};
     use crate::session::completion::{
         notify_parent_unsigned, process_completion, NotifyOutcome,
     };
