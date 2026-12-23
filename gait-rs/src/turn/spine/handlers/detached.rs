@@ -85,7 +85,7 @@ pub(super) async fn start(
         &codebase,
         string_arg(call.impulse, "cwd"),
         Some(call.scope),
-        &crate::types::Recorder::buffering(),
+        &crate::proto::Recorder::buffering(),
     )?;
 
     let id = uuid::Uuid::new_v4().simple().to_string();

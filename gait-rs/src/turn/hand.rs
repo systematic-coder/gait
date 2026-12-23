@@ -383,7 +383,7 @@ async fn hand_body(config: HandConfig) -> HandEnd {
 
     let mut execute_failed = false;
     let mut script_error: Option<String> = None;
-    let mut result_json = if let Some(denial) = &proactive_denial {
+    let result_json = if let Some(denial) = &proactive_denial {
         // Do NOT call tool.execute() — the whole point of check-before-serve is
         // that a denied path's content never reaches gait's own code, let alone
         // the model. No disk I/O happens for this call at all.
