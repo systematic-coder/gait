@@ -42,9 +42,10 @@ pub(crate) fn env_passes_to_model_commands(key: &str) -> bool {
 /// `OTEL_EXPORTER_OTLP_HEADERS` is left out on purpose: it can carry auth
 /// tokens.
 pub(crate) fn env_passes_to_children(key: &str) -> bool {
-    GAIT_TELEMETRY_ENV.contains(&key) || matches!(
-        key,
-        "PATH"
+    GAIT_TELEMETRY_ENV.contains(&key)
+        || matches!(
+            key,
+            "PATH"
             | "HOME"
             | "USER"
             | "SHELL"
@@ -56,7 +57,7 @@ pub(crate) fn env_passes_to_children(key: &str) -> bool {
             | "BAGGAGE"
             // per-call phase timing (debug aid): spine → hand
             | "GAIT_TOOL_TIMING"
-    )
+        )
 }
 pub mod modes;
 pub mod port;

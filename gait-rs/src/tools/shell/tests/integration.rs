@@ -1274,7 +1274,10 @@ async fn baggage_env_reaches_shell_children() {
 const GAIT_TELEMETRY_ENV: [(&str, &str); 4] = [
     ("OTEL_EXPORTER_OTLP_ENDPOINT", "http://127.0.0.1:4318"),
     ("OTEL_EXPORTER_OTLP_PROTOCOL", "http/protobuf"),
-    ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://127.0.0.1:4319"),
+    (
+        "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+        "http://127.0.0.1:4319",
+    ),
     ("OTEL_RESOURCE_ATTRIBUTES", "service.name=x"),
 ];
 
