@@ -74,7 +74,7 @@ fn turn_outcome(
 
 #[cfg(feature = "telemetry")]
 pub(crate) fn notify_outcome(
-    outcome: crate::session::completion::NotifyOutcome,
+    outcome: &crate::session::completion::NotifyOutcome,
 ) -> gait_events::gait::events::v1::NotifyOutcome {
     use gait_events::gait::events::v1::NotifyOutcome as N;
     match outcome {
@@ -105,7 +105,7 @@ pub(crate) fn emit_agent_reported(
         // Only a `Woke` outcome wrote (and signed) an event; the others wrote
         // nothing.
         signed: matches!(outcome, crate::session::completion::NotifyOutcome::Woke(_)),
-        outcome: notify_outcome(outcome.clone()) as i32,
+        outcome: notify_outcome(outcome) as i32,
     });
 }
 
@@ -1931,7 +1931,7 @@ mod telemetry_tests {
             ),
         ];
         for (input, expected) in cases {
-            assert_eq!(notify_outcome(input), expected);
+            assert_eq!(notify_outcome(&input), expected);
         }
     }
 
