@@ -716,6 +716,7 @@ mod tests {
         for command_telemetry in [true, false] {
             let config = GaitConfig {
                 command_telemetry,
+                inference: Some("anthropic/x".into()),
                 ..GaitConfig::default()
             };
             let p = Profile::from_config_and_agent(&config, dir.path(), None, None, None);
