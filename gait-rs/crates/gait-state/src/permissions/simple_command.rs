@@ -261,10 +261,7 @@ fn redirect_out(chars: &[char], i: usize, out: &mut Analysis) -> usize {
         j += 1;
     }
     let rest: String = chars[j..].iter().collect();
-    let word = rest
-        .split([' ', '\t', '\n'])
-        .next()
-        .unwrap_or_default();
+    let word = rest.split([' ', '\t', '\n']).next().unwrap_or_default();
     if word == "/dev/null" {
         return j + word.chars().count();
     }

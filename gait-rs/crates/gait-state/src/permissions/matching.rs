@@ -1052,10 +1052,7 @@ mod tests {
 
     #[test]
     fn deny_pattern_sees_irregular_spacing_lines_and_quoted_segments() {
-        let deny = vec![
-            "shell:rm *".to_string(),
-            "shell:git push *".to_string(),
-        ];
+        let deny = vec!["shell:rm *".to_string(), "shell:git push *".to_string()];
         for cmd in [
             "rm\t-rf x >log",
             "rm\t-rf $(cat list)",
@@ -1064,8 +1061,15 @@ mod tests {
             "sh -c 'cd /tmp && rm -rf y'",
             "true\nrm -rf x",
         ] {
-            assert!(is_request_denied("shell", &shell_request(cmd), &deny), "{cmd:?}");
+            assert!(
+                is_request_denied("shell", &shell_request(cmd), &deny),
+                "{cmd:?}"
+            );
         }
-        assert!(!is_request_denied("shell", &shell_request("ls 'rm x'"), &deny));
+        assert!(!is_request_denied(
+            "shell",
+            &shell_request("ls 'rm x'"),
+            &deny
+        ));
     }
 }
