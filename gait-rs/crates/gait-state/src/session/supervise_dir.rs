@@ -30,10 +30,7 @@ const KILLED: i32 = -9;
 
 /// `<gait_dir>/supervise/<session>/<request_id>`.
 pub fn supervise_dir(gait_dir: &Path, session: &str, request_id: &str) -> PathBuf {
-    gait_dir
-        .join(SUPERVISE_DIR)
-        .join(session)
-        .join(request_id)
+    gait_dir.join(SUPERVISE_DIR).join(session).join(request_id)
 }
 
 /// The already decided detached command, as the supervisor is to start it.
@@ -211,11 +208,9 @@ fn kill_group(rec: &pb::ProcessStart) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::session::processes::{append_start, append_stop};
-    use crate::session::completion::{
-        notify_parent_unsigned, process_completion, NotifyOutcome,
-    };
+    use crate::session::completion::{notify_parent_unsigned, process_completion, NotifyOutcome};
     use crate::session::process_machine::{Closed, Ended, Running, State};
+    use crate::session::processes::{append_start, append_stop};
     use std::os::unix::process::CommandExt as _;
     use tempfile::TempDir;
 
@@ -231,7 +226,10 @@ mod tests {
         let log_path = if supervised {
             supervise_dir(gait_dir, PARENT, name).join(LOG_FILE)
         } else {
-            gait_dir.join("processes").join(PARENT).join(format!("{name}.log"))
+            gait_dir
+                .join("processes")
+                .join(PARENT)
+                .join(format!("{name}.log"))
         };
         if supervised {
             std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
@@ -348,8 +346,7 @@ mod tests {
         append_start(dir.path(), &rec).unwrap();
         append_stop(dir.path(), "svc", 0).unwrap();
         let repos = crate::git::Repos::production();
-        let sent =
-            notify_parent_unsigned(dir.path(), &repos, PARENT, &process_completion(&rec, 0));
+        let sent = notify_parent_unsigned(dir.path(), &repos, PARENT, &process_completion(&rec, 0));
         assert!(matches!(sent, NotifyOutcome::Woke(_)), "{sent:?}");
 
         assert!(reconcile(dir.path(), None).is_empty());
@@ -391,7 +388,11 @@ mod tests {
 
         assert!(reconcile(dir.path(), None).is_empty());
         assert_eq!(notices(dir.path()), 0);
-        assert_eq!(unsafe { libc::kill(pid, 0) }, 0, "a live legacy command is not killed");
+        assert_eq!(
+            unsafe { libc::kill(pid, 0) },
+            0,
+            "a live legacy command is not killed"
+        );
 
         unsafe { libc::killpg(pid, libc::SIGKILL) };
         reaper.join().unwrap();
@@ -399,7 +400,10 @@ mod tests {
         assert!(reconcile(dir.path(), None).is_empty());
         assert_eq!(notices(dir.path()), 1);
         let runs = state_of(dir.path()).unwrap();
-        assert_eq!((runs[0].1.clone(), runs[0].2), (State::Ended(Ended), Some(0)));
+        assert_eq!(
+            (runs[0].1.clone(), runs[0].2),
+            (State::Ended(Ended), Some(0))
+        );
         assert_eq!(
             (runs[1].1.clone(), runs[1].2),
             (State::Closed(Closed), Some(EXIT_UNKNOWN))

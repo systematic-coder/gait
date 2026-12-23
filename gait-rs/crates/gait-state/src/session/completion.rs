@@ -667,7 +667,10 @@ mod tests {
         let repos = crate::git::Repos::production();
         let c = fixture_completion("x", 0, "done", "/tmp/x.log");
         let outcome = notify_parent_unsigned(gd.path(), &repos, "sbad", &c);
-        assert!(matches!(outcome, NotifyOutcome::Failed(_)), "got {outcome:?}");
+        assert!(
+            matches!(outcome, NotifyOutcome::Failed(_)),
+            "got {outcome:?}"
+        );
     }
 
     #[test]
@@ -709,7 +712,6 @@ mod tests {
         assert_eq!(raw.matches("notified").count(), 1, "{raw}");
     }
 
-
     #[test]
     fn the_notice_of_an_unknown_exit_says_so() {
         let rec = crate::proto::gait::log::v1::ProcessStart {
@@ -728,5 +730,4 @@ mod tests {
             "{messages:?}"
         );
     }
-
 }

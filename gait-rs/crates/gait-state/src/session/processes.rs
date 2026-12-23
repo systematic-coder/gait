@@ -891,7 +891,10 @@ mod tests {
                         })
                     })
                     .collect();
-                all.into_iter().map(|t| t.join().unwrap()).filter(|ok| *ok).count()
+                all.into_iter()
+                    .map(|t| t.join().unwrap())
+                    .filter(|ok| *ok)
+                    .count()
             });
             assert_eq!(admitted, 1);
         }
@@ -902,5 +905,4 @@ mod tests {
         assert_eq!(classify_exit(EXIT_UNKNOWN), "ended, exit unknown");
         assert_eq!(classify_exit(-9), "killed");
     }
-
 }
