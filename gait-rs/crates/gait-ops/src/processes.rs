@@ -4,7 +4,8 @@
 
 use crate::OpError;
 use gait_state::session::processes::{
-    active, append_kill_asked, is_alive, migrate_legacy_registry, process_id, state_of,
+    active, append_kill_asked, is_alive, migrate_legacy_registry, process_id, signalable_group,
+    state_of,
 };
 use gait_state::session::supervise_dir::{self, Reconciled, Signer};
 use std::io;
@@ -130,11 +131,12 @@ fn signal_pgid(pgid: i32) -> io::Result<()> {
 pub fn stop(gait_dir: &Path, name: &str, signer: Signer<'_>) -> anyhow::Result<StopOutcome> {
     let rec = running(gait_dir, name)?;
     let id = process_id(&rec.name, rec.started_at);
-    let was_alive = is_alive(&rec) && rec.pgid > 1;
-    if was_alive {
+    let group = signalable_group(&rec).filter(|_| is_alive(&rec));
+    if let Some(group) = group {
         append_kill_asked(gait_dir, &id)?;
-        signal_pgid(rec.pgid)?;
+        signal_pgid(group)?;
     }
+    let was_alive = group.is_some();
     Ok(StopOutcome {
         id: name.to_string(),
         pid: rec.pid,

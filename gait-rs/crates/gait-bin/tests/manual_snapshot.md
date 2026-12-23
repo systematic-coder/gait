@@ -152,6 +152,19 @@ processes reconcile` kills the command if it still runs and sends the notices ow
 Each turn of a session does this when it starts; after a restart with no turn to come,
 run it yourself. It exits 3 when a notice could not be sent.
 
+A lost watcher's command is killed only while its first process still runs. If that one
+has exited, the others in its process group are left running. On Linux below kernel 6.12
+a background command can signal the process watching it, and so prevent the notice.
+
+The records of background commands are in the gait dir. A sealed command cannot write
+them. An unsandboxed one (a whitelist entry with `unsandbox`, or the sandbox off) can
+write the whole gait dir, and so can:
+
+- make gait kill a process group it names;
+- make gait sign its text as a process notice, and wake a session with it;
+- change a background command, and what it may do, between the request and its start;
+- suppress or fake a completion.
+
 **Pause and resume.** The four awaiting states are all the same shape in the
 log: a pause event (`Permissions`, `Clarify`, `Inform` or `SandboxUnlock`)
 carries the pending items, and the answer is a matching reply event

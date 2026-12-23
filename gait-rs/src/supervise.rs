@@ -21,8 +21,8 @@ use crate::session::completion::{deliver_notice, NotifyOutcome};
 use crate::session::process_machine::State;
 use crate::session::processes::{self, NotifiedOutcome};
 use crate::session::supervise_dir::{
-    supervise_dir, try_lock, with_signer, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE,
-    RESPONSE_FILE,
+    lock_path, supervise_dir, try_lock, with_signer, SuperviseRequest, IMPULSE_FILE, LOG_FILE,
+    REQUEST_FILE, RESPONSE_FILE,
 };
 use gait_proto::gait::sandbox::v1::{hand_response, HandResponse};
 
@@ -49,12 +49,26 @@ struct Run {
 /// process, which is 0 unless the command was not started.
 pub fn run_supervisor(args: &SuperviseArgs) -> i32 {
     let run_dir = supervise_dir(&args.gait_dir, &args.session, &args.id);
-    let locked = try_lock(&run_dir)
+    // Looked up once, before anything can replace the file: on Linux the running
+    // binary's path then ends in " (deleted)", and the file to run is the new
+    // one at this path.
+    let exe = match std::env::current_exe().context("find the gait binary") {
+        Ok(exe) => exe,
+        Err(e) => {
+            reply(&serde_json::json!({ "error": format!("{e:#}") }));
+            return 1;
+        }
+    };
+    // Before the directory changes: the codebase is writable by commands.
+    if let Some(dir) = gait_identity::absolute_identity_dir() {
+        std::env::set_var(gait_identity::IDENTITY_DIR_ENV, dir);
+    }
+    let locked = try_lock(&lock_path(&args.gait_dir, &args.session, &args.id))
         .with_context(|| format!("supervise request {}", run_dir.display()))
         .and_then(|lock| {
             lock.ok_or_else(|| anyhow!("another supervisor holds {}", run_dir.display()))
         });
-    let started = locked.and_then(|lock| Ok((start(args, &run_dir)?, lock)));
+    let started = locked.and_then(|lock| Ok((start(args, &exe, &run_dir)?, lock)));
     // The lock is held until the end, so no reconcile takes the run over.
     let (run, _lock) = match started {
         Ok(started) => started,
@@ -64,7 +78,7 @@ pub fn run_supervisor(args: &SuperviseArgs) -> i32 {
         }
     };
     reply(&serde_json::json!({ "pid": run.record.pid }));
-    finish(args, &run_dir, run)
+    finish(args, &exe, &run_dir, run)
 }
 
 /// Send the reply line and close stdout, so the caller sees its end while the
@@ -80,7 +94,7 @@ fn reply(line: &serde_json::Value) {
 
 /// Start the hand and record the run. The `start` line is written before the
 /// hand is told what to run, so a command never runs unrecorded.
-fn start(args: &SuperviseArgs, run_dir: &Path) -> anyhow::Result<Run> {
+fn start(args: &SuperviseArgs, exe: &Path, run_dir: &Path) -> anyhow::Result<Run> {
     let read = |name: &str| {
         let path = run_dir.join(name);
         std::fs::read(&path).with_context(|| format!("read the request {}", path.display()))
@@ -93,7 +107,7 @@ fn start(args: &SuperviseArgs, run_dir: &Path) -> anyhow::Result<Run> {
         .with_context(|| format!("enter {}", args.codebase.display()))?;
 
     let log = run_dir.join(LOG_FILE);
-    let mut hand = hand_command(args, &request, &log)?
+    let mut hand = hand_command(args, exe, &request, &log)
         .spawn()
         .context("start the hand")?;
     let pid = hand.id() as i32;
@@ -128,10 +142,10 @@ fn start(args: &SuperviseArgs, run_dir: &Path) -> anyhow::Result<Run> {
 
 fn hand_command(
     args: &SuperviseArgs,
+    exe: &Path,
     request: &SuperviseRequest,
     log: &Path,
-) -> anyhow::Result<Command> {
-    let exe = std::env::current_exe().context("find the gait binary")?;
+) -> Command {
     let mut command = Command::new(exe);
     command
         .arg("__run-tool")
@@ -161,7 +175,7 @@ fn hand_command(
         request.traceparent.clone(),
         request.baggage.clone(),
     );
-    Ok(command)
+    command
 }
 
 /// Give the hand its request, save its response and check that it is becoming
@@ -213,11 +227,11 @@ fn fail(args: &SuperviseArgs, mut run: Run) {
     }
 }
 
-fn finish(args: &SuperviseArgs, run_dir: &Path, mut run: Run) -> i32 {
+fn finish(args: &SuperviseArgs, exe: &Path, run_dir: &Path, mut run: Run) -> i32 {
     let id = processes::process_id(&run.record.name, run.record.started_at);
     let code = wait(&args.gait_dir, &id, &mut run);
     record_stop(args, &run.record, code);
-    notify(&args.gait_dir, run_dir, &id);
+    notify(&args.gait_dir, exe, run_dir, &id);
     0
 }
 
@@ -300,7 +314,7 @@ fn record_stop(args: &SuperviseArgs, record: &pb::ProcessStart, code: i32) {
 
 /// Deliver the notice, waiting out a busy parent, and wake the parent if the
 /// delivery asks for it. Gives up only when the run's directory is gone.
-fn notify(gait_dir: &Path, run_dir: &Path, id: &str) {
+fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str) {
     let repos = Repos::production();
     let mut pause = FIRST_NOTICE_PAUSE;
     loop {
@@ -308,7 +322,7 @@ fn notify(gait_dir: &Path, run_dir: &Path, id: &str) {
         let outcome = with_signer(|signer| deliver_notice(gait_dir, &repos, id, signer))
             .unwrap_or_else(|e| NotifyOutcome::Failed(format!("load the identity: {e:#}")));
         match outcome {
-            NotifyOutcome::Woke(wake) => return crate::launch::spawn_wake(&wake),
+            NotifyOutcome::Woke(wake) => return crate::launch::spawn_wake_with(exe, &wake),
             NotifyOutcome::ParentBusy => {}
             NotifyOutcome::Failed(why) => {
                 crate::err_line!("[gait] supervise: notice for {id} not sent: {why}");

@@ -425,22 +425,6 @@ fn close_unfinished_turn(
     }
 }
 
-/// Spawn `gait __brain` for one turn and relay its Nerve signals.
-///
-/// * `Impulse`       → `run_tool_as_spine` (spawned task) → `Feedback`
-/// * `ArchiveOutput` → persist/bound an in-process tool result → `Feedback`
-/// * `Append`        → `wire::append_with_id` (spine is sole log writer)
-/// * `StreamForward` → `sink.item()` (REPL TUI rendering)
-/// * `Terminated`    → parse `TurnResult`, `sink.end_turn()`, `sink.result()`, return
-///
-/// The spine is the sole gait-dir writer. Before spawning the brain, it performs
-/// all startup disk writes (worktree, checkpoint, lock, SessionStart)
-/// so the brain can run with `writable: []`. (session.json was dropped
-/// per the design spec §2; SessionStart and the lock remain.) The brain's `run_turn` skips these
-/// when `relay.is_some()`.
-///
-/// Returns `Ok(true)` if the brain signalled failure, `Ok(false)` on success.
-#[allow(clippy::too_many_arguments)]
 /// Finish what a lost supervisor left, before this turn reads its log.
 fn reconcile_processes(gait_dir: &Path, session_id: &str) {
     use crate::session::supervise_dir::{reconcile, with_signer};
@@ -461,6 +445,22 @@ fn reconcile_processes(gait_dir: &Path, session_id: &str) {
     }
 }
 
+/// Spawn `gait __brain` for one turn and relay its Nerve signals.
+///
+/// * `Impulse`       → `run_tool_as_spine` (spawned task) → `Feedback`
+/// * `ArchiveOutput` → persist/bound an in-process tool result → `Feedback`
+/// * `Append`        → `wire::append_with_id` (spine is sole log writer)
+/// * `StreamForward` → `sink.item()` (REPL TUI rendering)
+/// * `Terminated`    → parse `TurnResult`, `sink.end_turn()`, `sink.result()`, return
+///
+/// The spine is the sole gait-dir writer. Before spawning the brain, it performs
+/// all startup disk writes (worktree, checkpoint, lock, SessionStart)
+/// so the brain can run with `writable: []`. (session.json was dropped
+/// per the design spec §2; SessionStart and the lock remain.) The brain's `run_turn` skips these
+/// when `relay.is_some()`.
+///
+/// Returns `Ok(true)` if the brain signalled failure, `Ok(false)` on success.
+#[allow(clippy::too_many_arguments)]
 async fn relay_brain_turn_inner(
     gait_dir: &Path,
     codebase: &Path,

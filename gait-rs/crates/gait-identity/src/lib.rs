@@ -248,6 +248,17 @@ pub fn renew_minted(layout: &identity_keyfile::IdentityLayout, now: i64) -> Resu
     .map_err(wrap)
 }
 
+/// Names the identity folder [`IdentityContext::from_env`] loads.
+pub const IDENTITY_DIR_ENV: &str = "GAIT_IDENTITY_DIR";
+
+/// The folder [`IDENTITY_DIR_ENV`] names, made absolute against the working
+/// directory, for a caller about to change it or to start a process elsewhere.
+pub fn absolute_identity_dir() -> Option<PathBuf> {
+    let dir = PathBuf::from(std::env::var_os(IDENTITY_DIR_ENV)?);
+    // Only an empty value fails, which names no folder either way.
+    Some(std::path::absolute(&dir).unwrap_or(dir))
+}
+
 /// Identity material is deliberately represented by its directory, not cached keys.
 pub struct IdentityContext {
     identity_dir: PathBuf,
@@ -256,7 +267,7 @@ pub struct IdentityContext {
 
 impl IdentityContext {
     pub fn from_env() -> Result<Option<Self>> {
-        match std::env::var_os("GAIT_IDENTITY_DIR") {
+        match std::env::var_os(IDENTITY_DIR_ENV) {
             Some(path) => Self::new(PathBuf::from(path)).map(Some),
             None => Ok(None),
         }

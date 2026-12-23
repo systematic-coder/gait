@@ -350,6 +350,13 @@ pub fn classify_exit(exit_code: i32) -> &'static str {
     }
 }
 
+/// The process group gait may signal for `rec`. gait starts every command as
+/// the leader of its own group, so a line that names another group, or one of
+/// the groups 0 and 1, is not one gait wrote.
+pub fn signalable_group(rec: &pb::ProcessStart) -> Option<i32> {
+    (rec.pgid > 1 && rec.pgid == rec.pid).then_some(rec.pgid)
+}
+
 // ---------------------------------------------------------------------------
 // Liveness + identity check
 // ---------------------------------------------------------------------------

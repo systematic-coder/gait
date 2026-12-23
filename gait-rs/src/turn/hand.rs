@@ -822,6 +822,10 @@ fn local_deny_policy_with(
     // are covered by the whole-gait-dir write deny below.
     read.paths.push(gait_dir.join("identity"));
     read.paths.push(gait_dir.join("identity-root"));
+    // Read access is enough to hold a supervised run's lock, and a held lock
+    // stops the run from ever being reconciled.
+    read.paths
+        .push(gait_dir.join(gait_state::session::supervise_dir::LOCKS_DIR));
     // The agent's identity folders: the device key must never reach the model.
     // The spine names them; the minted default beside gait_dir is always covered.
     let mut identity: Vec<PathBuf> = Vec::new();
@@ -1885,6 +1889,7 @@ mod tests {
         );
         std::fs::create_dir_all(gait_state::session::live::outputs_dir(g, "s1")).unwrap();
         std::fs::create_dir_all(g.join("supervise/s1")).unwrap();
+        std::fs::create_dir_all(g.join("supervise-locks/s1")).unwrap();
         let policy = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(g, "s1");
         for name in top_level_names(g) {

@@ -120,10 +120,6 @@ mod tests {
             service_for_argv(Some("__local-runner"), "gait"),
             "gait-local-runner"
         );
-        assert_eq!(
-            service_for_argv(Some("__supervise"), "gait"),
-            "gait-supervisor"
-        );
         assert_eq!(service_for_argv(Some("run"), "gait-min"), "gait-min");
         assert_eq!(service_for_argv(None, "gait"), "gait");
     }

@@ -1,5 +1,5 @@
 //! The directory of one supervised process, the lock that makes one writer of
-//! its records, and the reconcile that finishes what a lost supervisor left.
+//! its records (kept apart, where no sealed command can open it), and the reconcile that finishes what a lost supervisor left.
 
 use std::fs::File;
 use std::io;
@@ -13,13 +13,16 @@ use crate::proto::gait::log::v1 as pb;
 use crate::session::completion::{deliver_notice, NotifyOutcome, WakeRequest};
 use crate::session::process_machine::State;
 use crate::session::processes::{
-    append_stop_if_open, classify_exit, is_alive, process_id, state_of, EXIT_UNKNOWN,
+    append_stop_if_open, classify_exit, is_alive, process_id, signalable_group, state_of,
+    EXIT_UNKNOWN,
 };
 
 pub const SUPERVISE_DIR: &str = "supervise";
+/// The lock files, one per run. Locking a file needs only a read descriptor, so
+/// every hand's floor read-denies this directory.
+pub const LOCKS_DIR: &str = "supervise-locks";
 pub const IMPULSE_FILE: &str = "impulse.bin";
 pub const REQUEST_FILE: &str = "request.json";
-pub const LOCK_FILE: &str = "lock";
 pub const LOG_FILE: &str = "output.log";
 /// The supervisor's own diagnostics.
 pub const SUPERVISOR_ERR_FILE: &str = "supervisor.err";
@@ -40,6 +43,11 @@ pub fn session_runs_dir(gait_dir: &Path, session: &str) -> PathBuf {
 /// `<gait_dir>/supervise/<session>/<request_id>`.
 pub fn supervise_dir(gait_dir: &Path, session: &str, request_id: &str) -> PathBuf {
     session_runs_dir(gait_dir, session).join(request_id)
+}
+
+/// `<gait_dir>/supervise-locks/<session>/<request_id>`.
+pub fn lock_path(gait_dir: &Path, session: &str, request_id: &str) -> PathBuf {
+    gait_dir.join(LOCKS_DIR).join(session).join(request_id)
 }
 
 /// The already decided detached command, as the supervisor is to start it.
@@ -99,13 +107,16 @@ impl Drop for ProcessLock {
     }
 }
 
-/// Take the lock of the process directory `dir`; `None` when it is held.
-pub fn try_lock(dir: &Path) -> io::Result<Option<ProcessLock>> {
+/// Take the lock file at `path`, making it if need be; `None` when it is held.
+pub fn try_lock(path: &Path) -> io::Result<Option<ProcessLock>> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(dir.join(LOCK_FILE))?;
+        .open(path)?;
     match file.try_lock() {
         Ok(()) => Ok(Some(ProcessLock { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
@@ -113,11 +124,14 @@ pub fn try_lock(dir: &Path) -> io::Result<Option<ProcessLock>> {
     }
 }
 
-/// Whether someone holds the lock of `dir`. Writes nothing.
-fn lock_held(dir: &Path) -> io::Result<bool> {
-    let file = match File::open(dir.join(LOCK_FILE)) {
+/// Whether someone holds the lock file at `path`. Writes nothing. A reader that
+/// may not open it, as inside a sandbox, is told it is held, so no run is
+/// called unreported on a guess.
+fn lock_held(path: &Path) -> io::Result<bool> {
+    let file = match File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return Ok(true),
         Err(e) => return Err(e),
     };
     match file.try_lock_shared() {
@@ -173,8 +187,8 @@ pub fn views(gait_dir: &Path) -> io::Result<Vec<ProcessView>> {
     state_of(gait_dir)?
         .into_iter()
         .map(|(record, state, exit)| {
-            let dir = directory_of(gait_dir, &record);
-            let held = || dir.as_deref().map_or(Ok(false), lock_held);
+            let lock = lock_of(gait_dir, &record);
+            let held = || lock.as_deref().map_or(Ok(false), lock_held);
             let status = match state {
                 State::Starting(_) | State::Running(_) | State::KillAsked(_) => {
                     if !held()? && !is_alive(&record) {
@@ -186,7 +200,7 @@ pub fn views(gait_dir: &Path) -> io::Result<Vec<ProcessView>> {
                     }
                 }
                 State::Ended(_) => {
-                    let history = dir.is_none() && exit != Some(EXIT_UNKNOWN);
+                    let history = lock.is_none() && exit != Some(EXIT_UNKNOWN);
                     if history || held()? {
                         classify_exit(exit.unwrap_or(EXIT_UNKNOWN))
                     } else {
@@ -307,15 +321,24 @@ fn reconciled(
     }
 }
 
-/// The directory a supervised run's `log_path` is in; `None` for a run an older
-/// gait started without a supervisor. Both sides are resolved, so another spelling of the gait
-/// dir does not make a supervised run look like an old one.
-fn directory_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
-    let dir = Path::new(&rec.log_path).parent()?;
+/// The lock file of a supervised run; `None` for any other record, among them
+/// those of an older gait, which had no supervisor. Supervised means that
+/// `log_path` is in exactly `<gait_dir>/supervise/<its session>/<run>`: the
+/// registry's text names no other place to make or lock anything. The gait dir
+/// is compared resolved, so another spelling of it does not make a supervised
+/// run look like an old one.
+fn lock_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
+    let run_dir = Path::new(&rec.log_path).parent()?;
+    // `file_name` is `None` for a path that ends in `..`.
+    let run = run_dir.file_name()?;
+    let session_dir = run_dir.parent()?;
+    let session = session_dir.file_name()?;
+    let root = session_dir.parent()?;
     let resolve = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let under = dir.starts_with(gait_dir.join(SUPERVISE_DIR))
-        || resolve(dir).starts_with(resolve(&gait_dir.join(SUPERVISE_DIR)));
-    under.then(|| dir.to_path_buf())
+    let expected = gait_dir.join(SUPERVISE_DIR);
+    let ours = session == rec.session.as_str()
+        && (root == expected || resolve(root) == resolve(&expected));
+    ours.then(|| lock_path(gait_dir, &rec.session, &run.to_string_lossy()))
 }
 
 /// One run of [`reconcile`]: its exit code and what became of the notice;
@@ -327,15 +350,13 @@ fn reconcile_run(
     id: &str,
     signer: Signer<'_>,
 ) -> io::Result<Option<(i32, NotifyOutcome)>> {
-    let dir = directory_of(gait_dir, rec);
-    let _lock = match &dir {
-        Some(dir) => {
-            std::fs::create_dir_all(dir)?;
-            match try_lock(dir)? {
-                Some(lock) => Some(lock),
-                None => return Ok(None),
-            }
-        }
+    let lock = lock_of(gait_dir, rec);
+    let supervised = lock.is_some();
+    let _lock = match &lock {
+        Some(path) => match try_lock(path)? {
+            Some(lock) => Some(lock),
+            None => return Ok(None),
+        },
         None => None,
     };
     // Read again: the holder of the lock before us may have moved this run.
@@ -348,7 +369,7 @@ fn reconcile_run(
     };
     let ended = match state {
         State::Running(_) | State::KillAsked(_) => {
-            let code = if dir.is_some() {
+            let code = if supervised {
                 if is_alive(&rec) && !kill_group(&rec) {
                     return Ok(None);
                 }
@@ -363,7 +384,7 @@ fn reconcile_run(
             code
         }
         // An old run that was stopped by anything but a reconcile is history.
-        State::Ended(_) if dir.is_none() && exit != Some(EXIT_UNKNOWN) => return Ok(None),
+        State::Ended(_) if !supervised && exit != Some(EXIT_UNKNOWN) => return Ok(None),
         State::Ended(_) => exit.unwrap_or(EXIT_UNKNOWN),
         State::Starting(_) | State::Closed(_) => return Ok(None),
     };
@@ -373,11 +394,11 @@ fn reconcile_run(
 /// SIGKILL the command's group and report whether its leader is gone. The
 /// caller has just checked the leader's identity with [`is_alive`].
 fn kill_group(rec: &pb::ProcessStart) -> bool {
-    if rec.pgid <= 1 {
+    let Some(group) = signalable_group(rec) else {
         return false;
-    }
+    };
     // SAFETY: a plain signal to a group whose leader's identity was checked.
-    unsafe { libc::killpg(rec.pgid, libc::SIGKILL) };
+    unsafe { libc::killpg(group, libc::SIGKILL) };
     for _ in 0..KILL_CHECKS {
         if !is_alive(rec) {
             return true;
@@ -486,10 +507,11 @@ mod tests {
     #[test]
     fn a_dropped_lock_is_free_while_a_copy_of_its_file_is_open() {
         let dir = tempfile::tempdir().unwrap();
-        let held = try_lock(dir.path()).unwrap().expect("a free lock");
+        let path = dir.path().join("lock");
+        let held = try_lock(&path).unwrap().expect("a free lock");
         let _copy = held.file.try_clone().unwrap();
         drop(held);
-        assert!(try_lock(dir.path()).unwrap().is_some());
+        assert!(try_lock(&path).unwrap().is_some());
     }
 
     #[test]
@@ -497,10 +519,10 @@ mod tests {
         let dir = gait_dir_with_parent();
         let rec = record(dir.path(), "svc", GONE, true);
         append_start(dir.path(), &rec).unwrap();
-        let run_dir = Path::new(&rec.log_path).parent().unwrap();
+        let lock = lock_path(dir.path(), PARENT, "svc");
         let status = || views(dir.path()).unwrap()[0].status;
 
-        let held = try_lock(run_dir).unwrap().expect("a free lock");
+        let held = try_lock(&lock).unwrap().expect("a free lock");
         assert_eq!(status(), RUNNING);
         append_stop_if_open(dir.path(), "svc", rec.started_at, 0).unwrap();
         assert_eq!(status(), "done");
@@ -529,10 +551,10 @@ mod tests {
         let dir = gait_dir_with_parent();
         let rec = record(dir.path(), "svc", GONE, true);
         append_start(dir.path(), &rec).unwrap();
-        let run_dir = Path::new(&rec.log_path).parent().unwrap();
+        let lock = lock_path(dir.path(), PARENT, "svc");
 
-        let held = try_lock(run_dir).unwrap().expect("a free lock");
-        assert!(try_lock(run_dir).unwrap().is_none());
+        let held = try_lock(&lock).unwrap().expect("a free lock");
+        assert!(try_lock(&lock).unwrap().is_none());
         assert_eq!(run(dir.path()), (vec![], 0));
         assert_eq!(only_run(dir.path()), (State::Running(Running), None));
         assert_eq!(notices(dir.path()), 0);

@@ -213,6 +213,12 @@ impl WakeLaunch {
 /// (state), and the engine builds the [`WakeLaunch`] + spawns here, so
 /// `session/` never names the engine `launch` module.
 pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
+    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("gait"));
+    spawn_wake_with(&exe, req);
+}
+
+/// [`spawn_wake`] running the gait binary at `exe`.
+pub fn spawn_wake_with(exe: &std::path::Path, req: &crate::session::completion::WakeRequest) {
     // A turn takes its codebase from its cwd, and ours may be anywhere.
     let gait_dir = std::path::absolute(&req.gait_dir).unwrap_or_else(|_| req.gait_dir.clone());
     let codebase = crate::session::session_meta::read_session_meta(&gait_dir, &req.parent_session)
@@ -224,8 +230,7 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
         parent_session: req.parent_session.clone(),
     }
     .to_process_argv();
-    let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("gait"));
-    let mut cmd = std::process::Command::new(&exe);
+    let mut cmd = std::process::Command::new(exe);
     with_trace_env(&mut cmd);
     cmd.args(&argv)
         .stdin(std::process::Stdio::null())
@@ -233,6 +238,10 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
         .stderr(std::process::Stdio::null());
     if let Some(codebase) = codebase {
         cmd.current_dir(codebase);
+    }
+    // A relative one would be looked for in that codebase.
+    if let Some(dir) = gait_identity::absolute_identity_dir() {
+        cmd.env(gait_identity::IDENTITY_DIR_ENV, dir);
     }
     if let Err(e) = cmd.spawn() {
         // Diagnostic warn: a failed wake is invisible to the parent, so we

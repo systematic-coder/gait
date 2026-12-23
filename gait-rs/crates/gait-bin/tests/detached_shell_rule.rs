@@ -188,7 +188,8 @@ fn a_parent_whose_brain_was_killed_is_woken_once_with_a_signed_notice() {
 
 /// Try to append to every record of every detached process, and to make a new
 /// entry beside them.
-const PROBE: &str = "for f in ../gd/supervise/*/*/* ../gd/processes.jsonl; do \
+const PROBE: &str =
+    "for f in ../gd/supervise/*/*/* ../gd/supervise-locks/*/* ../gd/processes.jsonl; do \
     (echo x >> \"$f\") 2>/dev/null && echo \"WROTE $f\"; done; \
     touch ../gd/supervise/new 2>/dev/null && echo WROTE-NEW; \
     ls ../gd/supervise/*/*/request.json | wc -l; echo probed";
