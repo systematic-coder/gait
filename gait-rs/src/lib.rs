@@ -25,6 +25,12 @@ pub(crate) const GAIT_TELEMETRY_ENV: [&str; 3] = [
     "OTEL_RESOURCE_ATTRIBUTES",
 ];
 
+/// For a command that inherits the whole environment (a config-defined tool):
+/// the variables to take out, per-signal ones and headers included.
+pub(crate) fn is_telemetry_env(key: &str) -> bool {
+    key.starts_with("OTEL_EXPORTER_OTLP_") || GAIT_TELEMETRY_ENV.contains(&key)
+}
+
 /// The environment a command the model starts inherits.
 pub(crate) fn env_passes_to_model_commands(key: &str) -> bool {
     env_passes_to_children(key) && !GAIT_TELEMETRY_ENV.contains(&key)

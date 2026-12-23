@@ -1329,10 +1329,12 @@ async fn telemetry_env_reaches_the_exit_hook_but_not_the_detached_command() {
     let dir = TempDir::new().unwrap();
     let seen = dir.path().join("hook.txt");
     let hook = dir.path().join("hook.sh");
+    // Other detached tests may run the hook while the override is set, so it
+    // records only this process.
     std::fs::write(
         &hook,
         format!(
-            "#!/bin/sh\n{{ {PRINT_TELEMETRY_ENV}; echo \"$*\"; }} > '{seen}.part'\nmv '{seen}.part' '{seen}'\n",
+            "#!/bin/sh\ncase \"$*\" in *'--name telemetry '*) ;; *) exit 0 ;; esac\n{{ {PRINT_TELEMETRY_ENV}; echo \"$*\"; }} > '{seen}.part'\nmv '{seen}.part' '{seen}'\n",
             seen = seen.display()
         ),
     )

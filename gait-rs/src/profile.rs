@@ -599,10 +599,14 @@ fn build_config_tool(
             let cmd = cmd.clone();
             let cwd = cwd.clone();
             Box::pin(async move {
-                let output = tokio::process::Command::new("sh")
-                    .arg("-c")
-                    .arg(&cmd)
-                    .current_dir(&cwd)
+                let mut command = tokio::process::Command::new("sh");
+                command.arg("-c").arg(&cmd).current_dir(&cwd);
+                for (key, _) in std::env::vars_os() {
+                    if key.to_str().is_some_and(crate::is_telemetry_env) {
+                        command.env_remove(&key);
+                    }
+                }
+                let output = command
                     .output()
                     .await
                     .map_err(|e| crate::tools::ToolError::Internal(anyhow::anyhow!("{e}")))?;
@@ -623,6 +627,39 @@ fn build_config_tool(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A config-defined tool is a command the model starts: it keeps the
+    /// environment but not the telemetry settings.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn config_tool_gets_no_telemetry_settings() {
+        let keys = [
+            "OTEL_EXPORTER_OTLP_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
+            "OTEL_EXPORTER_OTLP_HEADERS",
+            "OTEL_RESOURCE_ATTRIBUTES",
+            "CONFIG_TOOL_KEPT",
+        ];
+        for key in keys {
+            std::env::set_var(key, "set");
+        }
+        let ct = crate::config::ConfigTool {
+            name: "check".into(),
+            description: String::new(),
+            cmd: "env | grep -E '^(OTEL_|CONFIG_TOOL_)'".into(),
+            cwd: "workspace".into(),
+        };
+        let dir = tempfile::TempDir::new().unwrap();
+        let tool = build_config_tool(&ct, dir.path(), dir.path());
+        let result = tool
+            .execute(serde_json::json!({}), &crate::Recorder::detached())
+            .await;
+        for key in keys {
+            std::env::remove_var(key);
+        }
+        let result = result.unwrap();
+        assert_eq!(result.as_str(), Some("CONFIG_TOOL_KEPT=set\n"));
+    }
 
     #[test]
     fn builder_uses_config_model_when_no_override_or_agent() {
