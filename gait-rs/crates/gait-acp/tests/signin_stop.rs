@@ -7,26 +7,26 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::Arc;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::Arc;
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gait_auth::SubscriptionCredential;
 use gait_auth::signin::{SignInSecret, SignInTokens};
+use gait_auth::SubscriptionCredential;
 use gait_proto::gait::log::v1::{event, payload, turn_result};
 use gait_proto::gait::sandbox::v1::{
-    Append, Impulse, OutputCaptureMode, Signal, Terminated, signal,
+    signal, Append, Impulse, OutputCaptureMode, Signal, Terminated,
 };
 use gait_proto::wire::read_events;
 use identity_crypto::jwk_duo::GenerationService;
-use identity_crypto::{PrincipalId, PublicKeyDuo, SessionCredential, Timestamp};
 use identity_crypto::{delegate_device, mint_session, now_unix, pb, principal_id, signing_public};
+use identity_crypto::{PrincipalId, PublicKeyDuo, SessionCredential, Timestamp};
 use identity_keyfile::testkit::TempIdentityDir;
 use message_attestation::{
-    DEFAULT_META_KEY, OutgoingMessage, UnsignedDelivery, attach, sign_delivery, sign_message,
+    attach, sign_delivery, sign_message, OutgoingMessage, UnsignedDelivery, DEFAULT_META_KEY,
 };
 use prost::Message;
 use serde_json::{Map, Value};
@@ -385,8 +385,7 @@ impl Run {
             .env_remove("XDG_STATE_HOME")
             .env_remove("OTEL_EXPORTER_OTLP_ENDPOINT")
             .env_remove("GAIT_DIR")
-            .env_remove("GAIT_IDENTITY_DIR")
-            .env_remove("GAIT_PROCESS_EXE");
+            .env_remove("GAIT_IDENTITY_DIR");
         if use_mock_brain {
             command.env("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain_acp"));
         }

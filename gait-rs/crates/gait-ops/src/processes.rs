@@ -55,7 +55,7 @@ impl ProcessListOutcome {
 ///
 /// Self-healing (both modes): a `Start` record can be left active forever if
 /// the process dies without going through either normal `Stop`-appending path
-/// (`__process-exit` on clean exit, `gait processes stop` on manual stop) —
+/// (its supervisor at exit, `gait processes stop` on manual stop) —
 /// SIGKILL, OOM, or the owning session/turn being torn down mid-flight all
 /// leave no one to append the `Stop`. Rather than adding a reaper process
 /// (gait is daemonless by design — no processes watching processes), `list`
@@ -159,8 +159,7 @@ pub fn stop(gait_dir: &Path, name: &str) -> anyhow::Result<StopOutcome> {
     }
 
     // Record the stop in the append-only log. CLI stop is SIGTERM (graceful).
-    // We don't observe the exit code; record 0 to mean "cleanly stopped until
-    // the process-exit hook writes the real one.
+    // We don't observe the exit code; record 0 to mean "cleanly stopped".
     append_stop(gait_dir, name, 0)?;
 
     Ok(StopOutcome {
@@ -271,7 +270,7 @@ mod tests {
     }
 
     /// A process that went through the normal clean-exit path (`Stop` with
-    /// exit code 0, as `__process-exit` records) must classify as `"done"`,
+    /// exit code 0) must classify as `"done"`,
     /// not `"killed"` — and must not show up in the default (non-`--all`)
     /// view at all.
     #[test]

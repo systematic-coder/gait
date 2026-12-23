@@ -1,10 +1,10 @@
 #![cfg(unix)]
 
 use gait_proto::gait::sandbox::v1::{
-    Append, Impulse, OutputCaptureMode, Signal, Terminated, signal,
+    signal, Append, Impulse, OutputCaptureMode, Signal, Terminated,
 };
 use prost::Message;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::CommandExt;
@@ -160,7 +160,6 @@ impl Run {
         for name in [
             "GAIT_DIR",
             "GAIT_IDENTITY_DIR",
-            "GAIT_PROCESS_EXE",
             "GIT_DIR",
             "GIT_WORK_TREE",
             "GIT_INDEX_FILE",
@@ -398,11 +397,10 @@ fn a_read_that_fails_with_internal_error_sends_no_write() {
     let out = Run::new("write", json!({"file_path":"a.txt","content":"clobber\n"}))
         .run(Read::Error(-32603));
     assert_eq!(read_count(&out), 1);
-    assert!(
-        out.requests
-            .iter()
-            .all(|r| r["method"] != "fs/write_text_file")
-    );
+    assert!(out
+        .requests
+        .iter()
+        .all(|r| r["method"] != "fs/write_text_file"));
     assert!(
         out.feedback.contains("fs delegate read failed"),
         "feedback: {} requests: {:#?} stderr: {}",
@@ -421,11 +419,10 @@ fn a_read_that_fails_with_invalid_params_sends_no_write() {
     let out = Run::new("write", json!({"file_path":"a.txt","content":"clobber\n"}))
         .run(Read::Error(-32602));
     assert_eq!(read_count(&out), 1);
-    assert!(
-        out.requests
-            .iter()
-            .all(|r| r["method"] != "fs/write_text_file")
-    );
+    assert!(out
+        .requests
+        .iter()
+        .all(|r| r["method"] != "fs/write_text_file"));
     assert!(
         out.feedback.contains("fs delegate read failed"),
         "feedback: {} stderr: {}",
@@ -446,11 +443,10 @@ fn a_patch_after_a_failed_read_sends_no_write() {
     )
     .run(Read::Error(-32603));
     assert_eq!(read_count(&out), 1);
-    assert!(
-        out.requests
-            .iter()
-            .all(|r| r["method"] != "fs/write_text_file")
-    );
+    assert!(out
+        .requests
+        .iter()
+        .all(|r| r["method"] != "fs/write_text_file"));
     assert!(
         out.feedback.contains("fs delegate read failed"),
         "feedback: {} stderr: {}",
@@ -475,12 +471,10 @@ fn an_existing_file_that_reads_fine_is_still_edited() {
         .collect();
     assert_eq!(writes.len(), 1);
     assert_eq!(writes[0]["params"]["content"], "new line\n");
-    assert!(
-        writes[0]["params"]["path"]
-            .as_str()
-            .unwrap()
-            .ends_with("a.txt")
-    );
+    assert!(writes[0]["params"]["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("a.txt"));
     assert!(!out.feedback.contains("fs delegate"));
     assert_eq!(
         fs::read_to_string(out.repo.join("a.txt")).unwrap(),

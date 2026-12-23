@@ -213,19 +213,19 @@ fn a_sealed_shell_cannot_write_under_a_dir_tree_deny() {
 }
 
 #[test]
-fn a_sealed_shell_writes_only_the_gait_dir_outputs_and_process_logs() {
+fn a_sealed_shell_writes_only_the_gait_dir_outputs() {
     let f = Fixture::new();
     let gait = f.gait_dir.path().to_path_buf();
     let outputs = f.outputs();
-    let processes = gait.join("processes").join("config-strict-hand");
-    std::fs::create_dir_all(&processes).unwrap();
+    let records = gait.join("supervise").join("config-strict-hand");
+    std::fs::create_dir_all(&records).unwrap();
     // The gait dir is a writable root here, so only the write floor stops the
-    // control files; the outputs and the session's process-log dir stay open.
+    // control files and the process records; the outputs stay open.
     let cmd = format!(
-        "printf X > '{g}/notes.txt'; printf X > '{g}/processes.jsonl'; printf X > '{o}/ok'; printf X > '{p}/log'; echo done",
+        "printf X > '{g}/notes.txt'; printf X > '{g}/processes.jsonl'; printf X > '{o}/ok'; printf X > '{r}/log'; echo done",
         g = gait.display(),
         o = outputs.display(),
-        p = processes.display(),
+        r = records.display(),
     );
     f.call(
         "shell",
@@ -250,8 +250,8 @@ fn a_sealed_shell_writes_only_the_gait_dir_outputs_and_process_logs() {
         "the session outputs must stay writable"
     );
     assert!(
-        processes.join("log").exists(),
-        "the process-log dir must stay writable"
+        !records.join("log").exists(),
+        "a process record dir took a write"
     );
 }
 
@@ -611,7 +611,8 @@ fn a_detached_shell_is_not_started_once_the_config_breaks() {
     f.assert_config_refusal(f.call("shell", args, true), &["MARKER-SHELL"]);
     std::thread::sleep(std::time::Duration::from_secs(1));
     assert!(!f.marker().exists());
-    assert!(!f.gait_dir.path().join("processes").exists());
+    assert!(!f.gait_dir.path().join("processes.jsonl").exists());
+    assert!(!f.gait_dir.path().join("supervise").exists());
 }
 
 #[test]

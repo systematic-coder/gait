@@ -125,8 +125,7 @@ impl Run {
                 .env_remove("GAIT_DIR")
                 .env_remove("GAIT_IDENTITY_DIR")
                 .env_remove("GAIT_HOME")
-                .env_remove("GAIT_BRAIN_EXE")
-                .env_remove("GAIT_PROCESS_EXE");
+                .env_remove("GAIT_BRAIN_EXE");
         };
         let mut init = Command::new(env!("CARGO_BIN_EXE_gait"));
         base_env(&mut init);

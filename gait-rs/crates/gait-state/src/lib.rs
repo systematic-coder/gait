@@ -32,7 +32,6 @@ pub mod models_meta;
 pub mod modes;
 pub mod names;
 pub mod permissions;
-pub mod process_exit;
 pub mod proto; // the facade: events, emitter (Recorder), error
 pub mod registry;
 pub mod session;

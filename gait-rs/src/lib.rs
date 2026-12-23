@@ -79,7 +79,7 @@ pub mod telemetry;
 pub use gait_state::inferences;
 pub use gait_state::{
     agent_frontmatter, auth, config_hook, gait_dir, git, hook_runner, models, models_meta,
-    permissions, process_exit, proto, registry, session, skills,
+    permissions, proto, registry, session, skills,
 };
 
 // Shared CLI/REPL input machinery (item 12). The four submodules were
@@ -170,7 +170,7 @@ pub fn is_brain_argv(argv: &[String]) -> bool {
 pub fn is_role_argv(argv: &[String]) -> bool {
     matches!(
         argv.first().map(|s| s.as_str()),
-        Some("__brain") | Some("__run-tool") | Some("__process-exit") | Some("__supervise")
+        Some("__brain") | Some("__run-tool") | Some("__supervise")
     )
 }
 
@@ -306,18 +306,6 @@ pub async fn __dispatch_role(argv: &[String]) {
             {
                 crate::err_line!("[gait] a detached command needs a unix system");
                 std::process::exit(1);
-            }
-        }
-        Some("__process-exit") => {
-            use crate::process_exit::{cmd_process_exit, ProcessExitArgs};
-            let a = ProcessExitArgs::parse_from(&argv[1..]);
-            match cmd_process_exit(a) {
-                Ok(Some(req)) => crate::launch::spawn_wake(&req),
-                Ok(None) => {}
-                Err(e) => {
-                    crate::err_line!("[gait] __process-exit: {e:#}");
-                    std::process::exit(1);
-                }
             }
         }
         _ => {

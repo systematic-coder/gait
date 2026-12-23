@@ -120,11 +120,6 @@ path = "tests/main.rs"
 name = "error_record"
 path = "tests/error_record.rs"
 
-# Separate: sets the process-global env GAIT_PROCESS_EXE via set_var.
-[[test]]
-name = "process_exit_wake"
-path = "tests/process_exit_wake.rs"
-
 # Separate: sets process-global env (GAIT_HOME, GAIT_DIR) and changes the
 # process cwd.
 [[test]]

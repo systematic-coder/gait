@@ -12,7 +12,7 @@ use serde_json::Value;
 
 #[allow(dead_code)]
 #[derive(Deserialize, JsonSchema)]
-struct ShellParams {
+pub(crate) struct ShellParams {
     /// Shell command to execute
     cmd: String,
     /// Why this command is needed (optional)
@@ -20,8 +20,9 @@ struct ShellParams {
     reason: String,
     /// Working directory for this call only (relative to the codebase root).
     cwd: Option<String>,
-    /// Run as a background process; returns immediately. On Linux it may be stopped when this turn ends.
-    /// Output goes to a per-session log file.
+    /// Do not wait: the command runs on after this call and this turn, under the
+    /// same sandbox and permissions. Its output goes to a log file, and you are
+    /// told when it ends.
     #[serde(default)]
     detached: bool,
     /// Name for this process (used in registry and log filename).
@@ -185,6 +186,14 @@ impl Tool for ShellTool {
         let params: ShellParams = serde_json::from_value(args)
             .map_err(|e| crate::tools::ToolError::InvalidParams(e.to_string()))?;
 
+        // Only the spine starts a command it does not wait for; run here it
+        // would be waited for.
+        if params.detached {
+            return Err(crate::tools::ToolError::InvalidParams(
+                "a detached command cannot be started from here".into(),
+            ));
+        }
+
         // The per-result `[cwd: ...]` echo below is how the model learns where
         // a command actually ran.
         let cwd = resolve_cwd(
@@ -197,94 +206,6 @@ impl Tool for ShellTool {
             let model = serde_json::json!({ "output": error, "exit_code": 1 });
             ToolError::Failed { model, error }
         })?;
-
-        // ── Detached process branch ─────────────────────────────────────────
-        if params.detached {
-            let name = params.name.clone().unwrap_or_else(|| {
-                let uid = uuid::Uuid::new_v4().to_string().replace('-', "");
-                format!("process-{}", &uid[..8])
-            });
-
-            let processes_dir = self
-                .ctx
-                .gait_dir
-                .join("processes")
-                .join(&self.ctx.session_id);
-            std::fs::create_dir_all(&processes_dir)
-                .map_err(|e| crate::tools::ToolError::Internal(e.into()))?;
-            let log_path = processes_dir.join(format!("{}.log", name));
-
-            // Run the user command, then fire the __process-exit hook with its
-            // status. Single-quote-safe via shell_quote for the embedded values.
-            // Use current_exe() when it looks like the real gait binary (production).
-            // In test runners current_exe() is the test binary; fall back to "gait" in PATH.
-            // GAIT_PROCESS_EXE overrides both: an integration test running
-            // outside the gait binary points it at the binary Cargo built.
-            let exe = if let Some(path) = std::env::var_os("GAIT_PROCESS_EXE") {
-                std::path::PathBuf::from(path)
-            } else {
-                let cur = std::env::current_exe().unwrap_or_default();
-                let name = cur.file_name().and_then(|n| n.to_str()).unwrap_or("");
-                if name == "gait" || name == "gait-bin" {
-                    cur
-                } else {
-                    std::path::PathBuf::from("gait")
-                }
-            };
-            // Argv construction centralized via the typed launcher
-            // (spec-00-footguns.md item 4). This site stays a `sh -c`
-            // fragment (it must run the user's command, capture `$?`, *then*
-            // fire the hook) — `to_shell_fragment` sources the quoted
-            // fragment from the launcher instead of an inline `format!`.
-            let wrapped = crate::launch::ProcessExitLaunch {
-                gait_dir: self.ctx.gait_dir.clone(),
-                session: self.ctx.session_id.clone(),
-                name: name.clone(),
-            }
-            .to_shell_fragment(
-                &exe.to_string_lossy(),
-                &params.cmd,
-                self.ctx.command_telemetry,
-            );
-
-            let mut cmd = std::process::Command::new("sh");
-            cmd.args(["-c", &wrapped])
-                .current_dir(&cwd)
-                .env_clear()
-                .envs(std::env::vars().filter(|(k, _)| crate::env_passes_to_children(k)));
-
-            let (child, pid, started_at) =
-                crate::process::spawn_detached_to_file(cmd, &log_path)
-                    .map_err(|e| crate::tools::ToolError::Internal(e.into()))?;
-            // Drop child immediately — process is detached; we do not wait on it.
-            drop(child);
-
-            let log_path_str = log_path.to_string_lossy().into_owned();
-            let cwd_str = cwd.to_string_lossy().into_owned();
-            let full_cmd = params.cmd.clone();
-
-            // Architecture note: the hand runtime (hand.rs) calls execute() and wraps the
-            // returned Value into HandResponse { Feedback { result, ... } }. To carry the
-            // ProcessRecordProto up to the spine we embed it as a "__process" key in the
-            // result JSON. hand.rs detects this key, extracts it into Feedback.process, and
-            // removes it from the result before forwarding.
-            return Ok(serde_json::json!({
-                "output": format!(
-                    "started process {} (pid {}) — log: {} [cwd: {}]",
-                    name, pid, log_path_str, cwd_str
-                ),
-                "exit_code": 0,
-                "__process": {
-                    "name": name,
-                    "pid": pid,
-                    "pgid": pid,
-                    "started_at": started_at,
-                    "cmd": full_cmd,
-                    "cwd": cwd_str,
-                    "log_path": log_path_str,
-                },
-            }));
-        }
 
         let out_path = if let Some(path) = self.ctx.output_capture.spool_path() {
             path.to_path_buf()
@@ -651,16 +572,6 @@ fn strip_ansi(s: &str) -> String {
         }
     }
     out
-}
-
-/// Single-quote a string for safe embedding in a POSIX shell snippet.
-/// Embedded single-quotes are escaped via the standard `\'\''` sequence.
-///
-/// `pub(crate)` so `launch::ProcessExitLaunch::to_shell_fragment` (site 6's
-/// typed launcher) can reuse the exact same quoting discipline instead of
-/// re-implementing it.
-pub(crate) fn shell_quote(s: &str) -> String {
-    format!("'{}'", s.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]

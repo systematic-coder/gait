@@ -21,6 +21,8 @@ pub const IMPULSE_FILE: &str = "impulse.bin";
 pub const REQUEST_FILE: &str = "request.json";
 pub const LOCK_FILE: &str = "lock";
 pub const LOG_FILE: &str = "output.log";
+/// The supervisor's own diagnostics.
+pub const SUPERVISOR_ERR_FILE: &str = "supervisor.err";
 /// The response of the hand that became the command, as it sent it.
 pub const RESPONSE_FILE: &str = "response.bin";
 
@@ -30,9 +32,14 @@ const KILL_CHECK_PAUSE: Duration = Duration::from_millis(50);
 /// The exit code recorded for a command killed because its supervisor was lost.
 const KILLED: i32 = -9;
 
+/// `<gait_dir>/supervise/<session>`: the runs of one session.
+pub fn session_runs_dir(gait_dir: &Path, session: &str) -> PathBuf {
+    gait_dir.join(SUPERVISE_DIR).join(session)
+}
+
 /// `<gait_dir>/supervise/<session>/<request_id>`.
 pub fn supervise_dir(gait_dir: &Path, session: &str, request_id: &str) -> PathBuf {
-    gait_dir.join(SUPERVISE_DIR).join(session).join(request_id)
+    session_runs_dir(gait_dir, session).join(request_id)
 }
 
 /// The already decided detached command, as the supervisor is to start it.

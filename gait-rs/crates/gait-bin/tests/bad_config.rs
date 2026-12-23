@@ -109,7 +109,6 @@ impl Fixture {
             .env_remove("GAIT_DIR")
             .env_remove("GAIT_HOME")
             .env_remove("GAIT_BRAIN_EXE")
-            .env_remove("GAIT_PROCESS_EXE")
             .env_remove("GIT_DIR")
             .env_remove("GIT_WORK_TREE")
             .env_remove("GIT_INDEX_FILE")

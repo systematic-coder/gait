@@ -55,10 +55,6 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "sets process-global env via set_var",
     ),
     (
-        "crates/gait-bin/tests/process_exit_wake.rs",
-        "sets process-global env via set_var",
-    ),
-    (
         "crates/gait-bin/tests/ops_registry.rs",
         "sets process-global env and changes the cwd",
     ),

@@ -8,7 +8,6 @@ pub fn service_for_argv(arg1: Option<&str>, default: &'static str) -> &'static s
     match arg1 {
         Some("__brain") => "gait-brain",
         Some("__run-tool") => "gait-hand",
-        Some("__process-exit") => "gait-process-exit",
         Some("__supervise") => "gait-supervisor",
         Some("__local-runner") => "gait-local-runner",
         _ => default,
@@ -114,8 +113,8 @@ mod tests {
         assert_eq!(service_for_argv(Some("__brain"), "gait"), "gait-brain");
         assert_eq!(service_for_argv(Some("__run-tool"), "gait"), "gait-hand");
         assert_eq!(
-            service_for_argv(Some("__process-exit"), "gait"),
-            "gait-process-exit"
+            service_for_argv(Some("__supervise"), "gait"),
+            "gait-supervisor"
         );
         assert_eq!(
             service_for_argv(Some("__local-runner"), "gait"),

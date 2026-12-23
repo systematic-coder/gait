@@ -81,16 +81,6 @@ impl Fixture {
         };
         std::fs::create_dir_all(fixture.outputs().join("spool")).unwrap();
         std::fs::create_dir_all(fixture.outputs().join("tmp")).unwrap();
-        // The hand's process log lives here; Landlock grants rules only to
-        // paths that exist when the seal is applied, so create it up front.
-        std::fs::create_dir_all(
-            fixture
-                .gait_dir
-                .path()
-                .join("processes")
-                .join("socket-deny-hand"),
-        )
-        .unwrap();
         fixture
     }
 

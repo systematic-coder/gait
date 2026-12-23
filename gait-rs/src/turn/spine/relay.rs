@@ -443,6 +443,26 @@ fn close_unfinished_turn(
 ///
 /// Returns `Ok(true)` if the brain signalled failure, `Ok(false)` on success.
 #[allow(clippy::too_many_arguments)]
+/// Finish what a lost supervisor left, before this turn reads its log.
+fn reconcile_processes(
+    gait_dir: &Path,
+    session_id: &str,
+    identity: Option<&gait_identity::IdentityContext>,
+) {
+    let now = || {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64)
+    };
+    let signer = identity.map(|identity| (identity, &now as &dyn Fn() -> i64));
+    for wake in crate::session::supervise_dir::reconcile(gait_dir, signer) {
+        // This turn is the wake of its own session.
+        if wake.parent_session != session_id {
+            crate::launch::spawn_wake(&wake);
+        }
+    }
+}
+
 async fn relay_brain_turn_inner(
     gait_dir: &Path,
     codebase: &Path,
@@ -515,6 +535,7 @@ async fn relay_brain_turn_inner(
         TurnMode::Persistent { .. } => {
             git.ensure_worktree()?;
             git.checkpoint_init(codebase)?;
+            reconcile_processes(gait_dir, session_id, identity.as_deref());
             let log = crate::turn::SessionLog::open(gait_dir, session_id)?;
             // SessionStart — write once per session (idempotent via event check).
             {

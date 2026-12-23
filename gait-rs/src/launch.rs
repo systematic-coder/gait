@@ -1,6 +1,6 @@
 //! Typed self-invocation argv builders (spec-00-footguns.md item 4).
 //!
-//! The `gait` binary launches itself in six places, each of which used to
+//! The `gait` binary launches itself in several places, each of which used to
 //! hand-assemble a `Vec<String>` of `gait …` flags. Any one of those sites
 //! could drift from what the corresponding parser actually reads and the
 //! mismatch would only surface at *runtime*, inside a spawned (often sealed)
@@ -13,9 +13,8 @@
 //! gait-core cannot depend on gait-cli — see [`crate::is_role_argv`]'s doc
 //! comment for the same DAG rule). [`RunLaunch`] is therefore verified by a
 //! round-trip test in `gait-cli` (`crates/gait-cli/src/cli/run.rs`), not
-//! here; [`BrainLaunch`] and [`ProcessExitLaunch`] round-trip against parsers
-//! that *do* live in gait-core ([`BrainArgs`] below, and
-//! [`crate::process_exit::ProcessExitArgs`]), so those tests live in this file.
+//! here; [`BrainLaunch`] round-trips against a parser that *does* live in
+//! gait-core ([`BrainArgs`] below), so those tests live in this file.
 //!
 //! Note: [`BrainLaunch`] here is distinct from [`crate::embed::BrainLaunch`],
 //! which is a higher-level "what the driver needs to spawn a turn" struct
@@ -401,74 +400,6 @@ pub struct BrainArgs {
     pub send_message: bool,
 }
 
-// ── ProcessExitLaunch (site 6 — `tools/shell/mod.rs` process wrapper) ─────────
-
-/// Args for the hidden `__process-exit` subcommand
-/// (`gait __process-exit --gait-dir <dir> --session <parent> --name <name>
-/// --exit <code>`), hand-parsed by [`crate::process_exit::ProcessExitArgs`].
-///
-/// Site 6 (the shell tool's detached-process wrapper) must stay a `sh -c`
-/// fragment: it runs the user's command, captures `$?`, *then* fires this
-/// hook — that composition requires a shell, not a plain argv array. `--exit`
-/// is `$?` at shell runtime, so it is not a field here: [`Self::to_argv_prefix`]
-/// stops before it, and the caller (`to_shell_fragment`) appends it as the
-/// literal shell variable reference `$__ec`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProcessExitLaunch {
-    pub gait_dir: PathBuf,
-    pub session: String,
-    pub name: String,
-}
-
-impl ProcessExitLaunch {
-    /// argv for the hidden subcommand, stopping before `--exit` (that value
-    /// is `$?` captured at shell runtime by the caller).
-    pub fn to_argv_prefix(&self) -> Vec<String> {
-        vec![
-            "--gait-dir".to_string(),
-            self.gait_dir.to_string_lossy().into_owned(),
-            "--session".to_string(),
-            self.session.clone(),
-            "--name".to_string(),
-            self.name.clone(),
-        ]
-    }
-
-    /// The `sh -c` fragment for the detached-process wrapper: runs `user_cmd`
-    /// in a subshell (so an `exit` in it still reaches the hook), without gait's
-    /// telemetry settings when `command_telemetry` is false,
-    /// captures its exit code, then fires `__process-exit` with the quoted
-    /// argv from [`Self::to_argv_prefix`] plus `--exit $__ec`. Every
-    /// interpolated value (not the flag names) is routed through
-    /// `tools::shell::shell_quote` so a value containing spaces/quotes
-    /// survives the shell round-trip — same quoting discipline the wrapper
-    /// used before this was centralized.
-    pub fn to_shell_fragment(&self, exe: &str, user_cmd: &str, command_telemetry: bool) -> String {
-        use crate::tools::shell::shell_quote;
-        let mut argv_str = String::new();
-        for tok in self.to_argv_prefix() {
-            if tok.starts_with("--") {
-                argv_str.push_str(&tok);
-            } else {
-                argv_str.push_str(&shell_quote(&tok));
-            }
-            argv_str.push(' ');
-        }
-        // `:` keeps the subshell valid when the command is empty or a comment.
-        let unset = if command_telemetry {
-            ":".to_string()
-        } else {
-            format!("unset {}", crate::GAIT_TELEMETRY_ENV.join(" "))
-        };
-        format!(
-            "({unset}\n{user}\n)\n__ec=$?\n{exe} __process-exit {argv}--exit $__ec\n",
-            user = user_cmd,
-            exe = shell_quote(exe),
-            argv = argv_str,
-        )
-    }
-}
-
 // ── Round-trip tests ─────────────────────────────────────────────────────
 //
 // The safety-critical part: for each role, `build → to_argv → parse via the
@@ -759,113 +690,5 @@ mod tests {
         let argv = launch.to_argv();
         assert_eq!(argv[0], "--gait-dir");
         assert_eq!(argv[1], "/g");
-    }
-
-    #[test]
-    fn process_exit_launch_round_trips_through_process_exit_args() {
-        let launch = ProcessExitLaunch {
-            gait_dir: PathBuf::from("/gd"),
-            session: "parent1".to_string(),
-            name: "process-abcd1234".to_string(),
-        };
-        let mut argv = launch.to_argv_prefix();
-        argv.extend(["--exit".to_string(), "0".to_string()]);
-
-        let parsed = crate::process_exit::ProcessExitArgs::parse_from(&argv);
-        assert_eq!(parsed.gait_dir, PathBuf::from("/gd"));
-        assert_eq!(parsed.session, "parent1");
-        assert_eq!(parsed.name, "process-abcd1234");
-        assert_eq!(parsed.exit, 0);
-    }
-
-    #[test]
-    fn shell_quote_survives_spaces_and_quotes_in_the_fragment() {
-        let launch = ProcessExitLaunch {
-            gait_dir: PathBuf::from("/tmp/my gait dir"),
-            session: "session with spaces".to_string(),
-            name: "it's-a-process".to_string(),
-        };
-        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
-
-        // Every interpolated value is single-quoted; embedded single quotes
-        // are escaped via the POSIX '\'' sequence (see shell_quote).
-        assert!(fragment.contains("'/tmp/my gait dir'"));
-        assert!(fragment.contains("'session with spaces'"));
-        assert!(fragment.contains(r"'it'\''s-a-process'"));
-        assert!(fragment.contains("__process-exit --gait-dir"));
-        assert!(fragment.contains("--exit $__ec"));
-        assert!(fragment.starts_with("(unset OTEL_"));
-        assert!(fragment.contains("\necho hi\n)\n__ec=$?\n"));
-
-        // Round-trip through an actual shell: the quoted values must survive
-        // word-splitting when `sh -c` re-tokenizes the fragment. We can't
-        // easily intercept the real __process-exit dispatch here, so instead
-        // assert the shell's own re-tokenization (via `printf '%s\n' "$@"`
-        // driven from the same quoted argv string) recovers the original
-        // values byte-for-byte.
-        let quoted_only = fragment
-            .lines()
-            .nth(4)
-            .expect("fifth line is the __process-exit invocation");
-        // Strip the leading `<exe> __process-exit ` and trailing `--exit $__ec`.
-        let inner = quoted_only
-            .trim_start_matches("'/usr/local/bin/gait' __process-exit ")
-            .trim_end_matches("--exit $__ec")
-            .trim();
-        let script = format!("set -- {inner}; printf '%s\\n' \"$@\"");
-        let out = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&script)
-            .output()
-            .expect("sh available");
-        let recovered = String::from_utf8_lossy(&out.stdout);
-        let lines: Vec<&str> = recovered.lines().collect();
-        assert_eq!(
-            lines,
-            vec![
-                "--gait-dir",
-                "/tmp/my gait dir",
-                "--session",
-                "session with spaces",
-                "--name",
-                "it's-a-process",
-            ]
-        );
-    }
-
-    #[test]
-    fn process_exit_fragment_parses_when_the_command_does_nothing() {
-        let launch = ProcessExitLaunch {
-            gait_dir: PathBuf::from("/gd"),
-            session: "parent1".to_string(),
-            name: "t".to_string(),
-        };
-        for command_telemetry in [true, false] {
-            for command in ["", "# note"] {
-                let fragment = launch.to_shell_fragment("gait", command, command_telemetry);
-                let status = std::process::Command::new("sh")
-                    .args(["-n", "-c", &fragment])
-                    .status()
-                    .expect("sh available");
-                assert!(status.success(), "{fragment}");
-            }
-        }
-    }
-
-    #[test]
-    fn process_exit_fragment_runs_the_user_command_then_the_hook() {
-        let launch = ProcessExitLaunch {
-            gait_dir: PathBuf::from("/gd"),
-            session: "parent1".to_string(),
-            name: "t".to_string(),
-        };
-        let with_telemetry = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", true);
-        assert!(
-            with_telemetry.starts_with("(:\necho hi\n)\n"),
-            "{with_telemetry}"
-        );
-        let fragment = launch.to_shell_fragment("/usr/local/bin/gait", "echo hi", false);
-        let expected = "(unset OTEL_EXPORTER_OTLP_ENDPOINT OTEL_EXPORTER_OTLP_PROTOCOL OTEL_RESOURCE_ATTRIBUTES\necho hi\n)\n__ec=$?\n'/usr/local/bin/gait' __process-exit --gait-dir '/gd' --session 'parent1' --name 't' --exit $__ec\n";
-        assert_eq!(fragment, expected);
     }
 }

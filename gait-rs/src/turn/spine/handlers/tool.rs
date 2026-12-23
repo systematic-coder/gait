@@ -12,7 +12,7 @@ use crate::proto::gait::sandbox::v1::{
 use crate::sandbox::{NetworkPolicy, SandboxScope};
 use crate::types::OutputCaptureMode;
 
-use super::error_feedback;
+use super::{detached, error_feedback};
 
 /// Why a hand's identity deny list could not be built (fail closed).
 #[derive(Debug, coded_error::CodedError)]
@@ -183,47 +183,14 @@ fn shell_access_and_whitelist_hit(cmd: &str, sandbox_cfg: &SandboxConfig) -> She
     }
 }
 
-fn detached_shell_scope(
-    sandbox_cfg: &SandboxConfig,
-    codebase: &Path,
-    jail: &Path,
-) -> Result<crate::sandbox::SandboxScope, crate::sandbox::ceiling::ScopePathError> {
-    use crate::types::ToolAccess;
-    // For detached process shell calls, use the full agent ceiling (all capabilities
-    // enabled, bounded only by the session sandbox config) rather than the
-    // per-call tool scope. This lets the process inherit the agent's
-    // configured limits (e.g. network, codebase writes) rather than the narrower
-    // default shell scope. The full agent ceiling is inherited EXCEPT that
-    // `sandbox.tools.shell` overrides set to false narrow it.
-    crate::sandbox::ceiling::compute_scope(
-        crate::sandbox::ceiling::apply_tool_override(
-            "shell",
-            sandbox_cfg,
-            ToolAccess {
-                reads: true,
-                writes: true,
-                network: true,
-                spawns: true,
-                local_bind: true,
-                unix_connect: false,
-            },
-            true,
-        ),
-        sandbox_cfg,
-        codebase,
-        jail,
-    )
-}
-
 /// Add Gait-owned, current-session runtime paths to a hand's bounded scope.
 /// These are invariants rather than user-configured grants: using the dynamic
 /// session id here keeps sibling sessions isolated without asking users to
-/// grant the shared `.active/` or `processes/` roots.
+/// grant the shared `.active/` or `supervise/` roots.
 fn grant_session_runtime_paths(
     scope: &mut SandboxScope,
     gait_dir: &Path,
     session_id: &str,
-    tool: &str,
 ) -> std::io::Result<std::path::PathBuf> {
     let worktree = crate::session::live::worktree_dir(gait_dir, session_id);
     if !worktree.exists() {
@@ -253,13 +220,11 @@ fn grant_session_runtime_paths(
     // invocation directory by `grant_output_capture_target`.
     scope.readable.push(outputs.clone());
 
-    // Process logs predate session outputs and remain in their existing
-    // location. Keep the same current-session-only access rule.
-    let session_processes_dir = gait_dir.join("processes").join(session_id);
-    scope.readable.push(session_processes_dir.clone());
-    if tool == "shell" {
-        scope.writable.push(session_processes_dir);
-    }
+    // The logs of this session's detached commands. No command writes there:
+    // each gets its log as an open file.
+    let runs = crate::session::supervise_dir::session_runs_dir(gait_dir, session_id);
+    std::fs::create_dir_all(&runs)?;
+    scope.readable.push(runs);
 
     Ok(outputs)
 }
@@ -429,25 +394,8 @@ pub async fn run_tool_as_spine(
     }
     let jail = jail_raw.canonicalize().unwrap_or_else(|_| jail_raw.clone());
 
-    // For detached process shell calls, use the full agent ceiling (all capabilities
-    // enabled, bounded only by the session sandbox config) rather than the
-    // per-call tool scope. This lets the process process inherit the agent's
-    // configured limits (e.g. network, codebase writes) rather than the narrower
-    // default shell scope.
-    let is_detached_shell = impulse.tool == "shell"
-        && impulse
-            .args
-            .as_ref()
-            .and_then(|s| s.fields.get("detached"))
-            .and_then(|v| match &v.kind {
-                Some(pbjson_types::value::Kind::BoolValue(b)) => Some(*b),
-                _ => None,
-            })
-            .unwrap_or(false);
     let mut whitelist_hit = None;
-    let scope_result = if is_detached_shell {
-        detached_shell_scope(sandbox_cfg, codebase, &jail)
-    } else if impulse.tool == "shell" {
+    let scope_result = if impulse.tool == "shell" {
         let cmd = impulse
             .args
             .as_ref()
@@ -471,17 +419,16 @@ pub async fn run_tool_as_spine(
     };
     tmark!("scope_built");
 
-    let session_outputs =
-        match grant_session_runtime_paths(&mut scope, gait_dir, session_id, &impulse.tool) {
-            Ok(path) => path,
-            Err(error) => {
-                let _ = std::fs::remove_dir_all(&jail);
-                return error_feedback(
-                    &format!("failed to prepare session outputs: {error}"),
-                    caller,
-                );
-            }
-        };
+    let session_outputs = match grant_session_runtime_paths(&mut scope, gait_dir, session_id) {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&jail);
+            return error_feedback(
+                &format!("failed to prepare session outputs: {error}"),
+                caller,
+            );
+        }
+    };
 
     // Create every hand one Gait-owned full-output capture for the shared finalizer.
     // Only a tool declaring `Spool` receives this path or write access to its
@@ -508,8 +455,8 @@ pub async fn run_tool_as_spine(
         );
     }
 
-    // Shell subprocesses may outlive the hand (detached mode), so their
-    // inherited TMPDIR must share the active session's lifetime rather than
+    // A detached command outlives the call, so a shell's
+    // TMPDIR must share the active session's lifetime rather than
     // the per-hand jail's lifetime. It lives outside the session's git
     // worktree (see `shell_tmp_dir`) and is removed with the session.
     let shell_process_dir = if impulse.tool == "shell" {
@@ -671,6 +618,55 @@ pub async fn run_tool_as_spine(
         // the raw Feedback. Presentation only matters afterward, spine-side.
         output_presentation: impulse.output_presentation,
     };
+    // Decided above like any shell call; `detached` only says not to wait.
+    if impulse_with_scope.tool == "shell"
+        && detached::asks_detached(impulse_with_scope.args.as_ref())
+    {
+        let Some(tmpdir) = shell_process_dir.as_deref() else {
+            let _ = std::fs::remove_dir_all(&jail);
+            return error_feedback("a detached command has no temp directory", caller);
+        };
+        let started = detached::start(
+            detached::DetachedCall {
+                impulse: &impulse_with_scope,
+                scope: &scope,
+                gait_dir,
+                codebase,
+                session_id,
+                exe,
+                seal: sandbox_on && !sandbox_free,
+                unix_connect,
+                tmpdir,
+                deny_paths: deny_env_value,
+            },
+            group.as_ref(),
+        )
+        .await;
+        let _ = std::fs::remove_dir_all(&jail);
+        let started = match started {
+            Ok(started) => started,
+            Err(message) => return error_feedback(&message, caller),
+        };
+        let mut feedback = started.feedback;
+        feedback.result = super::feedback_result(
+            serde_json::json!({ "output": started.message, "exit_code": 0 }),
+        )
+        .result;
+        let mut feedback = super::output::finalize_feedback(
+            feedback,
+            gait_dir,
+            session_id,
+            &impulse_with_scope.tool,
+            Some(capture),
+            caller,
+            caller,
+        );
+        if let Some(items) = whitelist_hit {
+            feedback.whitelist_match_items = items;
+        }
+        return feedback;
+    }
+
     let bytes = impulse_with_scope.encode_to_vec();
     tmark!("impulse_encoded");
 
@@ -865,27 +861,6 @@ pub async fn run_tool_as_spine(
             caller,
         ),
     };
-
-    // If the hand spawned a detached process, record it in processes.jsonl.
-    // The spine is the sole gait-dir writer; best-effort (ignore errors).
-    if let Some(ref rec) = feedback.process {
-        // Build the proto-backed registry record. `session` is the owning
-        // parent session id (Task 6 — Review Correction [E]); it is used by
-        // `__process-exit` to look up which parent to wake on completion.
-        let dr = crate::proto::gait::log::v1::ProcessStart {
-            name: rec.name.clone(),
-            pid: rec.pid,
-            pgid: rec.pgid,
-            started_at: rec.started_at,
-            cmd: rec.cmd.clone(),
-            cwd: rec.cwd.clone(),
-            log_path: rec.log_path.clone(),
-            session: rec.session.clone(),
-            ..Default::default()
-        };
-        let dr = crate::trace::with_start_carrier(dr);
-        let _ = crate::session::processes::append_start(gait_dir, &dr);
-    }
 
     // Strip final_content FIRST, unconditionally, on its own line: it must never
     // travel up the Nerve to the brain. (A "guard-then-take" refactor would leak
@@ -1144,8 +1119,7 @@ mod tests {
         .unwrap();
         let mut shell_scope = SandboxScope::default();
         let own =
-            grant_session_runtime_paths(&mut shell_scope, gait_dir.path(), "session-a", "shell")
-                .unwrap();
+            grant_session_runtime_paths(&mut shell_scope, gait_dir.path(), "session-a").unwrap();
         let sibling = crate::session::live::outputs_dir(gait_dir.path(), "session-b");
 
         assert!(own.is_dir(), "auto-granted output root must exist");
@@ -1159,88 +1133,11 @@ mod tests {
 
         let mut read_scope = SandboxScope::default();
         let own_for_read =
-            grant_session_runtime_paths(&mut read_scope, gait_dir.path(), "session-a", "read")
-                .unwrap();
+            grant_session_runtime_paths(&mut read_scope, gait_dir.path(), "session-a").unwrap();
         assert!(read_scope.readable.contains(&own_for_read));
         assert!(
             !read_scope.writable.contains(&own_for_read),
             "returned-value tools must not receive automatic output write access"
-        );
-    }
-
-    #[test]
-    fn detached_shell_scope_guard_network_override_is_currently_ignored() {
-        use gait_types::config::{NetworkConfig, ToolAccessOverride};
-
-        let codebase = tempfile::TempDir::new().unwrap();
-        let jail = tempfile::TempDir::new().unwrap();
-        let mut cfg = gait_types::config::SandboxConfig {
-            network: NetworkConfig::All,
-            ..Default::default()
-        };
-        cfg.tools.insert(
-            "shell".into(),
-            ToolAccessOverride {
-                network: Some(false),
-                ..Default::default()
-            },
-        );
-
-        let detached = detached_shell_scope(&cfg, codebase.path(), jail.path()).unwrap();
-        assert!(
-            !matches!(detached.network, NetworkPolicy::All),
-            "detached shell must not ignore the per-tool network override"
-        );
-    }
-
-    #[test]
-    fn detached_shell_scope_guard_writes_override_is_currently_ignored() {
-        use gait_types::config::{NetworkConfig, ToolAccessOverride};
-
-        let codebase = tempfile::TempDir::new().unwrap();
-        let jail = tempfile::TempDir::new().unwrap();
-        let mut cfg = gait_types::config::SandboxConfig {
-            network: NetworkConfig::All,
-            ..Default::default()
-        };
-        cfg.tools.insert(
-            "shell".into(),
-            ToolAccessOverride {
-                writes: Some(false),
-                ..Default::default()
-            },
-        );
-
-        let detached = detached_shell_scope(&cfg, codebase.path(), jail.path()).unwrap();
-        assert!(
-            !detached
-                .writable
-                .contains(&codebase.path().canonicalize().unwrap()),
-            "detached shell must not ignore the per-tool writes override"
-        );
-    }
-
-    #[test]
-    fn detached_shell_scope_control_without_overrides_keeps_full_ceiling() {
-        use gait_types::config::NetworkConfig;
-
-        let codebase = tempfile::TempDir::new().unwrap();
-        let jail = tempfile::TempDir::new().unwrap();
-        let cfg = gait_types::config::SandboxConfig {
-            network: NetworkConfig::All,
-            ..Default::default()
-        };
-
-        let detached = detached_shell_scope(&cfg, codebase.path(), jail.path()).unwrap();
-        assert!(
-            matches!(detached.network, NetworkPolicy::All),
-            "with no override, detached shell keeps network All"
-        );
-        assert!(
-            detached
-                .writable
-                .contains(&codebase.path().canonicalize().unwrap()),
-            "with no override, detached shell keeps the codebase writable"
         );
     }
 
@@ -2924,7 +2821,11 @@ mod tests {
                 "cmd": "echo a", "reason": "name", "detached": true, "name": name
             });
             let feedback = shell_call(ws.path(), session, &exe, &cfg, args).await;
-            assert_eq!(shell_exit_code(&feedback), 1.0, "{name}: {feedback:?}");
+            let text = match feedback.result.as_ref().and_then(|v| v.kind.as_ref()) {
+                Some(pbjson_types::value::Kind::StringValue(text)) => text,
+                _ => panic!("{name}: not refused: {feedback:?}"),
+            };
+            assert!(text.contains(name), "{name}: {text}");
         }
         assert!(!bin.path().join("supervised").exists());
         assert!(supervise_dirs(ws.path(), session).is_empty());

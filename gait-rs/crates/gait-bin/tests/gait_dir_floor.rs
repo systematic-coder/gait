@@ -94,7 +94,7 @@ fn a_sealed_shell_cannot_touch_another_sessions_outputs() {
 
 #[test]
 #[serial]
-fn a_sealed_shell_can_still_write_tool_output_and_detached_logs() {
+fn a_sealed_shell_writes_tool_output_and_a_detached_command_is_recorded() {
     let base = tempfile::tempdir().unwrap();
     let detached = Reply::Tool(
         "shell",
@@ -108,9 +108,6 @@ fn a_sealed_shell_can_still_write_tool_output_and_detached_logs() {
     ]);
     let mut run = Run::start_writable_base(plan, base.path());
     run.finish();
-    // Accepted side effect: the spine (unsealed) writes the start line of a
-    // detached process; the sealed exit hook cannot append the stop line, so
-    // the wake falls back to the registry.
     thread::sleep(Duration::from_secs(3));
 
     let spools = spool_files(&run.gd);
@@ -127,7 +124,13 @@ fn a_sealed_shell_can_still_write_tool_output_and_detached_logs() {
         .next()
         .unwrap()
         .file_name();
-    let log = run.gd.join("processes").join(&sid).join("n.log");
+    let log = fs::read_dir(run.gd.join("supervise").join(&sid))
+        .unwrap()
+        .flatten()
+        .next()
+        .unwrap()
+        .path()
+        .join("output.log");
     assert!(
         fs::read_to_string(&log)
             .map(|s| s.contains("detached-ok"))
@@ -137,10 +140,12 @@ fn a_sealed_shell_can_still_write_tool_output_and_detached_logs() {
         context(&run)
     );
     let journal = fs::read_to_string(run.gd.join("processes.jsonl")).unwrap_or_default();
-    assert!(
-        !journal
-            .lines()
-            .any(|l| l.contains("\"kind\":\"stop\"") && l.contains("\"name\":\"n\"")),
-        "sealed hook wrote a stop line: {journal}"
-    );
+    for kind in ["start", "stop"] {
+        assert!(
+            journal.lines().any(|l| {
+                l.contains(&format!("\"kind\":\"{kind}\"")) && l.contains("\"name\":\"n\"")
+            }),
+            "no {kind} line: {journal}"
+        );
+    }
 }

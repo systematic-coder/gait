@@ -4,9 +4,8 @@
 //! first; other targets get Noop. NOT gait's Docker `--container`.
 
 use std::io;
-use std::path::Path;
 pub mod scope;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command};
 use std::sync::Arc;
 
 /// The containment group allocated for one blocking subagent.
@@ -203,50 +202,6 @@ fn proc_start_time_linux(pid: i32) -> Option<u64> {
     let fields: Vec<&str> = rest.split_whitespace().collect();
     let starttime_str = fields.get(19)?;
     starttime_str.parse::<u64>().ok()
-}
-
-/// Spawn `cmd` as a process fully outside the cascade group:
-/// - its own session (setsid in pre_exec) so SIGHUP from the hand's exit is not delivered,
-/// - stdout+stderr redirected to `log_path` (created/truncated),
-/// - stdin closed (null).
-///
-/// Returns `(child, pgid, started_at)` where `pgid == pid` (setsid leader).
-/// Drop `child` immediately if you do not intend to wait on it.
-pub fn spawn_detached_to_file(mut cmd: Command, log_path: &Path) -> io::Result<(Child, i32, u64)> {
-    let f = std::fs::File::create(log_path)?;
-    let f2 = f.try_clone()?;
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::from(f))
-        .stderr(Stdio::from(f2));
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        unsafe {
-            cmd.pre_exec(|| {
-                libc::setsid();
-                Ok(())
-            });
-        }
-    }
-    let mut child = cmd.spawn()?;
-    let pid = child.id() as i32;
-    // After setsid the child is its own session+group leader, so pgid == pid.
-    // Do NOT call getpgid here — it races the child's pre_exec.
-    let started_at = match proc_start_time(pid) {
-        Some(t) if t > 0 => t,
-        _ => {
-            // Cannot establish process identity — kill the child and fail the spawn.
-            // This prevents recording an un-stoppable zombie process entry.
-            unsafe {
-                libc::kill(pid, libc::SIGKILL);
-            }
-            let _ = child.wait(); // reap
-            return Err(std::io::Error::other(
-                "spawn_detached_to_file: could not read process start time for identity tracking",
-            ));
-        }
-    };
-    Ok((child, pid, started_at))
 }
 
 pub fn establish(inherited: Option<String>) -> Arc<dyn Containment> {
@@ -1632,10 +1587,10 @@ mod linux {
             let handle = owner.handle().expect("cgroup handle");
             let own_empty = std::path::PathBuf::from(format!("{handle}-detached-1"));
             let own_pid = std::process::id();
-            let earlier_empty = Path::new(&handle)
+            let earlier_empty = std::path::Path::new(&handle)
                 .with_file_name(format!("gait-{own_pid}-999999-detached-{own_pid}"));
-            let other_empty =
-                Path::new(&handle).with_file_name(format!("gait-1-0-detached-{own_pid}"));
+            let other_empty = std::path::Path::new(&handle)
+                .with_file_name(format!("gait-1-0-detached-{own_pid}"));
             let peer_group = std::path::PathBuf::from(format!("{handle}-detached-{own_pid}"));
             let mut dirs = DirCleanup(Vec::new());
             std::fs::create_dir(&own_empty).expect("create owned empty group");

@@ -1,6 +1,7 @@
 //! Shared context + feedback builders consumed by both spine signal handlers.
 
 pub mod agent;
+mod detached;
 pub mod output;
 pub mod send_message;
 pub mod tool;

@@ -28,7 +28,7 @@ use crate::tools::fs_backend::{BufferedFs, FsBackend, LocalFs};
 use crate::tools::{builtin_tools, ToolCtx, ToolError};
 use gait_proto::gait::sandbox::v1::{
     hand_response, network_scope::Mode, Feedback, HandError, HandResponse, Impulse,
-    OutputCaptureMode as ProtoOutputCaptureMode, ProcessRecordProto,
+    OutputCaptureMode as ProtoOutputCaptureMode,
 };
 
 // ── respond helpers ───────────────────────────────────────────────────────────
@@ -362,7 +362,7 @@ async fn hand_body(config: HandConfig) -> HandEnd {
     // Landlock grants rules only to paths that exist when the seal is applied, so
     // the gait dir's write allows are created first (see `precreate_write_allows`).
     if config.seal {
-        precreate_write_allows(&config.gait_dir, &config.session, &config.tool);
+        precreate_write_allows(&config.gait_dir, &config.session);
     }
     tmark!("precreate_write_allows");
 
@@ -402,54 +402,6 @@ async fn hand_body(config: HandConfig) -> HandEnd {
         }
     };
     tmark!("tool_executed");
-
-    // Extract "__process" sideband if the shell tool spawned a detached process.
-    // The shell tool embeds the ProcessRecord fields under this key so it can
-    // travel through the execute() return value without a separate channel.
-    let process_record: Option<ProcessRecordProto> = if let Some(obj) = result_json.as_object_mut()
-    {
-        if let Some(d) = obj.remove("__process") {
-            let name = d
-                .get("name")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let pid = d.get("pid").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let pgid = d.get("pgid").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
-            let started_at = d.get("started_at").and_then(|v| v.as_u64()).unwrap_or(0);
-            let cmd = d
-                .get("cmd")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let cwd = d
-                .get("cwd")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            let log_path = d
-                .get("log_path")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
-            Some(ProcessRecordProto {
-                name,
-                pid,
-                pgid,
-                started_at,
-                cmd,
-                cwd,
-                log_path,
-                // Owning session id (Task 6 — Review Correction [E]): the registry
-                // record must remember which parent session to wake/notify on exit.
-                session: config.session.clone(),
-            })
-        } else {
-            None
-        }
-    } else {
-        None
-    };
 
     // Phase 2c Task 6: detect kernel-level permission denial from sealed `shell`
     // commands. Scan the combined output for POSIX error strings that indicate
@@ -668,7 +620,7 @@ async fn hand_body(config: HandConfig) -> HandEnd {
         result: Some(result_proto),
         events: rec.take_buffer(),
         denied,
-        process: process_record,
+        process: None,
         final_content,
         whitelist_match_items: vec![],
         sandbox_denied,
@@ -778,7 +730,7 @@ fn become_detached(
         }
     };
     if config.seal {
-        precreate_write_allows(&config.gait_dir, &config.session, &config.tool);
+        precreate_write_allows(&config.gait_dir, &config.session);
     }
     let status = match seal(config.seal, local_config, scope) {
         Ok(status) => status,
@@ -888,8 +840,8 @@ fn local_deny_policy_with(
     }
     // The whole gait dir is write-denied: its config (gait.jsonc sets
     // `providers`, so an agent cannot redirect a provider), identity, and the
-    // control and audit files. The session's outputs and process logs are
-    // carved back in by `gait_dir_write_allow`.
+    // control and audit files. The session's outputs are carved back in by
+    // `gait_dir_write_allow`.
     write.paths.push(gait_dir.to_path_buf());
     Ok(LocalDenyPolicy {
         read,
@@ -898,22 +850,14 @@ fn local_deny_policy_with(
     })
 }
 
-/// Create the write allows inside the gait dir before the seal is applied. The
-/// outputs dir is created only when the session's worktree already exists:
-/// `.active/<id>` itself is never created here, since its existence means the
-/// parent exists to completion. A shell call also gets its process-log dir (a
-/// detached shell writes its log there). A failure is ignored: the tool reports
-/// its own.
-fn precreate_write_allows(gait_dir: &Path, session: &str, tool: &str) {
-    let mut dirs = Vec::new();
+/// Create the write allow inside the gait dir before the seal is applied: the
+/// outputs dir, only when the session's worktree already exists (`.active/<id>`
+/// itself is never created here, since its existence means the parent exists to
+/// completion). A failure is ignored: the tool reports its own.
+fn precreate_write_allows(gait_dir: &Path, session: &str) {
     if gait_state::session::live::worktree_dir(gait_dir, session).is_dir() {
-        dirs.push(gait_state::session::live::outputs_dir(gait_dir, session));
-    }
-    if tool == "shell" {
-        dirs.push(gait_dir.join("processes").join(session));
-    }
-    for dir in dirs {
-        if std::fs::create_dir_all(&dir).is_err() {
+        let outputs = gait_state::session::live::outputs_dir(gait_dir, session);
+        if std::fs::create_dir_all(outputs).is_err() {
             // The tool's own create_dir_all reports the failure.
         }
     }
@@ -1041,14 +985,12 @@ pub(super) fn classify_denial_by_path(
     deny.covering(target, allow_in_deny).map(|hit| hit.rule())
 }
 
-/// The writable paths inside the gait dir's write deny: this session's tool
-/// outputs and its process logs. Everything else under the gait dir is denied.
+/// The writable path inside the gait dir's write deny: this session's tool
+/// outputs. Everything else under the gait dir is denied, the records and logs
+/// of detached commands among it.
 /// Set by the hand from its own layout, never from `impulse.requested`.
 fn gait_dir_write_allow(gait_dir: &Path, session: &str) -> Vec<PathBuf> {
-    vec![
-        gait_state::session::live::outputs_dir(gait_dir, session),
-        gait_dir.join("processes").join(session),
-    ]
+    vec![gait_state::session::live::outputs_dir(gait_dir, session)]
 }
 
 /// Build a `SandboxScope` from `Impulse.requested` for the seal. The brain
@@ -1782,14 +1724,11 @@ mod tests {
     }
 
     #[test]
-    fn gait_dir_write_allow_is_the_session_outputs_and_processes_dir() {
+    fn gait_dir_write_allow_is_the_session_outputs_dir() {
         use gait_proto::gait::sandbox::v1::{Impulse, Scope};
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
-        let expected = vec![
-            gait_state::session::live::outputs_dir(dir.path(), "s1"),
-            dir.path().join("processes").join("s1"),
-        ];
+        let expected = vec![gait_state::session::live::outputs_dir(dir.path(), "s1")];
         let no_request = build_scope_from_impulse(
             &Impulse::default(),
             &loaded(dir.path()),
@@ -1863,17 +1802,14 @@ mod tests {
     }
 
     #[test]
-    fn the_sealed_hand_may_write_its_own_outputs_and_process_logs() {
+    fn the_sealed_hand_may_write_its_own_outputs_only() {
         let dir = tempfile::TempDir::new().unwrap();
         gait_ops::workspace::run_init(dir.path()).unwrap();
         let policy =
             local_deny_policy(&loaded(dir.path()), dir.path(), Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(dir.path(), "s1");
         let g = dir.path();
-        let own = [
-            gait_state::session::live::outputs_dir(g, "s1").join("tools/c1/shell.txt"),
-            g.join("processes/s1/n.log"),
-        ];
+        let own = [gait_state::session::live::outputs_dir(g, "s1").join("tools/c1/shell.txt")];
         for p in &own {
             assert!(
                 classify_denial_by_path(p, &policy.write, &allow).is_none(),
@@ -1881,7 +1817,11 @@ mod tests {
                 p.display()
             );
         }
-        let others = [g.join("processes/s2/n.log"), g.join(".active/s2/outputs/x")];
+        let others = [
+            g.join("supervise/s1/r1/output.log"),
+            g.join("processes.jsonl"),
+            g.join(".active/s2/outputs/x"),
+        ];
         for p in &others {
             assert!(
                 classify_denial_by_path(p, &policy.write, &allow).is_some(),
@@ -1923,16 +1863,13 @@ mod tests {
                     p.display()
                 );
             }
-            for p in [
-                gait_state::session::live::outputs_dir(&spelling, "s1").join("tools/c1/shell.txt"),
-                spelling.join("processes/s1/n.log"),
-            ] {
-                assert!(
-                    classify_denial_by_path(&p, &policy.write, &allow).is_none(),
-                    "{} must stay writable",
-                    p.display()
-                );
-            }
+            let p =
+                gait_state::session::live::outputs_dir(&spelling, "s1").join("tools/c1/shell.txt");
+            assert!(
+                classify_denial_by_path(&p, &policy.write, &allow).is_none(),
+                "{} must stay writable",
+                p.display()
+            );
         }
     }
 
@@ -1947,7 +1884,7 @@ mod tests {
             "run_init creates a new top-level entry: add it to the hand's allow set or leave it denied on purpose"
         );
         std::fs::create_dir_all(gait_state::session::live::outputs_dir(g, "s1")).unwrap();
-        std::fs::create_dir_all(g.join("processes/s1")).unwrap();
+        std::fs::create_dir_all(g.join("supervise/s1")).unwrap();
         let policy = local_deny_policy(&loaded(g), g, Path::new("/codebase")).unwrap();
         let allow = gait_dir_write_allow(g, "s1");
         for name in top_level_names(g) {
