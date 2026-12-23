@@ -26,9 +26,7 @@ fn remove_jail(jail: &Path) {
 #[coded(namespace = "gait.hand")]
 pub(crate) enum HandDenyError {
     #[coded(code = "deny_path_has_colon", class = Logical)]
-    ColonPath {
-        path: std::path::PathBuf,
-    },
+    ColonPath { path: std::path::PathBuf },
     #[coded(code = "machine_dir_unresolved", class = Logical)]
     MachineDirUnresolved(anyhow::Error),
     #[coded(code = "identity_dir_refused", class = Logical)]
