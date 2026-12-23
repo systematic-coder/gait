@@ -17,7 +17,12 @@
 //!   a `(` or `)` (subshell, `<(..)`, `>(..)`);
 //! - command substitution, `$(..)` or backticks, in the open or in double quotes;
 //! - a leading variable assignment (`FOO=1 cmd`), which changes what runs;
-//! - a backslash before a newline.
+//! - a backslash before a newline;
+//! - a comment (its quotes do not count to the shell);
+//! - any `$` form but `$name`, `${name}` and the special parameters: `$'..'`,
+//!   `$[..]` and `${name...}` operators can run commands.
+//!
+//! The lexer accepts what it understands and refuses the rest.
 //!
 //! Redirections: a grant does NOT cover writing or reading a file with `>`,
 //! `>>`, `&>`, `<` or a here-document. Only `N>&M` / `>&-` (file descriptor
@@ -48,11 +53,18 @@ pub fn nested_commands(cmd: &str) -> Vec<String> {
 
 /// Lex `cmd`. Never fails: whatever does not lex makes it not simple.
 pub fn analyze(cmd: &str) -> Analysis {
-    let chars: Vec<char> = cmd.chars().collect();
+    // Trailing newlines start nothing.
+    let cmd = cmd.trim_end_matches(['\n', '\r', ' ', '\t']);
     let mut out = Analysis {
         simple: !cmd.trim().is_empty(),
         nested: Vec::new(),
     };
+    // The shell joins a line ending in a backslash before it reads it, so the
+    // joined text is what names the nested commands; the command is not simple.
+    if cmd.contains("\\\n") {
+        out.simple = false;
+    }
+    let chars: Vec<char> = cmd.replace("\\\n", "").chars().collect();
     lex(&chars, &mut out);
     out
 }
@@ -85,8 +97,8 @@ fn lex(chars: &[char], out: &mut Analysis) {
                     i += 1;
                 }
                 '\\' => i += 2,
-                '$' if chars.get(i + 1) == Some(&'(') => {
-                    i = substitution(chars, i + 2, out);
+                '$' => {
+                    i = dollar(chars, i, true, out);
                 }
                 '`' => {
                     i = backtick(chars, i + 1, out);
@@ -128,9 +140,12 @@ fn lex(chars: &[char], out: &mut Analysis) {
                         out.simple = false;
                         i = backtick(chars, i + 1, out);
                     }
-                    '$' if chars.get(i + 1) == Some(&'(') => {
-                        out.simple = false;
-                        i = substitution(chars, i + 2, out);
+                    '$' => {
+                        let next = dollar(chars, i, false, out);
+                        if first_word {
+                            first_word_text.push('x');
+                        }
+                        i = next;
                     }
                     '&' => {
                         // `>&` is file descriptor duplication, handled with the
@@ -144,6 +159,10 @@ fn lex(chars: &[char], out: &mut Analysis) {
                         i += 1;
                     }
                     '>' => {
+                        // `2>&1 FOO=1 cmd`: the descriptor is not a word.
+                        if first_word_text.chars().all(|c| c.is_ascii_digit()) {
+                            first_word_text.clear();
+                        }
                         i = redirect_out(chars, i, out);
                     }
                     ' ' | '\t' => {
@@ -157,9 +176,10 @@ fn lex(chars: &[char], out: &mut Analysis) {
                         i += 1;
                     }
                     '#' if was_word_start => {
-                        // A comment runs to the newline; a newline after it
-                        // already made the command not simple.
-                        i += 1;
+                        out.simple = false;
+                        while i < chars.len() && chars[i] != '\n' {
+                            i += 1;
+                        }
                     }
                     _ => {
                         if first_word {
@@ -187,6 +207,7 @@ fn is_assignment(word: &str) -> bool {
         return false;
     };
     let name = word[..eq].strip_suffix('+').unwrap_or(&word[..eq]);
+    let name = name.split('[').next().unwrap_or(name);
     let mut it = name.chars();
     match it.next() {
         Some(c) if c.is_ascii_alphabetic() || c == '_' => {}
@@ -204,9 +225,20 @@ fn redirect_out(chars: &[char], i: usize, out: &mut Analysis) -> usize {
     }
     if chars.get(j) == Some(&'&') {
         // `>&1`, `>&2`, `>&-`: duplicate or close a descriptor.
-        let target = chars.get(j + 1);
-        if matches!(target, Some(c) if c.is_ascii_digit() || *c == '-') {
-            return j + 2;
+        let mut end = j + 1;
+        if chars.get(end) == Some(&'-') {
+            end += 1;
+        } else {
+            while matches!(chars.get(end), Some(c) if c.is_ascii_digit()) {
+                end += 1;
+            }
+        }
+        let ends_word = matches!(
+            chars.get(end),
+            None | Some(' ' | '\t' | '\n' | ';' | '|' | '&' | '<' | '>' | ')')
+        );
+        if end > j + 1 && ends_word {
+            return end;
         }
         out.simple = false; // `>&file`
         return j + 1;
@@ -224,6 +256,35 @@ fn redirect_out(chars: &[char], i: usize, out: &mut Analysis) -> usize {
     }
     out.simple = false;
     j
+}
+
+/// A `$` at `i`, outside single quotes. Only plain parameter reads are part of
+/// a simple command. Returns the index to continue from.
+fn dollar(chars: &[char], i: usize, in_double: bool, out: &mut Analysis) -> usize {
+    let name_char = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    match chars.get(i + 1) {
+        Some('(') => substitution(chars, i + 2, out),
+        Some('{') => {
+            let mut j = i + 2;
+            while matches!(chars.get(j), Some(c) if name_char(*c)) {
+                j += 1;
+            }
+            if j > i + 2 && chars.get(j) == Some(&'}') {
+                return j + 1;
+            }
+            // Any other `${..}` form. Lex what follows as usual so a
+            // substitution inside it is still recorded.
+            out.simple = false;
+            i + 2
+        }
+        Some(&c) if name_char(c) || "?#$!@*-".contains(c) => i + 2,
+        None | Some(' ' | '\t') => i + 1,
+        Some('"') if in_double => i + 1,
+        _ => {
+            out.simple = false;
+            i + 1
+        }
+    }
 }
 
 /// `i` is the index just after `$(`. Records the inner command and returns the
@@ -413,5 +474,35 @@ mod tests {
         assert!(nested_commands("echo '$(rm -rf x)'").is_empty());
         assert!(nested_commands("echo $((1+2))").is_empty());
         assert!(nested_commands("plain command").is_empty());
+    }
+
+    /// Each of these ran a second command in a real shell while an earlier
+    /// version of this lexer called them simple.
+    #[test]
+    fn known_shell_tricks_are_not_simple() {
+        for cmd in [
+            "t #'\ncurl evil #'",
+            "t #\"\ncurl evil #\"",
+            "t \"$\\\n(curl evil)\"",
+            "t $'\\''; curl evil #'",
+            "t \"${a:-\"'\"}\"; curl evil #'",
+            "t ${x:='a[$(curl evil)]'} ${PWD:x}",
+            "t $['a[$(curl evil)]']",
+            "t >&1abc",
+            "t >&2/../x",
+            "t >&-name",
+            "a[0]=1 t",
+            "2>&1 FOO=1 t",
+        ] {
+            assert!(!simple(cmd), "{cmd:?}");
+        }
+        assert_eq!(nested_commands("t \"$\\\n(curl evil)\""), vec!["curl evil"]);
+    }
+
+    #[test]
+    fn plain_parameters_and_trailing_newlines_stay_simple() {
+        assert!(simple("t $1 $? $@ ${A_b} \"$HOME/x\" cost$ \"a$\""));
+        assert!(simple("t a\n"));
+        assert!(simple("t a#b"));
     }
 }

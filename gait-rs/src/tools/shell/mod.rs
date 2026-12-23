@@ -98,7 +98,10 @@ impl Tool for ShellTool {
         // A command that runs inside `$(..)` or backticks is asked about too,
         // so a deny rule still sees it. (The outer segment is not simple, so
         // no wildcard allow covers it and the call is asked in any case.)
-        let nested = crate::permissions::simple_command::nested_commands(cmd);
+        let nested: Vec<String> = crate::permissions::simple_command::nested_commands(cmd)
+            .iter()
+            .flat_map(|inner| split_commands(inner))
+            .collect();
         let requests = segs
             .iter()
             .chain(nested.iter())

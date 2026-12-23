@@ -138,7 +138,12 @@ pub fn item_resources(item: &crate::proto::gait::log::v1::SandboxUnlockItem) -> 
 ///       - pattern ending in "/*" is a directory prefix match (e.g. "src/*" matches
 ///         anything directly under "src/"), OR
 ///       - pattern wildcard-matches `req.display` (see `wildcard_match`).
-fn matches_pattern_entry(tool_name: &str, req: &PermissionRequest, entry: &str) -> bool {
+fn matches_pattern_entry(
+    tool_name: &str,
+    req: &PermissionRequest,
+    entry: &str,
+    list: List,
+) -> bool {
     if req.patterns.iter().any(|p| p == entry) {
         return true;
     }
@@ -147,22 +152,32 @@ fn matches_pattern_entry(tool_name: &str, req: &PermissionRequest, entry: &str) 
     }
     if let Some((prefix, pat)) = entry.split_once(':') {
         if prefix == tool_name {
-            if let Some(dir) = pat.strip_suffix("/*") {
-                return req.display.starts_with(&format!("{}/", dir));
-            }
-            // A wildcard grant covers one simple command only. `shell:flutter *`
-            // must not match `flutter test $(curl evil)`: the shell runs what the
-            // text means. A pattern with no wildcard still matches its exact text.
-            if tool_name == "shell"
+            // An allow wildcard covers one simple command only:
+            // `shell:flutter *` must not allow `flutter test $(curl evil)`,
+            // because the shell runs what the text means. A deny wildcard
+            // always applies, and `shell:*` is a grant of every command.
+            if list == List::Allow
+                && tool_name == "shell"
+                && pat != "*"
                 && pat != req.display
                 && !super::simple_command::is_simple_command(&req.display)
             {
                 return false;
             }
+            if let Some(dir) = pat.strip_suffix("/*") {
+                return req.display.starts_with(&format!("{}/", dir));
+            }
             return wildcard_match(pat, &req.display);
         }
     }
     false
+}
+
+/// Which list an entry comes from. The two differ for shell commands.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum List {
+    Allow,
+    Deny,
 }
 
 /// Find the first allow-list entry that would approve this request.
@@ -174,7 +189,7 @@ pub fn find_matched_allow_pattern(
 ) -> Option<String> {
     allow
         .iter()
-        .find(|entry| matches_pattern_entry(tool_name, req, entry))
+        .find(|entry| matches_pattern_entry(tool_name, req, entry, List::Allow))
         .cloned()
 }
 
@@ -186,7 +201,7 @@ pub fn find_matched_deny_pattern(
     deny: &[String],
 ) -> Option<String> {
     deny.iter()
-        .find(|entry| matches_pattern_entry(tool_name, req, entry))
+        .find(|entry| matches_pattern_entry(tool_name, req, entry, List::Deny))
         .cloned()
 }
 
@@ -196,7 +211,7 @@ pub fn find_matched_deny_pattern(
 /// for the matching rules, including self-described patterns and directory wildcards).
 pub fn is_request_denied(tool_name: &str, req: &PermissionRequest, deny: &[String]) -> bool {
     deny.iter()
-        .any(|entry| matches_pattern_entry(tool_name, req, entry))
+        .any(|entry| matches_pattern_entry(tool_name, req, entry, List::Deny))
 }
 
 /// Check whether a single PermissionRequest is covered by the allow list.
@@ -206,7 +221,7 @@ pub fn is_request_denied(tool_name: &str, req: &PermissionRequest, deny: &[Strin
 pub fn is_request_approved(tool_name: &str, req: &PermissionRequest, allow: &[String]) -> bool {
     allow
         .iter()
-        .any(|entry| matches_pattern_entry(tool_name, req, entry))
+        .any(|entry| matches_pattern_entry(tool_name, req, entry, List::Allow))
 }
 
 /// Split a shell command on unquoted operators: ||, &&, |, ;, &
@@ -958,5 +973,37 @@ mod tests {
         let deny = vec!["shell:rm *".to_string()];
         assert!(is_request_denied("shell", &shell_request("rm -rf x"), &deny));
         assert!(!is_request_denied("shell", &shell_request("ls"), &deny));
+    }
+
+    /// Deny wildcards apply to commands that are not simple too.
+    #[test]
+    fn deny_pattern_matches_commands_that_are_not_simple() {
+        for deny in [vec!["shell:rm *".to_string()], vec!["shell:*".to_string()]] {
+            for cmd in [
+                "rm -rf x > log",
+                "rm -rf x 2>err",
+                "rm -rf $(cat list)",
+                "rm -rf x\nls",
+                "rm -rf x '",
+                "rm -rf x)",
+            ] {
+                assert!(is_request_denied("shell", &shell_request(cmd), &deny), "{cmd:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn allow_directory_pattern_covers_only_a_simple_command() {
+        let allow = vec!["shell:./scripts/*".to_string()];
+        assert!(is_request_approved("shell", &shell_request("./scripts/a.sh x"), &allow));
+        for cmd in ["./scripts/a.sh $(curl evil)", "./scripts/a.sh\ncurl evil"] {
+            assert!(!is_request_approved("shell", &shell_request(cmd), &allow), "{cmd:?}");
+        }
+    }
+
+    #[test]
+    fn allow_every_shell_command_stays_every_command() {
+        let allow = vec!["shell:*".to_string()];
+        assert!(is_request_approved("shell", &shell_request("ls > out"), &allow));
     }
 }
