@@ -359,7 +359,7 @@ mod tests {
     }
 
     #[test]
-    fn notify_parent_returns_no_parent_without_identity_dir() {
+    fn notify_parent_fails_without_an_identity() {
         let dir = TempDir::new().unwrap();
         let gait_dir = dir.path();
         init_parent(gait_dir, "parent-noid");
@@ -368,7 +368,7 @@ mod tests {
         let repos = crate::git::Repos::production();
         let outcome = notify_parent(gait_dir, &repos, "parent-noid", &c, None, &wall_clock);
         assert!(
-            matches!(outcome, NotifyOutcome::NoParent),
+            matches!(outcome, NotifyOutcome::Failed(_)),
             "without an agent identity the completion must fail hard, got {outcome:?}"
         );
 
@@ -384,7 +384,7 @@ mod tests {
         );
     }
 
-    fn process_completion(name: &str, exit_code: i32, status: &str, log_path: &str) -> Completion {
+    fn fixture_completion(name: &str, exit_code: i32, status: &str, log_path: &str) -> Completion {
         Completion {
             payload: crate::proto::events::process_update(
                 name.to_string(),
@@ -416,7 +416,7 @@ mod tests {
         let (_agent, ctx) = identity_fixture();
         init_parent(gd.path(), "sparent");
         let repos = crate::git::Repos::production();
-        let c = process_completion("build", 0, "done", "/tmp/build.log");
+        let c = fixture_completion("build", 0, "done", "/tmp/build.log");
         let outcome = notify_parent(gd.path(), &repos, "sparent", &c, Some(&ctx), &wall_clock);
         assert!(
             matches!(outcome, NotifyOutcome::Woke(_)),
@@ -442,7 +442,7 @@ mod tests {
         ))
         .unwrap();
         let repos = crate::git::Repos::production();
-        let c = process_completion("x", 0, "done", "/tmp/x.log");
+        let c = fixture_completion("x", 0, "done", "/tmp/x.log");
         let outcome = notify_parent(gd.path(), &repos, "sbusy", &c, Some(&ctx), &wall_clock);
         assert!(
             matches!(outcome, NotifyOutcome::ParentBusy),
@@ -455,7 +455,7 @@ mod tests {
         let gd = TempDir::new().unwrap();
         let (_agent, ctx) = identity_fixture();
         let repos = crate::git::Repos::production();
-        let c = process_completion("x", 0, "done", "/tmp/x.log");
+        let c = fixture_completion("x", 0, "done", "/tmp/x.log");
         let outcome = notify_parent(
             gd.path(),
             &repos,
@@ -476,7 +476,7 @@ mod tests {
         let (_agent, ctx) = identity_fixture();
         init_parent(gd.path(), "sdup");
         let repos = crate::git::Repos::production();
-        let c = process_completion("build", 0, "done", "/tmp/build.log");
+        let c = fixture_completion("build", 0, "done", "/tmp/build.log");
         let first = notify_parent(gd.path(), &repos, "sdup", &c, Some(&ctx), &wall_clock);
         assert!(matches!(first, NotifyOutcome::Woke(_)), "got {first:?}");
         // Second call for the same completion must dedup, not double-write/wake.
@@ -537,7 +537,7 @@ mod tests {
             .create_session_worktree(gd.path(), "sparent3")
             .unwrap();
         let repos = crate::git::Repos::production();
-        let c = process_completion("build", 0, "done", "/tmp/build.log");
+        let c = fixture_completion("build", 0, "done", "/tmp/build.log");
         let outcome = notify_parent(gd.path(), &repos, "sparent3", &c, Some(&ctx), &wall_clock);
         assert!(matches!(outcome, NotifyOutcome::Woke(_)), "got {outcome:?}");
 
@@ -557,4 +557,72 @@ mod tests {
             "process completion must not carry a subagent-session trailer, got: {msg}"
         );
     }
+
+    #[test]
+    fn a_busy_parent_that_already_has_the_notice_is_surfaced() {
+        let gd = TempDir::new().unwrap();
+        init_parent(gd.path(), "sseen");
+        let repos = crate::git::Repos::production();
+        let c = fixture_completion("x", 0, "done", "/tmp/x.log");
+        let first = notify_parent_unsigned(gd.path(), &repos, "sseen", &c);
+        assert!(matches!(first, NotifyOutcome::Woke(_)), "got {first:?}");
+        let _held = crate::session::SessionLock::acquire(&crate::session::live::worktree_dir(
+            gd.path(),
+            "sseen",
+        ))
+        .unwrap();
+        let second = notify_parent_unsigned(gd.path(), &repos, "sseen", &c);
+        assert_eq!(second, NotifyOutcome::AlreadySurfaced);
+    }
+
+    #[test]
+    fn a_parent_log_that_cannot_be_read_is_a_failure_not_a_missing_parent() {
+        let gd = TempDir::new().unwrap();
+        init_parent(gd.path(), "sbad");
+        std::fs::create_dir_all(crate::session::live::log_path(gd.path(), "sbad")).unwrap();
+        let repos = crate::git::Repos::production();
+        let c = fixture_completion("x", 0, "done", "/tmp/x.log");
+        let outcome = notify_parent_unsigned(gd.path(), &repos, "sbad", &c);
+        assert!(matches!(outcome, NotifyOutcome::Failed(_)), "got {outcome:?}");
+    }
+
+    #[test]
+    fn a_delivered_notice_is_signed_and_marked_once() {
+        use crate::session::processes;
+        let gd = TempDir::new().unwrap();
+        let (_agent, ctx) = identity_fixture();
+        init_parent(gd.path(), "sdel");
+        let rec = crate::proto::gait::log::v1::ProcessStart {
+            name: "build".into(),
+            started_at: 7,
+            session: "sdel".into(),
+            log_path: "/l/output.log".into(),
+            ..Default::default()
+        };
+        processes::append_start(gd.path(), &rec).unwrap();
+        let repos = crate::git::Repos::production();
+        let signer: Option<(&gait_identity::IdentityContext, &dyn Fn() -> i64)> =
+            Some((&ctx, &wall_clock));
+
+        let early = deliver_notice(gd.path(), &repos, "build@7", signer);
+        assert!(matches!(early, NotifyOutcome::Failed(_)), "got {early:?}");
+
+        processes::append_stop(gd.path(), "build", 0).unwrap();
+        let sent = deliver_notice(gd.path(), &repos, "build@7", signer);
+        assert!(matches!(sent, NotifyOutcome::Woke(_)), "got {sent:?}");
+        let again = deliver_notice(gd.path(), &repos, "build@7", signer);
+        assert_eq!(again, NotifyOutcome::AlreadySurfaced);
+
+        let events =
+            crate::proto::wire::read_events(&crate::session::live::log_path(gd.path(), "sdel"))
+                .unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(
+            verify_as(&ctx, &events[0], "sdel"),
+            Some(ctx.agent_id().clone())
+        );
+        let raw = std::fs::read_to_string(gd.path().join("processes.jsonl")).unwrap();
+        assert_eq!(raw.matches("notified").count(), 1, "{raw}");
+    }
+
 }
