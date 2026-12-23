@@ -287,6 +287,22 @@ impl Refusal {
     }
 }
 
+/// The kind a client is told (`data.errorKind` over ACP) for an error code, so
+/// it can offer a new login or wait out a limit. A turn keeps only these codes
+/// from a brain that reported failure.
+pub fn error_kind(code: &str) -> Option<&'static str> {
+    match code {
+        "gait.provider.authentication_failed"
+        | "gait.provider.factory.missing_api_key"
+        | "gait.provider.factory.missing_subscription"
+        | "gait.auth.missing_api_key"
+        | "gait.auth.login_required"
+        | "gait.auth.expired" => Some("authentication_failed"),
+        "gait.provider.rate_limit" => Some("rate_limit"),
+        _ => None,
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ProviderError {
     #[error("connect error: {0}")]

@@ -656,6 +656,10 @@ async fn relay_brain_turn_inner(
                 }
             }
         }
+        // The auth method's own code, not the store's wrapper around it.
+        Err(gait_state::auth::AuthError::Source(error)) => {
+            Some(Err(coded_error::into_anyhow(error)))
+        }
         Err(error) => Some(Err(coded_error::into_anyhow(error))),
     };
     let credential = match credential {

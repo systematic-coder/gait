@@ -698,6 +698,11 @@ fn durable_turn_result(
         .collect();
     let ended_ms = now_ms();
     let raw = DraftOutcome::try_from(draft.outcome).unwrap_or(DraftOutcome::Failed);
+    // A code a client acts on survives a reported failure.
+    let client_code = draft
+        .error_code
+        .clone()
+        .filter(|code| crate::provider::error_kind(code).is_some());
     let outcome = if brain_failed {
         pb::turn_result::Outcome::Failed(pb::TurnFailed {
             reason: if draft.failure_reason.is_empty() {
@@ -706,8 +711,8 @@ fn durable_turn_result(
                 draft.failure_reason.clone()
             },
             message: draft.message.clone(),
-            error_code: draft.error_code.clone(),
-            error_class: draft.error_class.clone(),
+            error_code: client_code.clone(),
+            error_class: client_code.and(draft.error_class.clone()),
         })
     } else {
         match raw {

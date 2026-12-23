@@ -489,7 +489,8 @@ fn a_turn_flag_error_is_usage_exit_2_with_a_json_line() {
 /// The turn runs on a blocking thread of the runtime; with tokio's default 2 MiB
 /// stack the debug build overflowed it as soon as the brain was launched. The
 /// default inference has no provider credentials here (empty HOME, cleared
-/// environment), so the brain fails cleanly after launch: exit 69, never a signal.
+/// environment), so the brain fails cleanly after launch: exit 65 (a missing key),
+/// never a signal.
 #[test]
 fn a_turn_that_launches_the_brain_does_not_overflow_the_stack() {
     let (dir, cwd) = workspace();
@@ -510,7 +511,7 @@ fn a_turn_that_launches_the_brain_does_not_overflow_the_stack() {
         .unwrap();
     assert_eq!(
         out.status.code(),
-        Some(69),
+        Some(65),
         "no exit code (a signal?): {}",
         stderr(&out)
     );
