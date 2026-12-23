@@ -76,11 +76,10 @@ impl ErrorBody {
         &self.raw
     }
 
-    /// The limit the provider's own error code names, if it names one.
-    fn limit(&self) -> Option<Refusal> {
+    /// The refusal the provider's own error code or type names, if it does.
+    fn named_refusal(&self) -> Option<Refusal> {
         let value: Value = serde_json::from_str(&self.raw).unwrap_or(Value::Null);
         Refusal::in_error(value.get("error").unwrap_or(&value))
-            .filter(|refusal| *refusal == Refusal::RateLimit)
     }
 
     /// Replaces the summary with `message`, cut to at most 1024 bytes the
@@ -216,7 +215,8 @@ pub enum TimeoutPhase {
 }
 
 /// Class of a provider error. The retry decision is `ProviderError::is_retryable`
-/// and is the only classification input: Transient exactly when it is true.
+/// and is the classification input: Transient exactly when it is true, except
+/// for a refusal, whose class is the refusal's own ([`Refusal::class`]).
 /// Other 4xx responses are the request's fault (Logical); the rest are ours or
 /// the upstream's (Infrastructure).
 fn provider_class(e: &ProviderError) -> ErrorClass {
@@ -245,7 +245,17 @@ impl Refusal {
         }
     }
 
-    /// A provider's error code or type name.
+    /// The class of this failure, however the provider reported it.
+    fn class(self) -> ErrorClass {
+        match self {
+            Refusal::Authentication => ErrorClass::Logical,
+            Refusal::RateLimit => ErrorClass::Transient,
+        }
+    }
+
+    /// A provider's error code or type name. Only names that a new login or a
+    /// wait can fix are listed: `permission_error`, eligibility, model access,
+    /// region and moderation codes are not.
     pub(crate) fn for_code(code: &str) -> Option<Self> {
         match code {
             "rate_limit_exceeded"
@@ -254,7 +264,6 @@ impl Refusal {
             | "usage_limit_reached"
             | "subscription_sharing_usage_limit_exceeded" => Some(Refusal::RateLimit),
             "authentication_error"
-            | "permission_error"
             | "invalid_api_key"
             | "token_expired"
             | "invalid_token"
@@ -265,7 +274,7 @@ impl Refusal {
 
     fn for_status(status: u64) -> Option<Self> {
         match status {
-            401 | 403 => Some(Refusal::Authentication),
+            401 => Some(Refusal::Authentication),
             429 => Some(Refusal::RateLimit),
             _ => None,
         }
@@ -297,7 +306,9 @@ pub fn error_kind(code: &str) -> Option<&'static str> {
         | "gait.provider.factory.missing_subscription"
         | "gait.auth.missing_api_key"
         | "gait.auth.login_required"
-        | "gait.auth.expired" => Some("authentication_failed"),
+        | "gait.auth.login_rejected"
+        | "gait.auth.expired"
+        | "gait.auth_store.external_credential_missing" => Some("authentication_failed"),
         "gait.provider.rate_limit" => Some("rate_limit"),
         _ => None,
     }
@@ -360,6 +371,9 @@ impl coded_error::CodedError for ProviderError {
     }
 
     fn class(&self) -> ErrorClass {
+        if let Some(refusal) = self.refusal() {
+            return refusal.class();
+        }
         match self {
             ProviderError::Auth(inner) => coded_error::CodedError::class(inner),
             _ => provider_class(self),
@@ -395,12 +409,16 @@ impl ProviderError {
     ];
 
     /// Whether the provider refused the credential or a limit. The provider's
-    /// limit code wins over the status, which is otherwise what decides.
+    /// limit code wins over the status. A 403 says the caller is known and not
+    /// allowed, so it asks for a new login only when the error names the
+    /// credential.
     pub fn refusal(&self) -> Option<Refusal> {
         match self {
-            ProviderError::Http { status, body, .. } => body
-                .limit()
-                .or_else(|| Refusal::for_status(u64::from(*status))),
+            ProviderError::Http { status, body, .. } => match (body.named_refusal(), *status) {
+                (Some(Refusal::RateLimit), _) => Some(Refusal::RateLimit),
+                (Some(Refusal::Authentication), 403) => Some(Refusal::Authentication),
+                (_, status) => Refusal::for_status(u64::from(status)),
+            },
             ProviderError::Refused { refusal, .. } => Some(*refusal),
             _ => None,
         }

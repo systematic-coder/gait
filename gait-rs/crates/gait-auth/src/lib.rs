@@ -140,6 +140,12 @@ pub enum AuthError {
     #[error("authentication requires login again: {0}")]
     #[coded(code = "login_required", class = Logical)]
     LoginRequired(String),
+    /// The token service refused this login, so only a new one helps. Unlike
+    /// `LoginRequired` the stored tokens are kept: the answer does not prove
+    /// they are spent.
+    #[error("authentication requires login again: {0}")]
+    #[coded(code = "login_rejected", class = Logical)]
+    LoginRejected(String),
     /// The stored credential's lifetime ended; the message names the login
     /// command that issues a new one.
     #[error("{0}")]
@@ -378,6 +384,11 @@ mod tests {
             (
                 AuthError::LoginRequired("m".into()),
                 "gait.auth.login_required",
+                ErrorClass::Logical,
+            ),
+            (
+                AuthError::LoginRejected("m".into()),
+                "gait.auth.login_rejected",
                 ErrorClass::Logical,
             ),
             (

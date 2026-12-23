@@ -94,7 +94,8 @@ fn source_class(err: &AuthError) -> coded_error::ErrorClass {
             | gait_auth::AuthError::MissingApiKey
             | gait_auth::AuthError::UnsupportedCompletion(_)
             | gait_auth::AuthError::IncompatibleCredential(_)
-            | gait_auth::AuthError::LoginRequired(_),
+            | gait_auth::AuthError::LoginRequired(_)
+            | gait_auth::AuthError::LoginRejected(_),
         ) => ErrorClass::Logical,
         _ => ErrorClass::Unknown,
     }

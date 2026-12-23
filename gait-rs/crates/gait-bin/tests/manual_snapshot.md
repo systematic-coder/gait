@@ -408,9 +408,10 @@ A failed `session/prompt` over ACP (`gait acp`) answers with a JSON-RPC error wh
 holds `code` and `class`. When gait knows why the provider turned the request away,
 `data.errorKind` says so:
 
-- `authentication_failed`: the provider answered 401 or 403 or reported an authentication
-  error, or there is no usable credential (no API key, not signed in, an expired or refused
-  login).
+- `authentication_failed`: the provider answered 401 or reported a credential error, or
+  there is no usable credential (no API key, not signed in, an expired or refused login,
+  a linked CLI without one). A 403 counts only when its error code or type names the
+  credential: a new login does not fix an account, plan, model, region or content refusal.
 - `rate_limit`: the provider answered 429 or reported its own limit code.
 
 Any other failure has no `errorKind`. A failure with one answers with JSON-RPC code

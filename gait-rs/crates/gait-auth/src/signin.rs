@@ -425,10 +425,13 @@ fn classify_oauth_error(status: u16, body: &str) -> AuthError {
         _ if status >= 500 || status == 429 => {
             AuthError::Retryable("temporary token service failure".into())
         }
-        Some("invalid_client") => AuthError::Other(
+        Some("invalid_client") => AuthError::LoginRejected(
             "registration rejected; run `gait auth logout --id openai-signin --forget` and log in again"
                 .into(),
         ),
+        _ if matches!(status, 401 | 403) => AuthError::LoginRejected(format!(
+            "token service refused the login (HTTP {status}); run `gait auth login --id openai-signin`"
+        )),
         Some(_) | None => AuthError::Other("token exchange failed".into()),
     }
 }
@@ -854,7 +857,7 @@ impl AuthMethod for ChatGptSignIn {
                     provider,
                     &credential(&secret, stored.account_label.clone(), None),
                 );
-                return Err(AuthError::Other(format!(
+                return Err(AuthError::LoginRequired(format!(
                     "could not save refreshed credentials; re-login is required ({write_error})"
                 )));
             }

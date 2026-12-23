@@ -549,11 +549,12 @@ pub async fn run_brain(config: BrainConfig, gait_dir: PathBuf, codebase_path: Pa
 fn uncompleted_turn(
     error: &anyhow::Error,
 ) -> Option<crate::proto::gait::sandbox::v1::FinalizedTurn> {
+    // Coded pre-request failures name providers and variables, never a secret.
     let facts = coded_error::from_anyhow(error)?.facts();
     Some(crate::proto::gait::sandbox::v1::FinalizedTurn {
         outcome: crate::proto::gait::sandbox::v1::FinalizedTurnOutcome::Failed as i32,
         failure_reason: "aborted".into(),
-        message: "brain exited without a finalized turn".into(),
+        message: error.to_string(),
         error_code: Some(facts.code.to_owned()),
         error_class: Some(facts.class.as_str().to_owned()),
         ..Default::default()
