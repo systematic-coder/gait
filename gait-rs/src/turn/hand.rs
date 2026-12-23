@@ -83,9 +83,9 @@ fn respond_and_become(outcome: hand_response::Outcome, detached: Detached) -> ! 
     std::process::exit(DETACHED_EXEC_FAILED_EXIT);
 }
 
-fn err_outcome(msg: impl Into<String>) -> hand_response::Outcome {
+fn err_outcome(msg: impl std::fmt::Display) -> hand_response::Outcome {
     hand_response::Outcome::Error(HandError {
-        message: msg.into(),
+        message: msg.to_string(),
     })
 }
 
@@ -694,6 +694,27 @@ fn open_new_log(path: &Path) -> std::io::Result<File> {
     options.open(path)
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("cannot create the log {}: {source}", path.display())]
+struct DetachedLogError {
+    path: PathBuf,
+    #[source]
+    source: std::io::Error,
+}
+
+/// The log at `path`, opened once for each of the command's two streams and the
+/// hand's own use.
+fn open_log_streams(
+    path: &Path,
+) -> Result<(std::fs::File, std::fs::File, std::fs::File), DetachedLogError> {
+    open_new_log(path)
+        .and_then(|log| Ok((log.try_clone()?, log.try_clone()?, log)))
+        .map_err(|source| DetachedLogError {
+            path: path.to_path_buf(),
+            source,
+        })
+}
+
 /// Seal this process for a detached shell command and prepare what it becomes.
 /// Anything that stops short of that is the response, and nothing runs.
 fn become_detached(
@@ -720,13 +741,9 @@ fn become_detached(
         Ok(cwd) => cwd,
         Err(e) => return err_outcome(e).into(),
     };
-    let opened =
-        open_new_log(log_path).and_then(|log| Ok((log.try_clone()?, log.try_clone()?, log)));
-    let (stdout, stderr, log) = match opened {
+    let (stdout, stderr, log) = match open_log_streams(log_path) {
         Ok(files) => files,
-        Err(e) => {
-            return err_outcome(format!("cannot create the log {}: {e}", log_path.display())).into()
-        }
+        Err(e) => return err_outcome(e).into(),
     };
     if config.seal {
         precreate_write_allows(&config.gait_dir, &config.session);
@@ -875,12 +892,6 @@ fn precreate_write_allows(gait_dir: &Path, session: &str) {
 )]
 struct SandboxRequired {
     reason: String,
-}
-
-impl From<SandboxRequired> for String {
-    fn from(required: SandboxRequired) -> String {
-        required.to_string()
-    }
 }
 
 /// Settle the seal outcome against `require`: a seal that is `Unavailable`, or

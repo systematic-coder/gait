@@ -14,6 +14,13 @@ use crate::types::OutputCaptureMode;
 
 use super::{detached, error_feedback};
 
+/// Remove a call's jail directory. The call's result stands if this fails.
+fn remove_jail(jail: &Path) {
+    if let Err(e) = std::fs::remove_dir_all(jail) {
+        crate::err_line!("[gait] remove the tool jail {}: {e}", jail.display());
+    }
+}
+
 /// Why a hand's identity deny list could not be built (fail closed).
 #[derive(Debug, coded_error::CodedError)]
 #[coded(namespace = "gait.hand")]
@@ -422,7 +429,7 @@ pub async fn run_tool_as_spine(
     let session_outputs = match grant_session_runtime_paths(&mut scope, gait_dir, session_id) {
         Ok(path) => path,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback(
                 &format!("failed to prepare session outputs: {error}"),
                 caller,
@@ -438,7 +445,7 @@ pub async fn run_tool_as_spine(
     {
         Ok(capture) => capture,
         Err(error) => {
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback(&format!("failed to prepare tool output: {error}"), caller);
         }
     };
@@ -448,7 +455,7 @@ pub async fn run_tool_as_spine(
         capture.path(),
         &session_outputs,
     ) {
-        let _ = std::fs::remove_dir_all(&jail);
+        remove_jail(&jail);
         return error_feedback(
             &format!("failed to grant tool output target: {error}"),
             caller,
@@ -464,7 +471,7 @@ pub async fn run_tool_as_spine(
         let path = match crate::session::live::make_shell_tmp_dir(session_id, &invocation_id) {
             Ok(path) => path,
             Err(error) => {
-                let _ = std::fs::remove_dir_all(&jail);
+                remove_jail(&jail);
                 return error_feedback(
                     &format!("failed to prepare shell process output: {error}"),
                     caller,
@@ -571,7 +578,7 @@ pub async fn run_tool_as_spine(
                 let unlocked = crate::session::retrace::active_unlock_state(&events)
                     .grants(&crate::turn::unlock_key(codebase, path), dimension);
                 if !unlocked {
-                    let _ = std::fs::remove_dir_all(&jail);
+                    remove_jail(&jail);
                     return error_feedback(
                         &format!(
                             "delegated {} out of scope: {}",
@@ -589,7 +596,7 @@ pub async fn run_tool_as_spine(
                 content, // Some(buffer) | None(new file)
             }),
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&jail); // FAIL-READ must not leak the jail
+                remove_jail(&jail); // FAIL-READ must not leak the jail
                 return error_feedback(&format!("fs delegate read failed: {e}"), caller);
             }
         }
@@ -623,7 +630,7 @@ pub async fn run_tool_as_spine(
         && detached::asks_detached(impulse_with_scope.args.as_ref())
     {
         let Some(tmpdir) = shell_process_dir.as_deref() else {
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback("a detached command has no temp directory", caller);
         };
         let started = detached::start(
@@ -642,10 +649,10 @@ pub async fn run_tool_as_spine(
             group.as_ref(),
         )
         .await;
-        let _ = std::fs::remove_dir_all(&jail);
+        remove_jail(&jail);
         let started = match started {
             Ok(started) => started,
-            Err(message) => return error_feedback(&message, caller),
+            Err(refused) => return error_feedback(refused, caller),
         };
         let mut feedback = started.feedback;
         feedback.result = super::feedback_result(
@@ -712,7 +719,7 @@ pub async fn run_tool_as_spine(
         crate::launch::with_trace_env(&mut std_cmd);
         // Enroll hand into the cascade group (joins brain's process group).
         if let Err(e) = group.configure_enrolled(&mut std_cmd) {
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback(&format!("failed to configure hand enrollment: {e}"), caller);
         }
         // A stop that saw nothing to kill must not be followed by a new process.
@@ -747,7 +754,7 @@ pub async fn run_tool_as_spine(
                 c
             }
             Err(e) => {
-                let _ = std::fs::remove_dir_all(&jail);
+                remove_jail(&jail);
                 return error_feedback(&format!("failed to spawn __run-tool: {e}"), caller);
             }
         }
@@ -758,7 +765,7 @@ pub async fn run_tool_as_spine(
         let mut stdin = match child.stdin.take() {
             Some(s) => s,
             None => {
-                let _ = std::fs::remove_dir_all(&jail);
+                remove_jail(&jail);
                 return error_feedback("no stdin on __run-tool", caller);
             }
         };
@@ -770,7 +777,7 @@ pub async fn run_tool_as_spine(
                 |_| "exit status unavailable".to_owned(),
                 |o| hand_exit_detail(&o),
             );
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback(&format!("write impulse failed: {e}; hand {died}"), caller);
         }
     }
@@ -779,7 +786,7 @@ pub async fn run_tool_as_spine(
     let out = match child.wait_with_output().await {
         Ok(o) => o,
         Err(e) => {
-            let _ = std::fs::remove_dir_all(&jail);
+            remove_jail(&jail);
             return error_feedback(&format!("wait_with_output failed: {e}"), caller);
         }
     };
@@ -809,7 +816,7 @@ pub async fn run_tool_as_spine(
         &exit_detail,
     );
     diag.debug(&rec.to_json_line());
-    let _ = std::fs::remove_dir_all(&jail);
+    remove_jail(&jail);
 
     // The hand always writes a HandResponse on stdout. Decode it regardless of
     // exit code; only fall back to exit-code/stderr if stdout is missing/garbled

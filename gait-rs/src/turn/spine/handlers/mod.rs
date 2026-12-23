@@ -66,7 +66,7 @@ pub(super) fn feedback_result(value: serde_json::Value) -> Feedback {
 }
 
 /// Every failed spine answer is built here, so the caller decides the mark.
-pub fn error_feedback(msg: &str, caller: OutputPresentation) -> Feedback {
+pub fn error_feedback(msg: impl std::fmt::Display, caller: OutputPresentation) -> Feedback {
     Feedback {
         result: Some(pbjson_types::Value {
             kind: Some(pbjson_types::value::Kind::StringValue(msg.to_string())),

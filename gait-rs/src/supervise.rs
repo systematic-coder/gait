@@ -17,7 +17,7 @@ use prost::Message as _;
 use crate::git::Repos;
 use crate::launch::SuperviseArgs;
 use crate::proto::gait::log::v1 as pb;
-use crate::session::completion::{deliver_notice, NotifyOutcome};
+use crate::session::completion::{deliver_notice, NotifyError, NotifyOutcome};
 use crate::session::process_machine::State;
 use crate::session::processes::{self, NotifiedOutcome};
 use crate::session::supervise_dir::{
@@ -85,7 +85,9 @@ pub fn run_supervisor(args: &SuperviseArgs) -> i32 {
 /// command runs. A caller that is gone changes nothing.
 fn reply(line: &serde_json::Value) {
     let mut stdout = std::io::stdout();
-    let _ = writeln!(stdout, "{line}").and_then(|()| stdout.flush());
+    if let Err(e) = writeln!(stdout, "{line}").and_then(|()| stdout.flush()) {
+        crate::err_line!("[gait] supervise: reply to the caller: {e}");
+    }
     if let Ok(null) = std::fs::OpenOptions::new().write(true).open("/dev/null") {
         // SAFETY: both descriptors are open; stdout now refers to /dev/null.
         unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&null), libc::STDOUT_FILENO) };
@@ -127,7 +129,9 @@ fn start(args: &SuperviseArgs, exe: &Path, run_dir: &Path) -> anyhow::Result<Run
     if let Err(e) = processes::append_start(&args.gait_dir, &record) {
         // Its stdin ends with no request, so it runs nothing.
         drop(hand.stdin.take());
-        let _ = hand.wait_with_output();
+        if let Err(wait) = hand.wait_with_output() {
+            crate::err_line!("[gait] supervise: wait for the unused hand: {wait}");
+        }
         return Err(e.into());
     }
     let mut run = Run { hand, record };
@@ -188,11 +192,15 @@ fn answer(hand: &mut Child, impulse: &[u8], run_dir: &Path) -> anyhow::Result<()
     };
     let errors = std::thread::spawn(move || {
         let mut errors = Vec::new();
-        let _ = stderr.read_to_end(&mut errors);
+        if let Err(e) = stderr.read_to_end(&mut errors) {
+            crate::err_line!("[gait] supervise: read the hand's errors: {e}");
+        }
         errors
     });
     // A hand that died early shows as a missing response.
-    let _ = stdin.write_all(impulse);
+    if let Err(e) = stdin.write_all(impulse) {
+        crate::err_line!("[gait] supervise: send the hand its request: {e}");
+    }
     drop(stdin);
     // Both pipes end when the hand becomes the command or exits.
     let mut response = Vec::new();
@@ -320,7 +328,7 @@ fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str) {
     loop {
         // The identity is loaded at each try, so one that is back is used.
         let outcome = with_signer(|signer| deliver_notice(gait_dir, &repos, id, signer))
-            .unwrap_or_else(|e| NotifyOutcome::Failed(format!("load the identity: {e:#}")));
+            .unwrap_or_else(|e| NotifyOutcome::Failed(NotifyError::LoadIdentity(e)));
         match outcome {
             NotifyOutcome::Woke(wake) => return crate::launch::spawn_wake_with(exe, &wake),
             NotifyOutcome::ParentBusy => {}

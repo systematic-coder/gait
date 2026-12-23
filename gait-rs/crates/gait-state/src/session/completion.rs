@@ -49,9 +49,62 @@ pub struct Completion {
     pub idempotency_key: String,
 }
 
+/// Why a notice was not sent. None of these says anything about the parent, so
+/// the delivery can be tried again.
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.state.notify")]
+pub enum NotifyError {
+    #[error("no agent identity configured")]
+    #[coded(code = "no_identity", class = Logical)]
+    NoIdentity,
+    #[error("load the identity: {0:#}")]
+    #[coded(code = "identity_load_failed", class = Infrastructure)]
+    LoadIdentity(#[source] anyhow::Error),
+    #[error("read the process registry: {0}")]
+    #[coded(code = "registry_read_failed", class = Infrastructure)]
+    ReadRegistry(#[source] std::io::Error),
+    #[error("no process {id} in the registry")]
+    #[coded(code = "unknown_process", class = Logical)]
+    UnknownProcess { id: String },
+    #[error("process {id} has not ended")]
+    #[coded(code = "process_not_ended", class = Logical)]
+    NotEnded { id: String },
+    #[error("record the notice for {id}: {source}")]
+    #[coded(code = "notice_record_failed", class = Infrastructure)]
+    RecordNotice {
+        id: String,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("lock the parent session: {0}")]
+    #[coded(code = "parent_lock_failed", class = Infrastructure)]
+    LockParent(#[source] anyhow::Error),
+    #[error("create {}: {source}", path.display())]
+    #[coded(code = "session_dir_failed", class = Infrastructure)]
+    CreateDir {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("read {}: {source}", path.display())]
+    #[coded(code = "parent_log_read_failed", class = Infrastructure)]
+    ReadLog {
+        path: PathBuf,
+        #[source]
+        source: anyhow::Error,
+    },
+    #[error("append to {}: {source}", path.display())]
+    #[coded(code = "parent_log_append_failed", class = Infrastructure)]
+    Append {
+        path: PathBuf,
+        #[source]
+        source: anyhow::Error,
+    },
+}
+
 /// The outcome of `notify_parent`. Tells the caller what actually happened
 /// so it can decide whether to log a warning (e.g. busy parent) or proceed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum NotifyOutcome {
     /// Idle parent → event written + commit done; the caller should spawn the
     /// wake using the carried [`WakeRequest`] (the engine builds the
@@ -63,7 +116,7 @@ pub enum NotifyOutcome {
     NoParent,
     /// Nothing was written, for a reason that says nothing about the parent:
     /// no identity to sign with, an I/O error, a failed append. Try again.
-    Failed(String),
+    Failed(NotifyError),
     /// The completion has already been surfaced for this parent (dedup hit);
     /// no write, no wake — caller may treat as success.
     AlreadySurfaced,
@@ -105,7 +158,7 @@ pub fn notify_parent(
     now: &dyn Fn() -> i64,
 ) -> NotifyOutcome {
     let Some(ctx) = ctx else {
-        return NotifyOutcome::Failed("no agent identity configured".into());
+        return NotifyOutcome::Failed(NotifyError::NoIdentity);
     };
     notify(gait_dir, repos, parent_session, c, Some((ctx, now)))
 }
@@ -140,19 +193,19 @@ pub fn deliver_notice(
 ) -> NotifyOutcome {
     let runs = match processes::state_of(gait_dir) {
         Ok(runs) => runs,
-        Err(e) => return NotifyOutcome::Failed(format!("read the process registry: {e}")),
+        Err(e) => return NotifyOutcome::Failed(NotifyError::ReadRegistry(e)),
     };
     let Some((rec, state, exit)) = runs
         .into_iter()
         .rev()
         .find(|run| processes::process_id(&run.0.name, run.0.started_at) == id)
     else {
-        return NotifyOutcome::Failed(format!("no process {id} in the registry"));
+        return NotifyOutcome::Failed(NotifyError::UnknownProcess { id: id.to_owned() });
     };
     let exit = match (state, exit) {
         (State::Closed(_), _) => return NotifyOutcome::AlreadySurfaced,
         (State::Ended(_), Some(exit)) => exit,
-        _ => return NotifyOutcome::Failed(format!("process {id} has not ended")),
+        _ => return NotifyOutcome::Failed(NotifyError::NotEnded { id: id.to_owned() }),
     };
     let outcome = if rec.session.is_empty() {
         NotifyOutcome::NoParent
@@ -165,8 +218,11 @@ pub fn deliver_notice(
         NotifyOutcome::NoParent => NotifiedOutcome::NoParent,
         NotifyOutcome::ParentBusy | NotifyOutcome::Failed(_) => return outcome,
     };
-    if let Err(e) = processes::append_notified(gait_dir, id, noted) {
-        let why = format!("record the notice for {id}: {e}");
+    if let Err(source) = processes::append_notified(gait_dir, id, noted) {
+        let why = NotifyError::RecordNotice {
+            id: id.to_owned(),
+            source,
+        };
         // The notice is written, so the wake must still happen; the next
         // delivery finds it in the log and records it.
         if !matches!(outcome, NotifyOutcome::Woke(_)) {
@@ -209,7 +265,7 @@ pub(crate) fn notify(
         Err(e) => {
             return match e.downcast_ref::<std::io::Error>() {
                 Some(io) if io.kind() == std::io::ErrorKind::NotFound => NotifyOutcome::NoParent,
-                _ => NotifyOutcome::Failed(format!("lock the parent session: {e}")),
+                _ => NotifyOutcome::Failed(NotifyError::LockParent(e)),
             }
         }
     };
@@ -222,14 +278,22 @@ pub(crate) fn notify(
     // opens the file directly with no create_dir_all of its own (see
     // gait-proto's write_to_transcript). Ensure it exists before appending.
     if let Some(parent) = tx_path.parent() {
-        if let Err(e) = std::fs::create_dir_all(parent) {
-            return NotifyOutcome::Failed(format!("create {}: {e}", parent.display()));
+        if let Err(source) = std::fs::create_dir_all(parent) {
+            return NotifyOutcome::Failed(NotifyError::CreateDir {
+                path: parent.to_path_buf(),
+                source,
+            });
         }
     }
     match surfaced() {
         Ok(true) => return NotifyOutcome::AlreadySurfaced,
         Ok(false) => {}
-        Err(e) => return NotifyOutcome::Failed(format!("read {}: {e}", tx_path.display())),
+        Err(source) => {
+            return NotifyOutcome::Failed(NotifyError::ReadLog {
+                path: tx_path,
+                source,
+            })
+        }
     }
     // Append the *_update event + commit. We hold the lock, so writing
     // directly via `wire::append` is the legal path (NOT SessionLog::open,
@@ -244,8 +308,11 @@ pub(crate) fn notify(
         .map(|_| ()),
         None => crate::proto::wire::append(&tx_path, c.body()).map(|_| ()),
     };
-    if let Err(e) = appended {
-        return NotifyOutcome::Failed(format!("append to {}: {e}", tx_path.display()));
+    if let Err(source) = appended {
+        return NotifyOutcome::Failed(NotifyError::Append {
+            path: tx_path,
+            source,
+        });
     }
     let (subagent_session, status) = {
         use crate::proto::gait::log::v1::{event, payload, AgentStatus};
@@ -309,6 +376,11 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_secs() as i64
+    }
+
+    #[test]
+    fn notify_error_codes_are_unique() {
+        coded_error::check_codes("gait.state.notify.", &[NotifyError::ALL_CODES]).unwrap();
     }
 
     #[test]
@@ -646,7 +718,10 @@ mod tests {
         ))
         .unwrap();
         let second = notify(gd.path(), &repos, "sseen", &c, None);
-        assert_eq!(second, NotifyOutcome::AlreadySurfaced);
+        assert!(
+            matches!(second, NotifyOutcome::AlreadySurfaced),
+            "got {second:?}"
+        );
     }
 
     #[test]
@@ -688,7 +763,10 @@ mod tests {
         let sent = deliver_notice(gd.path(), &repos, "build@7", signer);
         assert!(matches!(sent, NotifyOutcome::Woke(_)), "got {sent:?}");
         let again = deliver_notice(gd.path(), &repos, "build@7", signer);
-        assert_eq!(again, NotifyOutcome::AlreadySurfaced);
+        assert!(
+            matches!(again, NotifyOutcome::AlreadySurfaced),
+            "got {again:?}"
+        );
 
         let events =
             crate::proto::wire::read_events(&crate::session::live::log_path(gd.path(), "sdel"))

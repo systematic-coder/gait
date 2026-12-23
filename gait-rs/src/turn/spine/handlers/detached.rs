@@ -11,9 +11,10 @@ use prost::Message as _;
 use crate::proto::gait::sandbox::v1::{Feedback, Impulse};
 use crate::sandbox::SandboxScope;
 use crate::session::supervise_dir::{
-    supervise_dir, validate_process_name, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE,
-    RESPONSE_FILE, SUPERVISOR_ERR_FILE,
+    supervise_dir, validate_process_name, NameError, SuperviseRequest, IMPULSE_FILE, LOG_FILE,
+    REQUEST_FILE, RESPONSE_FILE, SUPERVISOR_ERR_FILE,
 };
+use crate::tools::shell::CwdError;
 use gait_proto::gait::sandbox::v1::{hand_response, HandResponse};
 
 /// A decided detached call, with everything the spine would have given a
@@ -58,13 +59,65 @@ pub(super) struct Started {
     pub message: String,
 }
 
-/// Start the command. `Err` is the text the model sees; nothing runs then.
+/// Why a detached command was not started. The model sees the message.
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.detached")]
+pub(super) enum DetachedError {
+    #[error("a detached shell call needs `cmd`")]
+    #[coded(code = "missing_cmd", class = Logical)]
+    MissingCmd,
+    #[error("{0}")]
+    #[coded(code = "bad_name", class = Logical)]
+    Name(#[from] NameError),
+    #[error("cannot resolve {}: {source}", path.display())]
+    #[coded(code = "path_unresolved", class = Infrastructure)]
+    Resolve {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("cannot read the process registry: {0}")]
+    #[coded(code = "registry_read_failed", class = Infrastructure)]
+    ReadRegistry(#[source] std::io::Error),
+    #[error("process '{name}' is already registered")]
+    #[coded(code = "name_taken", class = Logical)]
+    NameTaken { name: String },
+    #[error("{0}")]
+    #[coded(code = "bad_cwd", class = Logical)]
+    Cwd(#[from] CwdError),
+    #[error("failed to write the process request: {0}")]
+    #[coded(code = "request_write_failed", class = Infrastructure)]
+    WriteRequest(#[source] std::io::Error),
+    #[error("{}", super::STOPPING_MESSAGE)]
+    #[coded(code = "run_stopping", class = Logical)]
+    Stopping,
+    #[error("failed to start the supervisor: {0}")]
+    #[coded(code = "supervisor_spawn_failed", class = Infrastructure)]
+    Spawn(#[source] std::io::Error),
+    #[error("no stdout on the supervisor")]
+    #[coded(code = "supervisor_no_stdout", class = Infrastructure)]
+    NoStdout,
+    #[error("read the supervisor's reply: {0}")]
+    #[coded(code = "reply_task_failed", class = Infrastructure)]
+    ReplyTask(#[source] tokio::task::JoinError),
+    #[error("read the supervisor's reply: {0}")]
+    #[coded(code = "reply_read_failed", class = Infrastructure)]
+    ReplyRead(#[source] std::io::Error),
+    #[error("the supervisor gave no reply: {errors}")]
+    #[coded(code = "no_reply", class = Infrastructure)]
+    NoReply { errors: String },
+    #[error("failed to start process {name}: {reason}")]
+    #[coded(code = "start_failed", class = Infrastructure)]
+    StartFailed { name: String, reason: String },
+}
+
+/// Start the command. Nothing runs on an `Err`.
 /// `stop_requested` is asked just before the supervisor is started.
 pub(super) async fn start(
     call: DetachedCall<'_>,
     group: &dyn crate::process::Containment,
-) -> Result<Started, String> {
-    let cmd = string_arg(call.impulse, "cmd").ok_or("a detached shell call needs `cmd`")?;
+) -> Result<Started, DetachedError> {
+    let cmd = string_arg(call.impulse, "cmd").ok_or(DetachedError::MissingCmd)?;
     let name = match string_arg(call.impulse, "name") {
         Some(name) => name.to_owned(),
         None => {
@@ -72,13 +125,13 @@ pub(super) async fn start(
             format!("process-{}", &id[..8])
         }
     };
-    validate_process_name(&name).map_err(|e| e.to_string())?;
+    validate_process_name(&name)?;
     let gait_dir = absolute(call.gait_dir)?;
     let codebase = absolute(call.codebase)?;
-    let active = crate::session::processes::active(&gait_dir)
-        .map_err(|e| format!("cannot read the process registry: {e}"))?;
+    let active =
+        crate::session::processes::active(&gait_dir).map_err(DetachedError::ReadRegistry)?;
     if active.iter().any(|record| record.name == name) {
-        return Err(format!("process '{name}' is already registered"));
+        return Err(DetachedError::NameTaken { name });
     }
     // The hand records the directory it runs in; this one only fills the record.
     let cwd = crate::tools::shell::resolve_cwd(
@@ -109,7 +162,7 @@ pub(super) async fn start(
         std::fs::write(run_dir.join(REQUEST_FILE), serde_json::to_vec(&request)?)?;
         std::fs::File::create(run_dir.join(SUPERVISOR_ERR_FILE))
     };
-    let errors = write().map_err(|e| format!("failed to write the process request: {e}"))?;
+    let errors = write().map_err(DetachedError::WriteRequest)?;
 
     let argv = crate::launch::SuperviseLaunch {
         gait_dir: gait_dir.clone(),
@@ -128,22 +181,24 @@ pub(super) async fn start(
         .stdout(Stdio::piped())
         .stderr(errors);
     if group.stop_requested() {
-        return Err(super::STOPPING_MESSAGE.to_owned());
+        return Err(DetachedError::Stopping);
     }
     let (child, _) = group
         .spawn_detached(supervisor)
-        .map_err(|e| format!("failed to start the supervisor: {e}"))?;
+        .map_err(DetachedError::Spawn)?;
     let line = read_reply(child).await?;
     let reply: serde_json::Value = serde_json::from_str(&line).map_err(|_| {
         let errors = std::fs::read_to_string(run_dir.join(SUPERVISOR_ERR_FILE)).unwrap_or_default();
-        format!("the supervisor gave no reply: {}", errors.trim())
+        DetachedError::NoReply {
+            errors: errors.trim().to_owned(),
+        }
     })?;
     let Some(pid) = reply.get("pid").and_then(serde_json::Value::as_i64) else {
         let error = reply.get("error").and_then(serde_json::Value::as_str);
-        return Err(format!(
-            "failed to start process {name}: {}",
-            error.unwrap_or("unknown error")
-        ));
+        return Err(DetachedError::StartFailed {
+            name,
+            reason: error.unwrap_or("unknown error").to_owned(),
+        });
     };
 
     let log = run_dir.join(LOG_FILE);
@@ -164,14 +219,17 @@ pub(super) async fn start(
     Ok(Started { feedback, message })
 }
 
-fn absolute(path: &Path) -> Result<PathBuf, String> {
-    std::path::absolute(path).map_err(|e| format!("cannot resolve {}: {e}", path.display()))
+fn absolute(path: &Path) -> Result<PathBuf, DetachedError> {
+    std::path::absolute(path).map_err(|source| DetachedError::Resolve {
+        path: path.to_path_buf(),
+        source,
+    })
 }
 
 /// The supervisor's one line. It goes on running; a thread reaps it if it ends
 /// while this process is still here.
-async fn read_reply(mut child: std::process::Child) -> Result<String, String> {
-    let stdout = child.stdout.take().ok_or("no stdout on the supervisor")?;
+async fn read_reply(mut child: std::process::Child) -> Result<String, DetachedError> {
+    let stdout = child.stdout.take().ok_or(DetachedError::NoStdout)?;
     let line = tokio::task::spawn_blocking(move || {
         let mut line = String::new();
         BufReader::new(stdout).read_line(&mut line).map(|_| line)
@@ -182,6 +240,14 @@ async fn read_reply(mut child: std::process::Child) -> Result<String, String> {
             crate::err_line!("[gait] wait for a supervisor: {e}");
         }
     });
-    line.map_err(|e| format!("read the supervisor's reply: {e}"))?
-        .map_err(|e| format!("read the supervisor's reply: {e}"))
+    line.map_err(DetachedError::ReplyTask)?
+        .map_err(DetachedError::ReplyRead)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn detached_error_codes_are_unique() {
+        coded_error::check_codes("gait.detached.", &[super::DetachedError::ALL_CODES]).unwrap();
+    }
 }

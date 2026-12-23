@@ -158,11 +158,10 @@
 1	src/turn/setup.rs: ratchet.dropped_result: result is discarded
 1	src/turn/spine/brain_exit.rs: ratchet.error_to_string: error formatted as string
 2	src/turn/spine/handlers/agent.rs: ratchet.error_to_string: error formatted as string
-2	src/turn/spine/handlers/mod.rs: ratchet.dropped_result: result is discarded
+1	src/turn/spine/handlers/mod.rs: ratchet.dropped_result: result is discarded
 1	src/turn/spine/handlers/output.rs: ratchet.error_to_string: error converted to string
 2	src/turn/spine/handlers/output.rs: ratchet.error_to_string: error formatted as string
 1	src/turn/spine/handlers/send_message.rs: ratchet.error_to_string: error formatted as string
-13	src/turn/spine/handlers/tool.rs: ratchet.dropped_result: result is discarded
 1	src/turn/spine/handlers/tool.rs: ratchet.error_to_string: error converted to string
 7	src/turn/spine/handlers/tool.rs: ratchet.error_to_string: error formatted as string
 1	src/turn/spine/lifecycle.rs: ratchet.dropped_result: result is discarded

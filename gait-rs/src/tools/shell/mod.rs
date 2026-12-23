@@ -64,6 +64,26 @@ pub fn model_command(cmd: &str, cwd: &Path, command_telemetry: bool) -> std::pro
     command
 }
 
+/// Why a requested `cwd` is refused.
+#[derive(Debug, thiserror::Error, coded_error::CodedError)]
+#[coded(namespace = "gait.shell.cwd")]
+pub(crate) enum CwdError {
+    #[error("cd: no such directory: {requested}")]
+    #[coded(code = "no_such_directory", class = Logical)]
+    NoSuchDirectory { requested: String },
+    #[error("cd: outside sandbox scope: {}", dir.display())]
+    #[coded(code = "outside_scope", class = Logical)]
+    OutsideScope { dir: PathBuf },
+}
+
+impl From<CwdError> for ToolError {
+    fn from(refused: CwdError) -> Self {
+        let error = refused.to_string();
+        let model = serde_json::json!({ "output": error, "exit_code": 1 });
+        ToolError::Failed { model, error }
+    }
+}
+
 /// The directory one shell call runs in. Every call is independent: a relative
 /// `requested` resolves against the codebase `root`, an absolute one is used
 /// as-is, and none IS the root. A requested directory that resolves inside
@@ -73,7 +93,7 @@ pub(crate) fn resolve_cwd(
     requested: Option<&str>,
     scope: Option<&SandboxScope>,
     rec: &dyn crate::types::Rec,
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, CwdError> {
     let Some(req) = requested.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(root.to_path_buf());
     };
@@ -85,7 +105,11 @@ pub(crate) fn resolve_cwd(
     };
     let dir = match std::fs::canonicalize(&target) {
         Ok(dir) if dir.is_dir() => dir,
-        _ => return Err(format!("cd: no such directory: {req}")),
+        _ => {
+            return Err(CwdError::NoSuchDirectory {
+                requested: req.to_owned(),
+            })
+        }
     };
     // canonicalize()+is_dir() only prove the path resolves — they say nothing
     // about the kernel sandbox scope. A path outside scope can still pass
@@ -97,7 +121,7 @@ pub(crate) fn resolve_cwd(
             || scope.readable.iter().any(|r| dir.starts_with(r))
             || scope.writable.iter().any(|w| dir.starts_with(w));
         if !in_scope {
-            return Err(format!("cd: outside sandbox scope: {}", dir.display()));
+            return Err(CwdError::OutsideScope { dir });
         }
     }
     // Audit trail only (published live and kept in the transcript): nothing
@@ -202,11 +226,7 @@ impl Tool for ShellTool {
             params.cwd.as_deref(),
             self.ctx.scope.as_ref(),
             rec,
-        )
-        .map_err(|error| {
-            let model = serde_json::json!({ "output": error, "exit_code": 1 });
-            ToolError::Failed { model, error }
-        })?;
+        )?;
 
         let out_path = if let Some(path) = self.ctx.output_capture.spool_path() {
             path.to_path_buf()

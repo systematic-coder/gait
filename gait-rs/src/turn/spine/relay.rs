@@ -1912,7 +1912,7 @@ mod telemetry_tests {
 
     #[test]
     fn agent_reported_maps_every_notify_outcome() {
-        use crate::session::completion::{NotifyOutcome, WakeRequest};
+        use crate::session::completion::{NotifyError, NotifyOutcome, WakeRequest};
         use gait_events::gait::events::v1::NotifyOutcome as N;
         let cases = [
             (
@@ -1925,7 +1925,10 @@ mod telemetry_tests {
             (NotifyOutcome::ParentBusy, N::Busy),
             (NotifyOutcome::AlreadySurfaced, N::AlreadySurfaced),
             (NotifyOutcome::NoParent, N::NoParent),
-            (NotifyOutcome::Failed("io".into()), N::Unspecified),
+            (
+                NotifyOutcome::Failed(NotifyError::NoIdentity),
+                N::Unspecified,
+            ),
         ];
         for (input, expected) in cases {
             assert_eq!(notify_outcome(input), expected);
@@ -1934,7 +1937,7 @@ mod telemetry_tests {
 
     #[test]
     fn agent_reported_emits_once_and_signed_only_when_an_event_was_written() {
-        use crate::session::completion::{NotifyOutcome, WakeRequest};
+        use crate::session::completion::{NotifyError, NotifyOutcome, WakeRequest};
         use gait_events::gait::events::v1::{AgentReported, NotifyOutcome as N};
         let capture = concord_telemetry::testing::capture_exclusive();
         let cases = [
@@ -1949,7 +1952,11 @@ mod telemetry_tests {
             (NotifyOutcome::ParentBusy, N::Busy, false),
             (NotifyOutcome::AlreadySurfaced, N::AlreadySurfaced, false),
             (NotifyOutcome::NoParent, N::NoParent, false),
-            (NotifyOutcome::Failed("io".into()), N::Unspecified, false),
+            (
+                NotifyOutcome::Failed(NotifyError::NoIdentity),
+                N::Unspecified,
+                false,
+            ),
         ];
         for (index, (outcome, expected, signed)) in cases.into_iter().enumerate() {
             let id = format!("report-test-{}-{index}", std::process::id());
