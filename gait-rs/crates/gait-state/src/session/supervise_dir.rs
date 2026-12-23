@@ -86,7 +86,17 @@ pub fn validate_process_name(name: &str) -> Result<(), NameError> {
 /// Held by the one writer of a process's records; released when dropped or
 /// when its holder dies.
 pub struct ProcessLock {
-    _file: File,
+    file: File,
+}
+
+impl Drop for ProcessLock {
+    /// Closing alone leaves the lock held while a child being started still has
+    /// a copy of the file.
+    fn drop(&mut self) {
+        if let Err(e) = self.file.unlock() {
+            crate::err_line!("[gait] release a process lock: {e}");
+        }
+    }
 }
 
 /// Take the lock of the process directory `dir`; `None` when it is held.
@@ -97,7 +107,7 @@ pub fn try_lock(dir: &Path) -> io::Result<Option<ProcessLock>> {
         .truncate(false)
         .open(dir.join(LOCK_FILE))?;
     match file.try_lock() {
-        Ok(()) => Ok(Some(ProcessLock { _file: file })),
+        Ok(()) => Ok(Some(ProcessLock { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(e)) => Err(e),
     }
@@ -305,6 +315,15 @@ mod tests {
             supervise_dir(Path::new("/g d:x"), "s1", "r1"),
             Path::new("/g d:x/supervise/s1/r1")
         );
+    }
+
+    #[test]
+    fn a_dropped_lock_is_free_while_a_copy_of_its_file_is_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = try_lock(dir.path()).unwrap().expect("a free lock");
+        let _copy = held.file.try_clone().unwrap();
+        drop(held);
+        assert!(try_lock(dir.path()).unwrap().is_some());
     }
 
     #[test]
