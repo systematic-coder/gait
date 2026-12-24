@@ -84,11 +84,13 @@ pub struct LaunchEnv<'a, 's> {
     pub started: &'a mut Started<'s>,
     pub sink: &'a mut dyn TurnSink,
     pub observer: &'a mut dyn WorkflowObserver,
-    /// The process exists for this one run (`gait workflow`): SIGINT/SIGTERM end it
-    /// (130/143) once the running turns and shell commands are stopped, and it keeps
-    /// the run's lock until it ends. False for the REPL: its own signal handler
-    /// ends the session and drops the run.
+    /// SIGINT/SIGTERM end the process (130/143) once the running turns and shell
+    /// commands are stopped, as `gait workflow` needs. False for the REPL: its own
+    /// signal handler ends the session and drops the run.
     pub exit_on_signal: bool,
+    /// Where the engine leaves the run's lock, still held, when the run has ended.
+    /// `None`: the lock is released then.
+    pub ended_lock: Option<&'a mut Option<SessionLock>>,
 }
 
 /// Run a named workflow by file name: `<gait_dir>/workflows/<name>.js`.
@@ -135,8 +137,8 @@ pub async fn run_named(
 }
 
 /// The script engine for a fresh (or resumed-by-id) named run. `run_lock` is
-/// released once everything the run started has been stopped; with
-/// `exit_on_signal` only when the process ends.
+/// released, or left in `ended_lock`, once everything the run started has been
+/// stopped.
 async fn run_script_engine(
     run_lock: SessionLock,
     script_path: PathBuf,
@@ -152,6 +154,7 @@ async fn run_script_engine(
         sink,
         observer,
         exit_on_signal,
+        ended_lock,
         ..
     } = env;
     let turns = Arc::new(crate::script_turns::ScriptTurnExecutor::new(
@@ -180,9 +183,8 @@ async fn run_script_engine(
     )
     .await;
     stop_handler.run_ended().await;
-    if exit_on_signal {
-        // Whoever gets the lock next (`abort`) then knows this process is ending.
-        std::mem::forget(run_lock);
+    if let Some(ended_lock) = ended_lock {
+        *ended_lock = Some(run_lock);
     }
     outcome
 }

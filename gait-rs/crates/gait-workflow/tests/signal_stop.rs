@@ -512,6 +512,7 @@ async fn a_stop_request_ends_a_run_the_script_cannot_catch() {
                 sink: &mut sink,
                 observer: &mut gait_workflow::observer::NullObserver,
                 exit_on_signal: false,
+                ended_lock: None,
             },
         ),
     )

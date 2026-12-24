@@ -177,6 +177,7 @@ exit 1`, env: { MARKER: gait.wf.run.args[0] } });
             sink: &mut sink,
             observer: &mut NullObserver,
             exit_on_signal: false,
+            ended_lock: None,
         },
     )
     .await

@@ -51,6 +51,7 @@ async fn run_script_workflow(ws: &TempDir, name: &str, source: &str) -> String {
             sink: &mut sink,
             observer: &mut CliObserver,
             exit_on_signal: false,
+            ended_lock: None,
         },
     )
     .await
@@ -353,6 +354,7 @@ async fn run_mock_turn_workflow(
             sink: &mut sink,
             observer: &mut NullObserver,
             exit_on_signal: false,
+            ended_lock: None,
         },
     )
     .await;

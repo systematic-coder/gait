@@ -111,17 +111,22 @@ pub async fn cmd_workflow(args: WorkflowArgs) -> anyhow::Result<u8> {
     ))
     .map_err(|error| CliError::not_found(format!("[gait] {error}")))?;
     let sub = args.action.as_deref().unwrap_or("");
-    match sub {
-        "run" => cmd_workflow_run(&rest, gait_dir).await,
+    let mut run_lock = None;
+    let result = match sub {
+        "run" => run_holding_lock(&rest, gait_dir, &mut run_lock).await,
         "list" => cmd_workflow_list(&rest, gait_dir, pretty).map(|()| 0u8),
-        "continue" => cmd_workflow_continue(&rest, gait_dir).await,
+        "continue" => continue_holding_lock(&rest, gait_dir, &mut run_lock).await,
         "abort" => cmd_workflow_abort(&rest, gait_dir, pretty).map(|()| 0u8),
         "log" => cmd_workflow_log(&rest, gait_dir).map(|()| 0u8),
         "types" => cmd_workflow_types(&rest, gait_dir, pretty).map(|()| 0u8),
         _ => Err(CliError::usage(
             "[gait] usage: gait workflow <run|list|continue|abort|log|types>",
         )),
-    }
+    };
+    // Never released: whoever gets the lock next (`abort`) then knows that this
+    // process has ended or is ending.
+    std::mem::forget(run_lock);
+    result
 }
 
 /// `gait workflow types`: write the generated TypeScript declarations for
@@ -287,7 +292,17 @@ fn write_run_id_file(path: &Path, id: &str) -> anyhow::Result<()> {
     result.map_err(|e| CliError::failed(format!("[gait] cannot write {}: {e}", path.display())))
 }
 
+/// `gait workflow run`, releasing the run's lock when the run has ended.
 pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Result<u8> {
+    run_holding_lock(argv, gait_dir, &mut None).await
+}
+
+/// `gait workflow run`, leaving the lock of the ended run in `run_lock`.
+async fn run_holding_lock(
+    argv: &[String],
+    gait_dir: PathBuf,
+    run_lock: &mut Option<SessionLock>,
+) -> anyhow::Result<u8> {
     let (options, argv) = extract_run_options(argv)?;
     let run_id_file = options.run_id_file;
     let name = match argv.first() {
@@ -325,6 +340,7 @@ pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Res
         sink: &mut sink,
         observer: &mut CliObserver,
         exit_on_signal: true,
+        ended_lock: Some(run_lock),
     };
     match gait_workflow::launch::run_named(&name, args, env).await {
         Ok((_run_id, outcome)) => Ok(outcome_exit(outcome)),
@@ -457,9 +473,35 @@ struct ContinueArgs {
     force_rerun: Vec<String>,
 }
 
+/// clap's error without its final newline, which `report` adds.
+#[derive(Debug)]
+struct ArgumentError(clap::Error);
+
+impl std::fmt::Display for ArgumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0.to_string().trim_end_matches('\n'))
+    }
+}
+
+impl std::error::Error for ArgumentError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        std::error::Error::source(&self.0)
+    }
+}
+
+/// `gait workflow continue`, releasing the run's lock when the run has ended.
 pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow::Result<u8> {
+    continue_holding_lock(argv, gait_dir, &mut None).await
+}
+
+/// `gait workflow continue`, leaving the lock of the ended run in `run_lock`.
+async fn continue_holding_lock(
+    argv: &[String],
+    gait_dir: PathBuf,
+    run_lock: &mut Option<SessionLock>,
+) -> anyhow::Result<u8> {
     let parsed = ContinueArgs::try_parse_from(argv)
-        .map_err(|e| CliError::usage_with("[gait] workflow continue", e))?;
+        .map_err(|e| CliError::usage_with("[gait] workflow continue", ArgumentError(e)))?;
     let workflow_id = parsed.run_id;
 
     // The log must be openable BEFORE the engine is chosen; the engine
@@ -485,6 +527,7 @@ pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow
         sink: &mut sink,
         observer: &mut CliObserver,
         exit_on_signal: true,
+        ended_lock: Some(run_lock),
     };
     match gait_workflow::launch::continue_run(
         &workflow_id,
@@ -1056,6 +1099,10 @@ mod cli_error_tests {
             coded_error::downcast_ref::<CliError>(&err),
             Some(CliError::Usage(_))
         ));
+        let text = format!("{err:#}");
+        assert!(text.contains("--bogus"), "{text}");
+        assert!(!text.ends_with('\n'), "{text:?}");
+        assert!(coded_error::downcast_ref::<ArgumentError>(&err).is_some());
     }
 
     #[tokio::test]
