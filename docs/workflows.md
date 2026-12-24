@@ -136,6 +136,11 @@ One gait turn: its own session, log and permission checks.
 | `timeout` | Milliseconds (per attempt); no limit when absent. A turn that runs longer is cancelled and the step fails with code `gait.turn.timed_out` |
 | `retry`, `onFail`, `hooks` | See [Failures](#failures-retries-and-hooks) |
 
+A session a step continues with `continueSession` counts as a step's session from then on,
+also if you later take turns in it yourself: gait does not wake it, and you see its notices
+at your next turn. A `gait` run started by a step's shell command has no link to the step,
+and is woken as usual.
+
 A turn with no prompt, or a blank one, fails. To wait for a person, use `gate`.
 
 ### `shell`

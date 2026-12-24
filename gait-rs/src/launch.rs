@@ -231,6 +231,37 @@ pub fn spawn_wake_with(
 ) -> bool {
     // A turn takes its codebase from its cwd, and ours may be anywhere.
     let gait_dir = std::path::absolute(&req.gait_dir).unwrap_or_else(|_| req.gait_dir.clone());
+    // A workflow step's session is never woken. One that cannot be told apart
+    // from one is not woken either: an unreadable run log silences every wake.
+    match crate::workflow_runs::belongs_to_a_step(&gait_dir, &req.parent_session) {
+        Ok(false) => {}
+        Ok(true) => {
+            crate::err_line!(
+                "[gait] not waking session {}: it belongs to a workflow step",
+                req.parent_session
+            );
+            return false;
+        }
+        Err(e) => {
+            crate::err_line!(
+                "[gait] not waking session {}: cannot tell whether it belongs to a workflow step: {e}",
+                req.parent_session
+            );
+            #[cfg(feature = "telemetry")]
+            {
+                let crate::workflow_runs::StepUnknown::Unreadable { path, .. } = &e;
+                let path = path.clone();
+                let e = coded_error::into_anyhow(e);
+                concord_telemetry::error_anyhow!(
+                    &e,
+                    source = "gait.wake",
+                    gait_session_id = %req.parent_session,
+                    path = %path.display()
+                );
+            }
+            return false;
+        }
+    }
     let recorded = crate::session::ingestor::Ingestor::from_session(&gait_dir, &req.parent_session)
         .events()
         .ok()
@@ -731,7 +762,6 @@ mod tests {
 
     #[test]
     fn a_session_with_no_recorded_model_is_not_woken() {
-        use crate::proto::gait::log::v1 as pb;
         let gait_dir = tempfile::TempDir::new().unwrap();
         let req = crate::session::completion::WakeRequest {
             gait_dir: gait_dir.path().to_path_buf(),
@@ -740,7 +770,14 @@ mod tests {
         let exe = std::path::Path::new("/bin/true");
         assert!(!spawn_wake_with(exe, &req));
 
-        let log = crate::session::live::log_path(gait_dir.path(), "parent");
+        record_model(gait_dir.path(), "parent");
+        assert!(spawn_wake_with(exe, &req));
+    }
+
+    /// Records a model for `session`, so that a wake would have one to run on.
+    fn record_model(gait_dir: &std::path::Path, session: &str) {
+        use crate::proto::gait::log::v1 as pb;
+        let log = crate::session::live::log_path(gait_dir, session);
         std::fs::create_dir_all(log.parent().unwrap()).unwrap();
         crate::proto::wire::append(
             &log,
@@ -754,6 +791,57 @@ mod tests {
             })),
         )
         .unwrap();
-        assert!(spawn_wake_with(exe, &req));
+    }
+
+    #[test]
+    fn a_step_session_or_an_unreadable_run_log_is_not_woken() {
+        use crate::proto::gait::workflow::v1::{workflow_event::Kind, NodeStart};
+        use crate::workflow_runs::{LOG_FILE, RUNS_DIR};
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        let gait = gait_dir.path();
+        let exe = std::path::Path::new("/bin/true");
+        let wake = |session: &str| crate::session::completion::WakeRequest {
+            gait_dir: gait.to_path_buf(),
+            parent_session: session.to_string(),
+        };
+        for session in ["sstep", "sother", "parent"] {
+            record_model(gait, session);
+        }
+        let run_a = gait.join(RUNS_DIR).join("run-a");
+        std::fs::create_dir_all(&run_a).unwrap();
+        let kind = Kind::NodeStart(NodeStart {
+            node_id: "t".into(),
+            node_type: "turn".into(),
+            attempt: 1,
+            session_id: "sstep".into(),
+        });
+        let ev = crate::proto::workflow_envelope::mint(1, kind, None);
+        std::fs::write(
+            run_a.join(LOG_FILE),
+            format!("{}\n", serde_json::to_string(&ev).unwrap()),
+        )
+        .unwrap();
+        assert!(!spawn_wake_with(exe, &wake("sstep")), "a step's session");
+        assert!(spawn_wake_with(exe, &wake("parent")), "an ordinary session");
+
+        #[cfg(feature = "telemetry")]
+        let capture = concord_telemetry::testing::capture_exclusive();
+        let run_b = gait.join(RUNS_DIR).join("run-b");
+        std::fs::create_dir_all(&run_b).unwrap();
+        std::fs::write(run_b.join(LOG_FILE), "{}\nnot json\n{}\n").unwrap();
+        assert!(
+            !spawn_wake_with(exe, &wake("sother")),
+            "an unreadable run log"
+        );
+
+        #[cfg(feature = "telemetry")]
+        {
+            let errors = capture.errors_where(|record| record.code == "gait.wake.step_unknown");
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert_eq!(errors[0].level, "ERROR");
+            let path = run_b.join(LOG_FILE).display().to_string();
+            let named = format!("{:?}", errors[0].fields.get("path"));
+            assert!(named.contains(&path), "{named}");
+        }
     }
 }

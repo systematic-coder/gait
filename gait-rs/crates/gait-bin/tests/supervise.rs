@@ -18,7 +18,8 @@ use gait_state::proto::gait::log::v1::{payload, Event};
 use gait_state::session::process_machine::ProcessLifecycleState as State;
 use gait_state::session::processes;
 use gait_state::session::supervise_dir::{
-    supervise_dir, SuperviseRequest, IMPULSE_FILE, LOG_FILE, REQUEST_FILE, RESPONSE_FILE,
+    supervise_dir, try_lock, SuperviseRequest, IMPULSE_FILE, LOCKS_DIR, LOG_FILE, REQUEST_FILE,
+    RESPONSE_FILE,
 };
 use identity_keyfile::testkit::TempIdentityDir;
 use prost::Message as _;
@@ -483,6 +484,110 @@ fn discarded_parent_closes_without_a_wake() {
     assert!(gait.registry().contains("no_parent"), "{}", gait.registry());
     assert!(!gait.parent_dir().exists());
     assert_eq!(requests(&model), 1);
+}
+
+/// A workflow of one turn step, which the fake model answers as the child: a
+/// detached command that waits for `go` and then prints `finished`, then the
+/// step's own reply. `steps` follow the turn.
+fn run_step_workflow(gait: &Gait, steps: &str) -> Ran {
+    // The step's shell runs in the codebase, and so does its detached command.
+    std::fs::create_dir_all(gait.gait_dir.join("codebase")).unwrap();
+    std::fs::create_dir_all(gait.gait_dir.join("workflows")).unwrap();
+    // `gait init` made the repo, on `master`; the workflow runs from `main`.
+    for args in [
+        &["symbolic-ref", "HEAD", "refs/heads/main"][..],
+        &["commit", "--allow-empty", "-qm", "init"][..],
+    ] {
+        assert!(Command::new("git")
+            .args(args)
+            .current_dir(&gait.gait_dir)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .status()
+            .unwrap()
+            .success());
+    }
+    let script = format!(
+        "await gait.wf.config({{ name: \"w\" }});\n\
+         await gait.wf.turn({{ id: \"t\", prompt: \"STEP-TASK\", model: \"fake\", auto: true }});\n\
+         {steps}"
+    );
+    std::fs::write(gait.gait_dir.join("workflows").join("w.js"), script).unwrap();
+    gait.cli(&["workflow", "run", "w"])
+}
+
+/// The child's plan for [`run_step_workflow`]: the detached command, then text.
+fn step_plan() -> HashMap<(Role, usize), Reply> {
+    let args = serde_json::json!({
+        "cmd": format!("{WAIT_FOR_GO}; echo finished"),
+        "detached": true,
+    });
+    HashMap::from([
+        ((Role::Parent, 0), Reply::Text("ready")),
+        ((Role::Child, 0), Reply::Tool("shell", args.to_string())),
+        ((Role::Child, 1), Reply::Text("step-done")),
+    ])
+}
+
+/// A JS step that runs `script` in the shell.
+fn shell_step(script: &str) -> String {
+    format!(
+        "await gait.wf.shell({{ id: \"s\", script: {} }});\n",
+        serde_json::to_string(script).unwrap()
+    )
+}
+
+/// No supervisor holds a lock, and no process runs from this gait dir: a wake is
+/// only spawned, not waited for.
+fn wakes_settled(gait: &Gait) {
+    until("the supervisors and wakes to end", || {
+        let idle = std::fs::read_dir(gait.gait_dir.join(LOCKS_DIR))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .all(|session| {
+                std::fs::read_dir(session.path())
+                    .into_iter()
+                    .flatten()
+                    .flatten()
+                    .all(|lock| matches!(try_lock(&lock.path()), Ok(Some(_))))
+            });
+        let needle = gait.gait_dir.display().to_string();
+        let running = std::fs::read_dir("/proc").unwrap().flatten().any(|entry| {
+            std::fs::read(entry.path().join("cmdline"))
+                .is_ok_and(|cmd| String::from_utf8_lossy(&cmd).contains(&needle))
+        });
+        idle && !running
+    });
+}
+
+#[test]
+fn a_command_that_outlives_its_step_wakes_nobody() {
+    let (gait, model) = Gait::with_parent_planned(step_plan(), |_| {});
+    let registry = gait.gait_dir.join(processes::REGISTRY_FILE);
+    let steps = shell_step(&format!(
+        "touch \"$CODEBASE/go\"; i=0; until grep -q '\"kind\":\"notified\"' '{}' || [ $i -ge 600 ]; do sleep 0.1; i=$((i+1)); done",
+        registry.display()
+    ));
+    let ran = run_step_workflow(&gait, &steps);
+    assert_eq!(ran.code, Some(0), "{} {}", ran.stdout, ran.stderr);
+    wakes_settled(&gait);
+    assert_eq!(requests(&model), 3, "one setup turn and the step's two");
+}
+
+#[test]
+fn a_command_that_outlives_its_run_wakes_nobody() {
+    let (gait, model) = Gait::with_parent_planned(step_plan(), |_| {});
+    let ran = run_step_workflow(&gait, "");
+    assert_eq!(ran.code, Some(0), "{} {}", ran.stdout, ran.stderr);
+    std::fs::write(gait.gait_dir.join("codebase").join("go"), "").unwrap();
+    until("the command's notice", || {
+        gait.registry().contains("\"kind\":\"notified\"")
+    });
+    wakes_settled(&gait);
+    assert_eq!(requests(&model), 3, "one setup turn and the step's two");
 }
 
 /// Supervises `echo done` under `gait` and returns the model the wake ran on.

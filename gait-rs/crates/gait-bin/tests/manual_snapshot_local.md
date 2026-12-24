@@ -145,7 +145,10 @@ that session if it is idle. The notice is signed when an identity is configured.
 unsigned, and shown as `[process:<name>] [unverified]`, when there is no identity or
 when the session's own running turn records it. If a configured identity cannot be
 loaded or the notice cannot be written, nothing is sent and it is tried again. A
-discarded session gets none.
+discarded session gets none. A session that belongs to a workflow step (one a step ran in,
+or one spawned by a step) records the notice and is never woken, during its run or after.
+A `gait` run started by a step's shell command is a session of its own, and is woken as
+usual.
 
 If the process watching a command is lost (killed, or the machine restarted), `gait
 processes reconcile` kills the command if it still runs and sends the notices owed.
