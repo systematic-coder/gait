@@ -1486,10 +1486,16 @@ mod tests {
     /// The `gait` binary the spine spawns as the hand. The lib test binary sits
     /// beside it under `target/<profile>/deps/`; `None` skips the test.
     #[cfg(target_os = "linux")]
+    #[allow(clippy::print_stderr)]
     fn shell_hand_exe() -> Option<std::path::PathBuf> {
         let exe = std::env::current_exe().ok()?;
         let bin = exe.parent()?.parent()?.join("gait");
-        bin.exists().then_some(bin)
+        if bin.exists() {
+            Some(bin)
+        } else {
+            eprintln!("skipping: the gait binary is not built");
+            None
+        }
     }
 
     /// Seed `session`'s log with a `SandboxUnlock` for `resource` and the
@@ -1596,7 +1602,6 @@ mod tests {
     async fn a_session_unlock_lets_a_shell_write_outside_the_sandbox_scope() {
         use crate::proto::gait::log::v1::Scope as UnlockScope;
         let Some(exe) = shell_hand_exe() else {
-            eprintln!("skipping: the gait binary is not built");
             return;
         };
         let ws = tempfile::TempDir::new().unwrap();
@@ -1635,7 +1640,6 @@ mod tests {
     async fn a_once_unlock_widens_one_run_then_is_cleared() {
         use crate::proto::gait::log::v1::{self as pb, Scope as UnlockScope};
         let Some(exe) = shell_hand_exe() else {
-            eprintln!("skipping: the gait binary is not built");
             return;
         };
         let ws = tempfile::TempDir::new().unwrap();
@@ -1687,7 +1691,6 @@ mod tests {
     async fn an_unlock_never_overrides_a_policy_deny() {
         use crate::proto::gait::log::v1::Scope as UnlockScope;
         let Some(exe) = shell_hand_exe() else {
-            eprintln!("skipping: the gait binary is not built");
             return;
         };
         let ws = tempfile::TempDir::new().unwrap();
@@ -1720,7 +1723,6 @@ mod tests {
     async fn the_agent_still_cannot_write_gait_jsonc_with_an_unlock_pending() {
         use crate::proto::gait::log::v1::Scope as UnlockScope;
         let Some(exe) = shell_hand_exe() else {
-            eprintln!("skipping: the gait binary is not built");
             return;
         };
         let ws = tempfile::TempDir::new().unwrap();
