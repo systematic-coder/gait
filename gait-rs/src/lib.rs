@@ -17,6 +17,7 @@ pub mod embed;
 pub mod launch;
 #[cfg(unix)]
 mod supervise;
+pub mod workflow_runs;
 
 /// The telemetry settings gait's own processes export with. A command the model
 /// starts gets them unless the config's `command_telemetry` is false.

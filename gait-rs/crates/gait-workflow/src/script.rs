@@ -213,7 +213,9 @@ type StepFuture<'a> = Pin<
 /// running it. For a run without a log the script is loaded and size-checked
 /// FIRST, so a script that cannot run leaves no folder behind.
 pub async fn lock_run(gait_dir: &Path, run_id: &str, script_path: &Path) -> Result<SessionLock> {
-    let run_dir = gait_dir.join("workflow-runs").join(run_id);
+    let run_dir = gait_dir
+        .join(gait_core::workflow_runs::RUNS_DIR)
+        .join(run_id);
     if !run_dir.join("log.jsonl").exists() {
         load_script(script_path)?;
     }
@@ -259,7 +261,7 @@ pub async fn run_script_locked(
 
     // (2) Run dir and run log. On an existing log we resume: the run
     // identity comes from the logged WorkflowStart event, not the disk file.
-    let workflow_runs_dir = gait_dir.join("workflow-runs");
+    let workflow_runs_dir = gait_dir.join(gait_core::workflow_runs::RUNS_DIR);
     let run_dir = workflow_runs_dir.join(&run_id);
     let run_worktree = run_dir.join("worktree");
     let resuming = run_dir.join("log.jsonl").exists();

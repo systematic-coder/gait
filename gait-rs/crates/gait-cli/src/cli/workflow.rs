@@ -441,7 +441,7 @@ pub fn cmd_workflow_list(_argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
 /// Build the JSON value `cmd_workflow_list` prints: `{"runs": [...]}` with
 /// one entry per live run or non-empty run log under `<gait_dir>/workflow-runs`.
 pub fn workflow_list_json(gait_dir: &Path) -> serde_json::Value {
-    let summaries = collect_workflow_summaries(&gait_dir.join("workflow-runs"));
+    let summaries = collect_workflow_summaries(&gait_dir.join(gait_core::workflow_runs::RUNS_DIR));
     let runs: Vec<serde_json::Value> = summaries
         .into_iter()
         .map(|summary| {
@@ -507,7 +507,7 @@ async fn continue_holding_lock(
     // The log must be openable BEFORE the engine is chosen; the engine
     // decision lives in launch.rs.
     let run_log = match gait_workflow::run_log::WorkflowRunLog::open(
-        &gait_dir.join("workflow-runs"),
+        &gait_dir.join(gait_core::workflow_runs::RUNS_DIR),
         &workflow_id,
     ) {
         Ok(l) => l,
@@ -565,7 +565,7 @@ fn abort_run(
     workflow_id: &str,
     limit: std::time::Duration,
 ) -> anyhow::Result<&'static str> {
-    let runs_dir = gait_dir.join("workflow-runs");
+    let runs_dir = gait_dir.join(gait_core::workflow_runs::RUNS_DIR);
     let run_dir = runs_dir.join(workflow_id);
     // A run id is one plain folder name.
     let is_plain_name =
@@ -615,7 +615,9 @@ fn refuse_own_run(
     workflow_id: &str,
     own_run: Option<&std::ffi::OsStr>,
 ) -> CliResult {
-    let run_dir = gait_dir.join("workflow-runs").join(workflow_id);
+    let run_dir = gait_dir
+        .join(gait_core::workflow_runs::RUNS_DIR)
+        .join(workflow_id);
     if own_run == Some(std::ffi::OsStr::new(workflow_id)) && SessionLock::is_running(&run_dir) {
         return Err(CliError::failed(format!(
             "[gait] cannot abort {workflow_id} from inside it: this command is part of that run \
@@ -670,7 +672,7 @@ pub fn cmd_workflow_log(argv: &[String], gait_dir: PathBuf) -> CliResult {
 /// Produce the JSON lines `cmd_workflow_log` prints: one compact JSON
 /// object per event in `<gait_dir>/workflow-runs/<run_id>/log.jsonl`.
 pub fn workflow_log_lines(gait_dir: &Path, run_id: &str) -> Vec<String> {
-    let workflow_runs_dir = gait_dir.join("workflow-runs");
+    let workflow_runs_dir = gait_dir.join(gait_core::workflow_runs::RUNS_DIR);
     match gait_workflow::run_log::WorkflowRunLog::open(&workflow_runs_dir, run_id) {
         Ok(log) => log
             .read_events()

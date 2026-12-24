@@ -41,7 +41,7 @@ impl WorkflowRunLog {
     pub fn create(workflow_runs_dir: &Path, run_id: &str) -> anyhow::Result<Self> {
         let run_dir = workflow_runs_dir.join(run_id);
         std::fs::create_dir_all(&run_dir)?;
-        let path = run_dir.join("log.jsonl");
+        let path = run_dir.join(gait_core::workflow_runs::LOG_FILE);
         // O_EXCL: fail loudly rather than truncating a live run on ID collision.
         std::fs::OpenOptions::new()
             .write(true)
@@ -61,7 +61,9 @@ impl WorkflowRunLog {
     /// for append-only writes. The file must already exist; use [`create`] to
     /// start a new run.
     pub fn open(workflow_runs_dir: &Path, run_id: &str) -> anyhow::Result<Self> {
-        let path = workflow_runs_dir.join(run_id).join("log.jsonl");
+        let path = workflow_runs_dir
+            .join(run_id)
+            .join(gait_core::workflow_runs::LOG_FILE);
         if !path.exists() {
             anyhow::bail!("workflow run log not found: {}", path.display());
         }
@@ -89,38 +91,7 @@ impl WorkflowRunLog {
     /// The events, and whether the file ends with a complete line, so that a line
     /// can be appended to it as it is.
     fn read_with_tail(&self) -> anyhow::Result<(Vec<WorkflowEvent>, bool)> {
-        if !self.path.exists() {
-            return Ok((Vec::new(), true));
-        }
-        // Bytes, not a string: a torn line can end inside a character.
-        let bytes = std::fs::read(&self.path)?;
-        let mut ends_complete = bytes.is_empty() || bytes.ends_with(b"\n");
-        let lines: Vec<&[u8]> = bytes
-            .split(|byte| *byte == b'\n')
-            .filter(|line| !line.trim_ascii().is_empty())
-            .collect();
-        let mut events = Vec::with_capacity(lines.len());
-        for (i, line) in lines.iter().enumerate() {
-            match serde_json::from_slice::<WorkflowEvent>(line) {
-                Ok(ev) => events.push(ev),
-                Err(_)
-                    if i == lines.len() - 1
-                        && serde_json::from_slice::<serde_json::Value>(line).is_err() =>
-                {
-                    ends_complete = false;
-                }
-                Err(e) => {
-                    anyhow::bail!(
-                        "corrupt workflow run log at {} (line {} of {}): {}",
-                        self.path.display(),
-                        i + 1,
-                        lines.len(),
-                        e
-                    );
-                }
-            }
-        }
-        Ok((events, ends_complete))
+        gait_core::workflow_runs::read_log(&self.path)
     }
 
     /// Path to the advisory lock file guarding append-serialization, sibling
