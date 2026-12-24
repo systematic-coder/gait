@@ -6,6 +6,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::cli::error::{CliError, CliResult};
+use gait_core::session::SessionLock;
 use gait_workflow::observer::CliObserver;
 use gait_workflow::run_log::WorkflowRunLog;
 use gait_workflow::state::reconstruct_state;
@@ -332,7 +333,12 @@ struct RunSummary {
     run_id: String,
     name: String,
     status: String,
+    /// An engine is running it now.
+    live: bool,
 }
+
+/// The status of a live run whose log has no event yet.
+const STARTING: &str = "starting";
 
 fn collect_workflow_summaries(workflow_runs_dir: &Path) -> Vec<RunSummary> {
     let mut out = Vec::new();
@@ -346,23 +352,33 @@ fn collect_workflow_summaries(workflow_runs_dir: &Path) -> Vec<RunSummary> {
         let Some(run_id) = entry.file_name().to_str().map(|s| s.to_string()) else {
             continue;
         };
-        // A run whose log cannot be opened or read is skipped.
-        let log = match WorkflowRunLog::open(workflow_runs_dir, &run_id) {
-            Ok(l) => l,
-            Err(_) => continue,
+        // Asked before the log is read: a run that ends in between then shows
+        // its final status, never "running" with no engine.
+        let live = SessionLock::is_running(&entry.path());
+        let events = match WorkflowRunLog::open(workflow_runs_dir, &run_id) {
+            Ok(log) => match log.read_events() {
+                Ok(events) => events,
+                // A run whose log cannot be read is skipped.
+                Err(_) => continue,
+            },
+            Err(_) => Vec::new(),
         };
-        let events = match log.read_events() {
-            Ok(ev) => ev,
-            Err(_) => continue,
-        };
-        if events.is_empty() {
+        let (name, status) = if !events.is_empty() {
+            let state = reconstruct_state(&events);
+            (
+                state.workflow_name.clone(),
+                state.workflow_status().to_string(),
+            )
+        } else if live {
+            (String::new(), STARTING.to_string())
+        } else {
             continue;
-        }
-        let state = reconstruct_state(&events);
+        };
         out.push(RunSummary {
             run_id,
-            name: state.workflow_name.clone(),
-            status: state.workflow_status().to_string(),
+            name,
+            status,
+            live,
         });
     }
     out
@@ -392,7 +408,7 @@ pub fn cmd_workflow_list(_argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
 }
 
 /// Build the JSON value `cmd_workflow_list` prints: `{"runs": [...]}` with
-/// one entry per non-empty run log under `<gait_dir>/workflow-runs`.
+/// one entry per live run or non-empty run log under `<gait_dir>/workflow-runs`.
 pub fn workflow_list_json(gait_dir: &Path) -> serde_json::Value {
     let summaries = collect_workflow_summaries(&gait_dir.join("workflow-runs"));
     let runs: Vec<serde_json::Value> = summaries
@@ -401,7 +417,8 @@ pub fn workflow_list_json(gait_dir: &Path) -> serde_json::Value {
             serde_json::json!({
                 "run_id": summary.run_id,
                 "name": summary.name,
-                "status": summary.status
+                "status": summary.status,
+                "live": summary.live
             })
         })
         .collect();
@@ -709,8 +726,81 @@ mod list_tests {
                 run_id: "deploy-1-2-3".to_string(),
                 name: "deploy".to_string(),
                 status: "done".to_string(),
+                live: false,
             }]
         );
+    }
+
+    /// True once `list` shows `run_id` with this `live`. A released lock can read
+    /// as held for a moment: a child forked by another test keeps a copy of the
+    /// descriptor until its `exec`.
+    fn becomes_live(gait_dir: &Path, run_id: &str, live: bool) -> bool {
+        for _ in 0..500 {
+            let runs = workflow_list_json(gait_dir);
+            let found = runs["runs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["run_id"] == run_id && r["live"] == live);
+            if found {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    }
+
+    #[test]
+    fn live_says_whether_an_engine_holds_the_run() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        let log = WorkflowRunLog::create(&runs, "deploy-1").unwrap();
+        log.script_workflow_start("deploy-1", "deploy", "wf.js", "deadbeef", "", &[])
+            .unwrap();
+        log.node_start("build", "shell", 1, "").unwrap();
+
+        let engine = SessionLock::acquire(&runs.join("deploy-1")).unwrap();
+        let listed = workflow_list_json(td.path());
+        assert_eq!(
+            listed["runs"],
+            serde_json::json!([
+                {"run_id": "deploy-1", "name": "deploy", "status": "running", "live": true}
+            ])
+        );
+
+        drop(engine);
+        assert!(becomes_live(td.path(), "deploy-1", false));
+        assert_eq!(
+            collect_workflow_summaries(&runs)[0].status,
+            "running",
+            "`live` does not change the status in the log"
+        );
+    }
+
+    #[test]
+    fn a_locked_run_without_events_is_starting() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        // One folder without a log, one with an empty log.
+        std::fs::create_dir_all(runs.join("no-log")).unwrap();
+        WorkflowRunLog::create(&runs, "empty-log").unwrap();
+        assert!(collect_workflow_summaries(&runs).is_empty());
+
+        for run_id in ["no-log", "empty-log"] {
+            let _engine = SessionLock::acquire(&runs.join(run_id)).unwrap();
+            let found = collect_workflow_summaries(&runs)
+                .into_iter()
+                .find(|summary| summary.run_id == run_id);
+            assert_eq!(
+                found,
+                Some(RunSummary {
+                    run_id: run_id.to_string(),
+                    name: String::new(),
+                    status: "starting".to_string(),
+                    live: true,
+                })
+            );
+        }
     }
 
     #[test]

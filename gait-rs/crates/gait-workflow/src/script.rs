@@ -10,6 +10,7 @@ use futures_util::stream::FuturesUnordered;
 use futures_util::StreamExt;
 use gait_codemode::{ApiSurface, CodeModeError, LimitsMode, RunOptions, WorkflowLimits};
 use gait_core::proto::gait::workflow::v1::{workflow_event, WorkflowEvent};
+use gait_core::session::SessionLock;
 
 use crate::host::{StepEngine, StepRequest, WorkflowHost};
 use crate::observer::WorkflowObserver;
@@ -193,7 +194,7 @@ pub struct ScriptRunOpts {
 }
 
 /// The future type of one in-flight workflow step: the reply channel plus the
-/// step's result. Polled inside a [`FuturesUnordered`] in [`run_script`].
+/// step's result. Polled inside a [`FuturesUnordered`] in [`run_script_locked`].
 type StepFuture<'a> = Pin<
     Box<
         dyn Future<
@@ -205,15 +206,41 @@ type StepFuture<'a> = Pin<
     >,
 >;
 
-/// Run one JS workflow script to completion.
-///
-/// The script is loaded and size-checked FIRST (an oversized script fails
-/// before any run dir or log exists), then the run dir is created and locked,
-/// the run log is created, and the script is evaluated in the QuickJS guest
-/// while `gait.wf.*` steps are executed locally in the same task (the engine's
-/// futures are not `Send`, so nothing may be `tokio::spawn`ed).
+/// Create the run's folder and take its lock, which says that an engine is
+/// running it. For a run without a log the script is loaded and size-checked
+/// FIRST, so a script that cannot run leaves no folder behind.
+pub async fn lock_run(gait_dir: &Path, run_id: &str, script_path: &Path) -> Result<SessionLock> {
+    let run_dir = gait_dir.join("workflow-runs").join(run_id);
+    if !run_dir.join("log.jsonl").exists() {
+        load_script(script_path)?;
+    }
+    std::fs::create_dir_all(&run_dir)?;
+    // Taking a busy lock retries with a blocking sleep, so it runs on the
+    // blocking pool rather than a runtime thread; the guard is `Send`.
+    tokio::task::spawn_blocking(move || SessionLock::acquire(&run_dir)).await?
+}
+
+/// Run one JS workflow script to completion: [`lock_run`], then
+/// [`run_script_locked`]. The lock is held until this returns.
 pub async fn run_script(
     opts: ScriptRunOpts,
+    sink: &mut dyn gait_core::embed::TurnSink,
+    observer: &mut dyn WorkflowObserver,
+) -> Result<WorkflowOutcome> {
+    let run_lock = lock_run(&opts.gait_dir, &opts.run_id, &opts.script_path).await?;
+    run_script_locked(opts, &run_lock, sink, observer).await
+}
+
+/// Run one JS workflow script to completion under the run's lock (from
+/// [`lock_run`]), which the caller holds.
+///
+/// The run log is created or, for an existing run, replayed, and the script is
+/// evaluated in the QuickJS guest while `gait.wf.*` steps are executed locally
+/// in the same task (the engine's futures are not `Send`, so nothing may be
+/// `tokio::spawn`ed).
+pub async fn run_script_locked(
+    opts: ScriptRunOpts,
+    _run_lock: &SessionLock,
     sink: &mut dyn gait_core::embed::TurnSink,
     observer: &mut dyn WorkflowObserver,
 ) -> Result<WorkflowOutcome> {
@@ -227,31 +254,20 @@ pub async fn run_script(
         ..
     } = opts;
 
-    // (2) Run dir, run lock, run log. On an existing log we resume: the run
+    // (2) Run dir and run log. On an existing log we resume: the run
     // identity comes from the logged WorkflowStart event, not the disk file.
     let workflow_runs_dir = gait_dir.join("workflow-runs");
     let run_dir = workflow_runs_dir.join(&run_id);
     let run_worktree = run_dir.join("worktree");
     let resuming = run_dir.join("log.jsonl").exists();
-    // On a fresh run, load and size-check the script BEFORE creating any run
-    // directory or log. On a resume the disk file is only used for the drift
-    // check; a load failure means no drift check (disk = None).
+    // On a resume the disk file is only used for the drift check; a load
+    // failure means no drift check (disk = None).
     let script = if resuming {
         load_script(&script_path).ok()
     } else {
         Some(load_script(&script_path)?)
     };
-    std::fs::create_dir_all(&run_dir)?;
-    // The run lock is held until run_script returns (dropped at function end).
-    // Acquiring it retries a busy lock with a blocking sleep, so it runs on the
-    // blocking pool rather than a runtime thread; the guard is `Send`.
-    let lock_dir = run_dir.clone();
-    let _run_lock =
-        tokio::task::spawn_blocking(move || gait_core::session::SessionLock::acquire(&lock_dir))
-            .await
-            .map_err(anyhow::Error::from)??;
-    let (run_log, script, args, journal, workflow_complete) = if run_dir.join("log.jsonl").exists()
-    {
+    let (run_log, script, args, journal, workflow_complete) = if resuming {
         let run_log = WorkflowRunLog::open(&workflow_runs_dir, &run_id)?;
         let events = run_log.read_events()?;
         let journal = ScriptJournal::from_events(&events);

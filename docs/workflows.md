@@ -47,7 +47,7 @@ everything it does outside the script goes through `gait.wf`.
 ```bash
 gait workflow run [--run-id-file PATH] [--lock-file PATH] <name> [args...]   # run <gait-dir>/workflows/<name>.js
 gait workflow continue <run-id>           # resume a paused or interrupted run
-gait workflow list                        # runs and their status
+gait workflow list                        # runs, their status, and whether one is live
 gait workflow log <run-id>                # one JSON object per logged event
 gait workflow abort <run-id>              # mark a run failed
 gait workflow types                       # write workflows/gait.d.ts
@@ -57,6 +57,8 @@ In the REPL, `/workflow <name> [args...]` runs a workflow.
 
 `run` and `continue` exit 0 when the run completes and 2 when it pauses at a gate.
 `list` and `log` only see workflow runs, never ordinary tasks or REPL turns.
+In `list`, `live` is true while a gait process is running the workflow. A live run that
+has logged nothing yet has status `starting`.
 
 Both options of `run` go before the workflow name; what follows the name belongs to
 the script.

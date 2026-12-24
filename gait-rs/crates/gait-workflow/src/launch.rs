@@ -11,11 +11,13 @@ use std::path::PathBuf;
 
 use gait_core::embed::TurnSink;
 use gait_core::proto::gait::workflow::v1::workflow_event;
+use gait_core::session::SessionLock;
 
 use crate::observer::WorkflowObserver;
 use crate::outcome::WorkflowOutcome;
 use crate::script::{
-    load_script, resolve_script_continue, run_script, ScriptContinueError, ScriptRunOpts,
+    load_script, lock_run, resolve_script_continue, run_script_locked, ScriptContinueError,
+    ScriptRunOpts,
 };
 
 /// Why a named run or a continue refused to start.
@@ -65,8 +67,8 @@ fn validate_name(name: &str) -> Result<(), LaunchError> {
     Ok(())
 }
 
-/// How the caller learns the run id: called once, before the run starts, with
-/// the id that will be used, and the workflow name (the requested name for
+/// How the caller learns the run id: called once, when the run's lock is held and
+/// before the engine starts, with the id that will be used, and the workflow name (the requested name for
 /// `run_named`, the logged WorkflowStart `workflow` field for `continue_run`).
 pub type Started<'a> = dyn FnMut(&str, &str) + 'a;
 
@@ -86,7 +88,7 @@ pub struct LaunchEnv<'a, 's> {
 }
 
 /// Run a named workflow by file name: `<gait_dir>/workflows/<name>.js`.
-/// Calls `started` with the run id BEFORE the engine
+/// Takes the run's lock, then calls `started` with the run id BEFORE the engine
 /// starts. On failure the run id (if one was minted) is returned alongside
 /// the error so the caller can still reference the run.
 pub async fn run_named(
@@ -101,11 +103,23 @@ pub async fn run_named(
     let script_path = workflows_dir.join(format!("{name}.js"));
     if script_path.is_file() {
         let run_id = gait_turn_runner::mint_run_id(name);
+        let run_lock = match lock_run(&env.gait_dir, &run_id, &script_path).await {
+            Ok(run_lock) => run_lock,
+            Err(e) => return Err((Some(run_id), LaunchError::Failed(e))),
+        };
         (env.started)(&run_id, name);
-        return run_script_engine(script_path, run_id.clone(), args, false, vec![], env)
-            .await
-            .map(|outcome| (run_id.clone(), outcome))
-            .map_err(|e| (Some(run_id), LaunchError::Failed(e)));
+        return run_script_engine(
+            run_lock,
+            script_path,
+            run_id.clone(),
+            args,
+            false,
+            vec![],
+            env,
+        )
+        .await
+        .map(|outcome| (run_id.clone(), outcome))
+        .map_err(|e| (Some(run_id), LaunchError::Failed(e)));
     }
     Err((
         None,
@@ -116,8 +130,10 @@ pub async fn run_named(
     ))
 }
 
-/// The script engine for a fresh (or resumed-by-id) named run.
+/// The script engine for a fresh (or resumed-by-id) named run. `run_lock` is
+/// released once everything the run started has been stopped.
 async fn run_script_engine(
+    run_lock: SessionLock,
     script_path: PathBuf,
     run_id: String,
     args: Vec<String>,
@@ -142,7 +158,7 @@ async fn run_script_engine(
     // instead of orphaning them.
     crate::live_stop::reset();
     let stop_handler = install_stop_handler(exit_on_signal);
-    let outcome = run_script(
+    let outcome = run_script_locked(
         ScriptRunOpts {
             script_path,
             run_id: run_id.clone(),
@@ -153,6 +169,7 @@ async fn run_script_engine(
             force,
             turns,
         },
+        &run_lock,
         sink,
         observer,
     )
@@ -162,6 +179,7 @@ async fn run_script_engine(
     stop_handler.abort();
     // A timed-out turn's SIGKILL runs on a background thread: wait for it.
     let _ = tokio::task::spawn_blocking(crate::live_stop::join_pending).await;
+    drop(run_lock);
     outcome
 }
 
@@ -202,8 +220,8 @@ fn install_stop_handler(exit_on_signal: bool) -> tokio::task::JoinHandle<()> {
 
 /// Resume a run by id, choosing the engine from the run log itself: a
 /// `WorkflowStart` with a non-empty `script_source` resumes as a script run
-/// (with a drift check against the logged script path). Calls `started` with
-/// the run id before the engine starts.
+/// (with a drift check against the logged script path). Takes the run's lock,
+/// then calls `started` with the run id before the engine starts.
 pub async fn continue_run(
     run_id: &str,
     force: bool,
@@ -252,9 +270,13 @@ async fn continue_script_run(
             "[gait workflow] --force: resuming the ORIGINAL logged script (ignoring on-disk edits)"
         );
     }
+    let run_lock = lock_run(&env.gait_dir, run_id, &script_path)
+        .await
+        .map_err(LaunchError::Failed)?;
     (env.started)(run_id, &start.workflow);
 
     run_script_engine(
+        run_lock,
         script_path,
         run_id.to_string(),
         resolved.args,

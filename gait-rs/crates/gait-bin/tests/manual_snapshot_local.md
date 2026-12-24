@@ -286,6 +286,10 @@ run was interrupted; its earlier side effects are not undone. `gait workflow lis
 and `log` only see workflow runs, never ordinary tasks or REPL turns. `gait workflow
 run` exits 2 when paused at a gate and 0 when paused at a turn without a prompt.
 
+In `gait workflow list`, `live` is true while a gait process is running the workflow,
+whatever `status` says: a run whose process was killed keeps status `running` with `live`
+false. Status `starting` is a live run that has logged nothing yet.
+
 `gait workflow run --lock-file PATH`, with the option before the workflow name, holds an
 exclusive lock on PATH until the gait process ends, however it ends, and writes that
 process's id into the file. While another run holds it, no run is created and the
