@@ -34,5 +34,6 @@ mod subagent_run;
 mod supervise;
 mod turn_fallback;
 mod unlock;
+mod workflow_abort;
 mod workflow_gait_dir_order;
 mod workspace;

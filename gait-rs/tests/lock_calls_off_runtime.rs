@@ -19,6 +19,8 @@ const LOCKING_CALLS: &[&str] = &[
     "bulk_act",
     "act_on_one",
     "SessionLock::acquire",
+    "lock_run_dir",
+    "stop_and_lock",
     "close_session",
     "delete_session",
     "remove_then",

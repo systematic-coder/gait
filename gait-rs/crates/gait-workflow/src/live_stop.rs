@@ -1,9 +1,9 @@
-//! What a signal must stop: the turns and shell groups running now.
+//! What a stop of the run must reach: the turns and command groups running now.
 //!
 //! The run's stop handler exits the process, which runs no drop guards, so
 //! everything a step started has to be reachable from here. A turn registers its
-//! kill handle, a shell step its process group; both are removed when the step
-//! ends. Steps may run at the same time, so this is a set, not a slot.
+//! kill handle, a shell step, hook or record command its process group; both are
+//! removed when it ends. Steps may run at the same time, so this is a set, not a slot.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

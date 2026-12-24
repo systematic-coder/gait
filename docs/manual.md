@@ -306,6 +306,11 @@ In `gait workflow list`, `live` is true while a gait process is running the work
 whatever `status` says: a run whose process was killed keeps status `running` with `live`
 false. Status `starting` is a live run that has logged nothing yet.
 
+`gait workflow abort <run-id>` ends a run: it stops the gait process that runs it, with
+its turns, commands and hooks, then marks the run failed. It fails and changes nothing if
+that process does not stop within 10 seconds. A completed run stays completed. A `run` or
+`continue` stopped this way exits 143, as after a SIGTERM.
+
 `gait workflow run --lock-file PATH`, with the option before the workflow name, holds an
 exclusive lock on PATH until the gait process ends, however it ends, and writes that
 process's id into the file. While another run holds it, no run is created and the
@@ -410,6 +415,7 @@ A command that fails exits with the code of its error's class:
 - 2: a clap usage error.
 - 73: the run lock is held: another run holds the `--lock-file` of a workflow run, so no
   run was created.
+- 143: the run was stopped by `gait workflow abort` or a SIGTERM (130: by a SIGINT).
 
 A failed run's final JSON line on stdout carries the reason under `state.failed`:
 `errorCode`, `errorClass` and `message`, copied from the failed turn. A failure with no

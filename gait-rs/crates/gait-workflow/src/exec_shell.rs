@@ -13,8 +13,8 @@ pub enum ShellError {
     TimedOut(u64),
 }
 
-/// A shell step's process group, killed when this is dropped while armed (the
-/// step timed out or was cancelled before the shell ended). While armed it is
+/// A command's process group, killed when this is dropped while armed (the
+/// command timed out or its step was cancelled before it ended). While armed it is
 /// also registered with `live_stop`, so a signal stops it too.
 struct KillGroup(Option<(i32, crate::live_stop::Registered)>);
 
@@ -33,7 +33,7 @@ impl KillGroup {
 impl Drop for KillGroup {
     fn drop(&mut self) {
         if let Some((pgid, _registered)) = self.0.take() {
-            // SAFETY: killpg only signals; the group was created by this step
+            // SAFETY: killpg only signals; the group was created for this command
             // (`process_group(0)`) and is still armed. The shell may already be
             // reaped while a grandchild holds the pipes: the group id then still
             // belongs to that grandchild's group.
@@ -42,6 +42,33 @@ impl Drop for KillGroup {
             }
         }
     }
+}
+
+/// Run `cmd` to its end with no stdin and its output captured. It leads its own
+/// process group, so a timeout, a dropped step or a stop of the run kills
+/// everything it started, not only the command itself. `None`: `timeout_ms`
+/// passed on `clock` and the group was killed.
+pub(crate) async fn output_in_group(
+    clock: &dyn Clock,
+    timeout_ms: u64,
+    cmd: &mut tokio::process::Command,
+) -> Option<std::io::Result<std::process::Output>> {
+    cmd.kill_on_drop(true)
+        .process_group(0)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    let child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => return Some(Err(e)),
+    };
+    let mut group = KillGroup::new(child.id());
+    let output = within(clock, timeout_ms, child.wait_with_output()).await;
+    if output.is_some() {
+        // Finished: what it left running on purpose stays.
+        group.0 = None;
+    }
+    output
 }
 
 pub struct NodeContext<'a> {
@@ -123,28 +150,11 @@ pub async fn exec_shell_opts_on(
     cmd.env_clear()
         .envs(env)
         .envs(host_env)
-        .current_dir(ctx.run_worktree)
-        .kill_on_drop(true)
-        // The shell leads its own process group, so a timeout (or a dropped step)
-        // can kill everything it started, not only the shell itself.
-        .process_group(0)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
+        .current_dir(ctx.run_worktree);
 
-    let child = cmd
-        .spawn()
-        .map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?;
-    let mut group = KillGroup::new(child.id());
-    // On a timeout the expired future is dropped and so is `group`, which kills
-    // the whole group; a step that finishes disarms it first.
-    let output = within(clock, timeout_ms, child.wait_with_output()).await;
-    let result = match output {
+    let result = match output_in_group(clock, timeout_ms, &mut cmd).await {
         None => return Err(coded_error::into_anyhow(ShellError::TimedOut(timeout_ms))),
-        Some(finished) => {
-            group.0 = None;
-            finished.map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?
-        }
+        Some(finished) => finished.map_err(|e| anyhow::anyhow!("shell exec error: {}", e))?,
     };
 
     let stdout = String::from_utf8_lossy(&result.stdout).to_string();

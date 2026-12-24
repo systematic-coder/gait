@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use super::closed_pipe::{gait, gait_dir_with_workflow};
 
-/// Kills the run's gait process, also when the test fails.
-struct Gait(Child);
+/// Kills the gait process, also when the test fails.
+pub(super) struct Gait(pub(super) Child);
 
 impl Drop for Gait {
     fn drop(&mut self) {
@@ -20,7 +20,7 @@ impl Drop for Gait {
 }
 
 /// Kills the command that outlives its gait process.
-struct Leftover(libc::pid_t);
+pub(super) struct Leftover(pub(super) libc::pid_t);
 
 impl Drop for Leftover {
     fn drop(&mut self) {
@@ -29,7 +29,7 @@ impl Drop for Leftover {
     }
 }
 
-fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
+pub(super) fn wait_until(what: &str, mut done: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");

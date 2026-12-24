@@ -8,6 +8,9 @@
 //! selects.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
 
 use gait_core::embed::TurnSink;
 use gait_core::proto::gait::workflow::v1::workflow_event;
@@ -83,7 +86,7 @@ pub struct LaunchEnv<'a, 's> {
     pub observer: &'a mut dyn WorkflowObserver,
     /// End the process on SIGINT/SIGTERM (130/143) once the running turns and
     /// shell commands are stopped: right for `gait workflow`, wrong for the
-    /// REPL, which goes on (its own handler, and the stopped steps end the run).
+    /// REPL, which goes on once the run has ended as stopped.
     pub exit_on_signal: bool,
 }
 
@@ -149,7 +152,7 @@ async fn run_script_engine(
         exit_on_signal,
         ..
     } = env;
-    let turns = std::sync::Arc::new(crate::script_turns::ScriptTurnExecutor::new(
+    let turns = Arc::new(crate::script_turns::ScriptTurnExecutor::new(
         gait_dir.clone(),
         codebase.clone(),
         run_id.clone(),
@@ -174,27 +177,56 @@ async fn run_script_engine(
         observer,
     )
     .await;
-    // The run is over: a signal now belongs to the caller (the CLI's own
-    // handler, the REPL's, or the default disposition), not to a dead run.
-    stop_handler.abort();
-    // A timed-out turn's SIGKILL runs on a background thread: wait for it.
-    let _ = tokio::task::spawn_blocking(crate::live_stop::join_pending).await;
+    stop_handler.run_ended().await;
     drop(run_lock);
     outcome
 }
 
+/// How long a signalled process waits for the engine to log the stopped steps.
+/// A script that never yields (a plain JS loop) cannot end by itself.
+const RUN_END_LIMIT: Duration = Duration::from_secs(2);
+
+/// The task that waits for this run's stop signal.
+struct StopHandler {
+    task: tokio::task::JoinHandle<()>,
+    /// A signal arrived. Not `live_stop::is_stopping`, which a stop request sets
+    /// too: the task would wait for a signal that never comes.
+    signalled: Arc<AtomicBool>,
+    run_ended: Arc<tokio::sync::Notify>,
+}
+
+impl StopHandler {
+    /// The engine has returned. After a signal this waits for the handler, which
+    /// with `exit_on_signal` ends the process here.
+    async fn run_ended(self) {
+        let signalled = self.signalled.load(Ordering::SeqCst);
+        if !signalled {
+            // A signal now belongs to the caller (the CLI's own handler, the
+            // REPL's, or the default disposition), not to a dead run.
+            self.task.abort();
+        }
+        // A timed-out turn's SIGKILL runs on a background thread: wait for it.
+        let _ = tokio::task::spawn_blocking(crate::live_stop::join_pending).await;
+        if signalled {
+            self.run_ended.notify_one();
+            let _ = self.task.await;
+        }
+    }
+}
+
 /// Install this run's stop handler: the first SIGINT/SIGTERM stops every turn and
 /// shell command in flight (SIGTERM to each process group, then SIGKILL about
-/// 300 ms later), and a step that starts afterwards is stopped as it starts.
+/// 300 ms later), and the engine ends the run as stopped.
 /// With `exit_on_signal` the process then ends with the signal's conventional
-/// status (130, 143), as the one-shot `gait` run does: stopping without exiting
-/// would leave a run that no signal can end (a registered tokio signal replaces
-/// the default disposition). Without it (the REPL) the run goes on to its end with
-/// every later step stopped, and the REPL's own handler keeps the terminal.
+/// status (130, 143), as the one-shot `gait` run does, also when the engine does
+/// not end: a registered tokio signal replaces the default disposition, so no
+/// other signal could end it. Without it (the REPL) the caller goes on.
 /// A step already journaled stays so: `gait workflow continue` resumes from it.
-/// `run_script_engine` aborts the returned task when the run ends by itself.
-fn install_stop_handler(exit_on_signal: bool) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
+fn install_stop_handler(exit_on_signal: bool) -> StopHandler {
+    let signalled = Arc::new(AtomicBool::new(false));
+    let run_ended = Arc::new(tokio::sync::Notify::new());
+    let (signal_seen, ended) = (Arc::clone(&signalled), Arc::clone(&run_ended));
+    let task = tokio::spawn(async move {
         use tokio::signal::unix::{signal, SignalKind};
         let (Ok(mut sigint), Ok(mut sigterm)) = (
             signal(SignalKind::interrupt()),
@@ -209,13 +241,21 @@ fn install_stop_handler(exit_on_signal: bool) -> tokio::task::JoinHandle<()> {
             _ = sigint.recv() => 130,
             _ = sigterm.recv() => 143,
         };
+        signal_seen.store(true, Ordering::SeqCst);
         // `kill` blocks through its SIGTERM-to-SIGKILL escalation: keep it off
         // the runtime's worker threads.
         let _ = tokio::task::spawn_blocking(crate::live_stop::kill_all).await;
         if exit_on_signal {
+            // Past the limit the engine is stuck in the script: exit anyway.
+            let _ = tokio::time::timeout(RUN_END_LIMIT, ended.notified()).await;
             std::process::exit(status);
         }
-    })
+    });
+    StopHandler {
+        task,
+        signalled,
+        run_ended,
+    }
 }
 
 /// Resume a run by id, choosing the engine from the run log itself: a

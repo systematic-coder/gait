@@ -8,6 +8,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use gait_core::proto::gait::workflow::v1::{workflow_event, NodeErrorKind};
+use gait_workflow::launch::{run_named, LaunchEnv};
+use gait_workflow::outcome::WorkflowOutcome;
 use gait_workflow::run_log::WorkflowRunLog;
 use gait_workflow::script::{run_script, ScriptRunOpts};
 use gait_workflow::turn_exec::testing::ScriptedTurnExecutor;
@@ -127,6 +129,10 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
         _ => false,
     });
     assert!(
+        matches!(res, Ok(WorkflowOutcome::Stopped)),
+        "the run ends as stopped: {res:?}"
+    );
+    assert!(
         !finished,
         "a stopped shell step must not be logged as finished: {res:?}"
     );
@@ -168,10 +174,7 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
     )
     .await;
     assert!(
-        matches!(
-            resumed,
-            Ok(gait_workflow::outcome::WorkflowOutcome::Completed)
-        ),
+        matches!(resumed, Ok(WorkflowOutcome::Completed)),
         "continuing a stopped run re-runs the stopped step: {resumed:?}"
     );
     let events = WorkflowRunLog::open(&tmp.path().join("workflow-runs"), "signal-stop-001")
@@ -191,10 +194,14 @@ async fn a_signal_stop_takes_a_running_shell_group_down() {
     gait_workflow::live_stop::reset();
     a_turn_killed_by_a_stop_is_cancelled_and_not_retried().await;
     gait_workflow::live_stop::reset();
-    a_hook_that_fails_during_a_stop_cancels_its_step().await;
+    a_hook_killed_by_a_stop_cancels_its_step().await;
     gait_workflow::live_stop::reset();
-    // The stop above set the latch;, in the same test, so no
-    // other test of this program registers a step while it is set.
+    a_record_command_is_killed_by_a_stop().await;
+    // `run_named` resets the stop itself.
+    a_stop_request_ends_a_run_the_script_cannot_catch().await;
+    gait_workflow::live_stop::reset();
+    // In the same test, so no other test of this program registers a step while
+    // the stop is under way.
     a_step_registered_after_a_stop_is_stopped_at_once();
 }
 
@@ -231,7 +238,7 @@ async fn run_source(
     run_id: &str,
     source: &str,
     turns: Arc<dyn TurnExecutor>,
-) -> anyhow::Result<gait_workflow::outcome::WorkflowOutcome> {
+) -> anyhow::Result<WorkflowOutcome> {
     let script_path = tmp.join(format!("{run_id}.js"));
     std::fs::write(&script_path, source).unwrap();
     let mut sink = gait_core::embed::CliSink::stdio(true);
@@ -359,38 +366,181 @@ async fn a_turn_killed_by_a_stop_is_cancelled_and_not_retried() {
     assert_only_cancelled(tmp.path(), "stop-turn", "t");
 }
 
-/// A before hook that fails while a stop is under way cancels its step, for a
+/// The process id a command writes with [`announce_and_sleep`].
+fn read_pid(path: &Path) -> Option<i32> {
+    std::fs::read_to_string(path).ok()?.trim().parse().ok()
+}
+
+/// A command that writes its process id to `pid_file` and then stays.
+fn announce_and_sleep(pid_file: &Path) -> String {
+    format!(
+        "echo $$ > '{0}.tmp' && mv '{0}.tmp' '{0}' && exec sleep 600",
+        pid_file.display()
+    )
+}
+
+/// Run `source` as run `run_id`, stop it once `pid_file` names a running command,
+/// and check that the run ends as stopped and the command is gone.
+async fn stop_while_command_runs(tmp: &Path, run_id: &str, source: &str, pid_file: &Path) {
+    let stopper = {
+        let pid_file = pid_file.to_path_buf();
+        tokio::spawn(async move {
+            assert!(
+                wait_for(Duration::from_secs(10), || read_pid(&pid_file).is_some()).await,
+                "the command must have started"
+            );
+            tokio::task::spawn_blocking(gait_workflow::live_stop::kill_all)
+                .await
+                .unwrap();
+        })
+    };
+    let outcome = tokio::time::timeout(
+        Duration::from_secs(20),
+        run_source(tmp, run_id, source, Arc::new(ScriptedTurnExecutor::new())),
+    )
+    .await
+    .expect("the stopped run must end, not hang");
+    stopper.await.unwrap();
+    assert!(
+        matches!(outcome, Ok(WorkflowOutcome::Stopped)),
+        "{run_id}: {outcome:?}"
+    );
+    let pid = read_pid(pid_file).expect("pid recorded");
+    assert!(
+        wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
+        "{run_id}: the command (pid {pid}) must be gone"
+    );
+}
+
+/// A before hook running when a stop arrives is killed and cancels its step, for a
 /// shell step and a turn step alike, whatever `onFail` says.
-async fn a_hook_that_fails_during_a_stop_cancels_its_step() {
-    let tmp = TempDir::new().unwrap();
-    init_git_repo(tmp.path());
-    // The stop is already under way when the steps start.
-    tokio::task::spawn_blocking(gait_workflow::live_stop::kill_all)
-        .await
-        .unwrap();
+async fn a_hook_killed_by_a_stop_cancels_its_step() {
     for (run_id, step) in [
         (
             "stop-hook-shell",
-            r#"gait.wf.shell({ id: "h", script: "echo x", onFail: "continue", hooks: { before: "exit 3" } })"#,
+            r#"gait.wf.shell({ id: "h", script: "echo x", onFail: "continue", hooks: { before: HOOK } })"#,
         ),
         (
             "stop-hook-turn",
-            r#"gait.wf.turn({ id: "h", prompt: "x", onFail: "continue", hooks: { before: "exit 3" } })"#,
+            r#"gait.wf.turn({ id: "h", prompt: "x", onFail: "continue", hooks: { before: HOOK } })"#,
         ),
     ] {
+        gait_workflow::live_stop::reset();
+        let tmp = TempDir::new().unwrap();
+        init_git_repo(tmp.path());
+        let pid_file = tmp.path().join("HOOK_PID");
+        let hook = serde_json::to_string(&announce_and_sleep(&pid_file)).unwrap();
         let source = format!(
             r#"
+            const HOOK = {hook};
             await gait.wf.config({{ name: "t" }});
             await {step};
         "#
         );
-        let _ = run_source(
-            tmp.path(),
-            run_id,
-            &source,
-            Arc::new(ScriptedTurnExecutor::new()),
-        )
-        .await;
+        stop_while_command_runs(tmp.path(), run_id, &source, &pid_file).await;
         assert_only_cancelled(tmp.path(), run_id, "h");
     }
+}
+
+/// A record command running when a stop arrives is killed, and the run ends.
+async fn a_record_command_is_killed_by_a_stop() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    let pid_file = tmp.path().join("RECORD_PID");
+    let command = serde_json::to_string(&announce_and_sleep(&pid_file)).unwrap();
+    let source = format!(
+        r#"
+        await gait.wf.config({{ name: "t", record: {{ commands: [{{ id: "r", command: {command} }}] }} }});
+    "#
+    );
+    stop_while_command_runs(tmp.path(), "stop-record", &source, &pid_file).await;
+}
+
+/// A stop request ends a live run from outside, without a signal: the running
+/// command dies, the script can neither catch the stop nor start its next step,
+/// and the log has no final event. The request's sender then holds the run's lock.
+async fn a_stop_request_ends_a_run_the_script_cannot_catch() {
+    let tmp = TempDir::new().unwrap();
+    init_git_repo(tmp.path());
+    let pid_file = tmp.path().join("SHELL_PID");
+    let command = serde_json::to_string(&announce_and_sleep(&pid_file)).unwrap();
+    std::fs::create_dir_all(tmp.path().join("workflows")).unwrap();
+    std::fs::write(
+        tmp.path().join("workflows").join("w.js"),
+        format!(
+            r#"
+            await gait.wf.config({{ name: "w" }});
+            try {{ await gait.wf.shell({{ id: "long", script: {command} }}); }} catch {{}}
+            await gait.wf.shell({{ id: "later", script: "true" }});
+        "#
+        ),
+    )
+    .unwrap();
+
+    let (id_tx, id_rx) = tokio::sync::oneshot::channel::<String>();
+    let sender = {
+        let runs = tmp.path().join("workflow-runs");
+        let pid_file = pid_file.clone();
+        tokio::spawn(async move {
+            let run_dir = runs.join(id_rx.await.unwrap());
+            assert!(
+                wait_for(Duration::from_secs(10), || read_pid(&pid_file).is_some()).await,
+                "the shell must have started"
+            );
+            tokio::task::spawn_blocking(move || {
+                gait_workflow::run_stop::stop_and_lock(&run_dir, Duration::from_secs(20))
+            })
+            .await
+            .unwrap()
+            .unwrap()
+        })
+    };
+    let mut id_tx = Some(id_tx);
+    let mut started = |run_id: &str, _name: &str| {
+        id_tx.take().unwrap().send(run_id.to_string()).unwrap();
+    };
+    let mut sink = gait_core::embed::CliSink::stdio(true);
+    let (run_id, outcome) = tokio::time::timeout(
+        Duration::from_secs(30),
+        run_named(
+            "w",
+            vec![],
+            LaunchEnv {
+                gait_dir: tmp.path().to_path_buf(),
+                codebase: tmp.path().to_path_buf(),
+                started: &mut started,
+                sink: &mut sink,
+                observer: &mut gait_workflow::observer::NullObserver,
+                exit_on_signal: false,
+            },
+        ),
+    )
+    .await
+    .expect("the run must end, not hang")
+    .expect("a stopped run is not a failed one");
+    assert_eq!(outcome, WorkflowOutcome::Stopped);
+    let lock = sender.await.unwrap();
+    assert!(lock.is_some(), "the lock is free once the run has ended");
+
+    let pid = read_pid(&pid_file).expect("pid recorded");
+    assert!(
+        wait_for(Duration::from_secs(5), || !pid_alive(pid)).await,
+        "the shell (pid {pid}) must be gone"
+    );
+    assert_only_cancelled(tmp.path(), &run_id, "long");
+    let runs = tmp.path().join("workflow-runs");
+    let events = WorkflowRunLog::open(&runs, &run_id)
+        .unwrap()
+        .read_events()
+        .unwrap();
+    for event in &events {
+        match &event.kind {
+            Some(workflow_event::Kind::NodeStart(start)) => assert_eq!(start.node_id, "long"),
+            Some(
+                workflow_event::Kind::WorkflowComplete(_) | workflow_event::Kind::WorkflowError(_),
+            ) => panic!("a stopped run has no final event: {event:?}"),
+            _ => {}
+        }
+    }
+    assert!(!runs.join(&run_id).join("stop_request").exists());
 }

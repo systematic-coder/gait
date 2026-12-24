@@ -24,6 +24,9 @@ use sha2::{Digest, Sha256};
 /// Maximum size of a workflow script, in bytes.
 pub const MAX_SCRIPT_BYTES: usize = 1024 * 1024;
 
+/// How often a run whose steps are all quiet looks for a stop.
+const STOP_CHECK_PERIOD: std::time::Duration = std::time::Duration::from_millis(250);
+
 /// The placeholder in `prelude.js` replaced by `build_prelude`.
 const RUN_JSON_PLACEHOLDER: &str = "__GAIT_RUN_JSON__";
 
@@ -217,7 +220,7 @@ pub async fn lock_run(gait_dir: &Path, run_id: &str, script_path: &Path) -> Resu
     std::fs::create_dir_all(&run_dir)?;
     // Taking a busy lock retries with a blocking sleep, so it runs on the
     // blocking pool rather than a runtime thread; the guard is `Send`.
-    tokio::task::spawn_blocking(move || SessionLock::acquire(&run_dir)).await?
+    tokio::task::spawn_blocking(move || crate::run_stop::lock_run_dir(&run_dir)).await?
 }
 
 /// Run one JS workflow script to completion: [`lock_run`], then
@@ -361,6 +364,7 @@ pub async fn run_script_locked(
     let mut workflow_record;
     let mut finished: Option<Result<gait_codemode::RunReport, CodeModeError>> = None;
     let mut paused = false;
+    let mut stopped = false;
     let outcome;
     {
         let engine = StepEngine::new(
@@ -410,7 +414,20 @@ pub async fn run_script_locked(
         );
         tokio::pin!(run_fut);
 
+        // Wakes the loop to look for a stop while every step is quiet.
+        let mut stop_check = tokio::time::interval(STOP_CHECK_PERIOD);
+        stop_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+
         loop {
+            // A signal or a stop request ends the run here. As with a pause, the
+            // run future is dropped, so the script cannot catch the stop or go
+            // on to its next step.
+            if crate::live_stop::is_stopping() || crate::run_stop::is_requested(&run_dir) {
+                stopped = true;
+                // It blocks from SIGTERM to SIGKILL: keep it off the runtime.
+                tokio::task::spawn_blocking(crate::live_stop::kill_all).await?;
+                break;
+            }
             // A requested pause whose steps have all settled: stop the run
             // here. The run future (blocked on the never-resolving pause
             // call) is simply dropped, so no script catch/finally can
@@ -455,6 +472,7 @@ pub async fn run_script_locked(
                         }
                     }
                 }
+                _ = stop_check.tick() => {}
                 _ = std::future::poll_fn(|_cx| {
                     if engine.pause_ready() {
                         std::task::Poll::Ready(())
@@ -470,10 +488,13 @@ pub async fn run_script_locked(
         // Dropping the in-flight futures cancels pending steps (shell children
         // die via kill_on_drop).
         drop(in_flight);
-        if engine.pause_ready() {
+        if !stopped && engine.pause_ready() {
             paused = true;
         }
-        outcome = if paused {
+        outcome = if stopped {
+            engine.cancel_in_flight("the run was stopped");
+            RunEnd::Stopped
+        } else if paused {
             // The run may have completed in the same poll in which a pause
             // became ready. Pausing takes precedence over interpreting the
             // completed report (including unawaited-step and rejection
@@ -517,7 +538,7 @@ pub async fn run_script_locked(
                         message: e.to_string(),
                     }
                 }
-                None => unreachable!("the loop only breaks after finishing or pausing"),
+                None => unreachable!("the loop only breaks after finishing, pausing or stopping"),
             }
         };
         started = engine.started();
@@ -547,6 +568,9 @@ pub async fn run_script_locked(
             observer.on_event(&ev);
             Ok(WorkflowOutcome::GatePaused)
         }
+        // No final event: whoever asked for the stop decides what the log says,
+        // and `continue` resumes the run.
+        RunEnd::Stopped => Ok(WorkflowOutcome::Stopped),
         RunEnd::Completed => {
             // A completed run is replayed from its existing journal.  Do
             // not append another terminal event (or notify observers of
@@ -588,6 +612,7 @@ fn finish_record(
         RunEnd::Completed => "completed",
         RunEnd::Paused { .. } => "paused",
         RunEnd::Failed { .. } => "failed",
+        RunEnd::Stopped => "stopped",
     };
     if let Some(record) = record.as_mut() {
         record::finish(record, record_path, status, run_worktree)?;
@@ -608,6 +633,8 @@ enum RunEnd {
     Completed,
     /// The run failed with this message.
     Failed { message: String },
+    /// A signal or a stop request ended the run.
+    Stopped,
 }
 
 /// Write the terminal `workflow_error` event (if the run started) and turn

@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 use walkdir::WalkDir;
 
-use crate::clock::{within, Clock, SystemClock};
+use crate::clock::{Clock, SystemClock};
+use crate::exec_shell::output_in_group;
 use crate::step::build_shell_env;
 use gait_core::proto::gait::workflow::v1::{RecordCommand, RecordConfig};
 
@@ -119,9 +120,8 @@ async fn run_command(
         .arg(&command.command)
         .env_clear()
         .envs(env)
-        .current_dir(worktree)
-        .kill_on_drop(true);
-    let result = within(clock, timeout_ms, child.output()).await;
+        .current_dir(worktree);
+    let result = output_in_group(clock, timeout_ms, &mut child).await;
     let (exit_code, stdout, stderr, timed_out) = match result {
         Some(Ok(output)) => (
             output.status.code().unwrap_or(-1),

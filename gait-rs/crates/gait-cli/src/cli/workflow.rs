@@ -6,6 +6,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::cli::error::{CliError, CliResult};
+use gait_core::proto::gait::workflow::v1::{workflow_event::Kind, NodeErrorKind, WorkflowEvent};
 use gait_core::session::SessionLock;
 use gait_workflow::observer::CliObserver;
 use gait_workflow::run_log::WorkflowRunLog;
@@ -193,6 +194,24 @@ fn extract_run_options(argv: &[String]) -> anyhow::Result<(RunOptions, Vec<Strin
 /// Exit code of `run --lock-file` when another run holds the lock.
 const RUN_LOCK_HELD_EXIT: u8 = 73;
 
+/// Exit code of `run` and `continue` when the run was stopped, as after a SIGTERM.
+const RUN_STOPPED_EXIT: u8 = 143;
+
+/// The exit code for how a run ended, after saying so if it is not complete.
+fn outcome_exit(outcome: WorkflowOutcome) -> u8 {
+    match outcome {
+        WorkflowOutcome::Completed => 0,
+        WorkflowOutcome::GatePaused => {
+            gait_core::err_line!("[gait workflow] paused at gate");
+            2
+        }
+        WorkflowOutcome::Stopped => {
+            gait_core::err_line!("[gait workflow] stopped");
+            RUN_STOPPED_EXIT
+        }
+    }
+}
+
 /// Lock `path` until this process ends and write the process id into it.
 /// `false`: another run holds the lock, which is reported; the file is left
 /// as it was.
@@ -308,11 +327,7 @@ pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Res
         exit_on_signal: true,
     };
     match gait_workflow::launch::run_named(&name, args, env).await {
-        Ok((_run_id, WorkflowOutcome::Completed)) => Ok(0u8),
-        Ok((_run_id, WorkflowOutcome::GatePaused)) => {
-            gait_core::err_line!("[gait workflow] paused at gate");
-            Ok(2u8)
-        }
+        Ok((_run_id, outcome)) => Ok(outcome_exit(outcome)),
         Err((_run_id, e)) => Err(launch_error(e)),
     }
 }
@@ -487,13 +502,74 @@ pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow
     )
     .await
     {
-        Ok(WorkflowOutcome::Completed) => Ok(0u8),
-        Ok(WorkflowOutcome::GatePaused) => {
-            gait_core::err_line!("[gait workflow] paused at gate");
-            Ok(2u8)
-        }
+        Ok(outcome) => Ok(outcome_exit(outcome)),
         Err(e) => Err(launch_error(e)),
     }
+}
+
+/// How long `abort` waits for a live run to stop.
+const ABORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The step that was running when the run ended: one the log leaves open, or the
+/// one a stop cancelled last. Empty when there is none.
+fn interrupted_step(events: &[WorkflowEvent]) -> String {
+    if let Some(open) = reconstruct_state(events).open_node() {
+        return open.to_string();
+    }
+    match events.last().and_then(|event| event.kind.as_ref()) {
+        Some(Kind::NodeError(e)) if e.kind == NodeErrorKind::Cancelled as i32 => e.node_id.clone(),
+        _ => String::new(),
+    }
+}
+
+/// End the run: stop its engine if one is live (for up to `limit`), then record
+/// the abort in the log, which makes the run "failed". A completed run stays as it
+/// is. Returns what was done. The log is only touched under the run's lock.
+fn abort_run(
+    gait_dir: &Path,
+    workflow_id: &str,
+    limit: std::time::Duration,
+) -> anyhow::Result<&'static str> {
+    let runs_dir = gait_dir.join("workflow-runs");
+    let run_dir = runs_dir.join(workflow_id);
+    // A run id is one plain folder name.
+    let is_plain_name =
+        Path::new(workflow_id).file_name() == Some(std::ffi::OsStr::new(workflow_id));
+    if !is_plain_name || !run_dir.is_dir() {
+        return Err(CliError::not_found(format!(
+            "[gait] no workflow run {workflow_id}"
+        )));
+    }
+    let abort_failure =
+        |e: anyhow::Error| CliError::failed(format!("[gait] cannot abort {workflow_id}: {e:#}"));
+    let Some(_run_lock) =
+        gait_workflow::run_stop::stop_and_lock(&run_dir, limit).map_err(abort_failure)?
+    else {
+        return Err(CliError::failed(format!(
+            "[gait] workflow {workflow_id} is still running: it did not stop within {} s",
+            limit.as_secs()
+        )));
+    };
+    // The engine may have been stopped before it created its log.
+    let run_log = if run_dir.join("log.jsonl").exists() {
+        WorkflowRunLog::open(&runs_dir, workflow_id)
+    } else {
+        WorkflowRunLog::create(&runs_dir, workflow_id)
+    }
+    .map_err(abort_failure)?;
+    let events = run_log
+        .read_events()
+        .map_err(|e| read_failure(workflow_id, &e))?;
+    if events
+        .iter()
+        .any(|event| matches!(event.kind, Some(Kind::WorkflowComplete(_))))
+    {
+        return Ok("already_completed");
+    }
+    run_log
+        .workflow_error(workflow_id, &interrupted_step(&events), "aborted by user")
+        .map_err(abort_failure)?;
+    Ok("aborted")
 }
 
 pub fn cmd_workflow_abort(argv: &[String], gait_dir: PathBuf, pretty: bool) -> CliResult {
@@ -506,33 +582,11 @@ pub fn cmd_workflow_abort(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
         }
     };
 
-    // Abort must change recoverable state: write a terminal WorkflowError into the
-    // run log so `reconstruct_state` folds the run to "failed" and `list`/`continue`
-    // no longer treat it as resumable. (The run log is the sole source of truth —
-    // there is no bookkeeping session to commit.)
-    let workflow_runs_dir = gait_dir.join("workflow-runs");
-    let run_log = match WorkflowRunLog::open(&workflow_runs_dir, &workflow_id) {
-        Ok(l) => l,
-        Err(_) => return Err(open_failure(&workflow_id)),
-    };
-    // Best-effort: record the node that was in flight (if any) for context.
-    let failed_node = match run_log.read_events() {
-        Ok(evs) => reconstruct_state(&evs)
-            .open_node()
-            .map(|s| s.to_string())
-            .unwrap_or_default(),
-        Err(e) => return Err(read_failure(&workflow_id, &e)),
-    };
-    if let Err(e) = run_log.workflow_error(&workflow_id, &failed_node, "aborted by user") {
-        return Err(CliError::failed(format!(
-            "[gait] failed to record abort for {}: {}",
-            workflow_id, e
-        )));
-    }
+    let action = abort_run(&gait_dir, &workflow_id, ABORT_LIMIT)?;
     gait_core::out_line!(
         "{}",
         gait_ops::render_json(
-            &serde_json::json!({"workflow_id": workflow_id, "action": "aborted"}),
+            &serde_json::json!({"workflow_id": workflow_id, "action": action}),
             pretty
         )
     );
@@ -703,6 +757,85 @@ mod abort_tests {
         );
         assert_eq!(after.workflow_status(), "failed");
         assert_eq!(after.failed_node.as_deref(), Some("build"));
+    }
+
+    fn started_run(runs: &Path, run_id: &str) -> WorkflowRunLog {
+        let log = WorkflowRunLog::create(runs, run_id).unwrap();
+        log.script_workflow_start(run_id, "deploy", "wf.js", "deadbeef", "", &[])
+            .unwrap();
+        log.node_start("build", "shell", 1, "").unwrap();
+        log
+    }
+
+    #[test]
+    fn abort_of_a_dead_run_names_the_step_its_stop_cancelled() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        let log = started_run(&runs, "deploy-1");
+        log.node_cancelled("build", "the run was stopped", 1)
+            .unwrap();
+        // Left behind by an abort that was itself killed.
+        std::fs::write(runs.join("deploy-1").join("stop_request"), "").unwrap();
+
+        assert_eq!(
+            abort_run(td.path(), "deploy-1", ABORT_LIMIT).unwrap(),
+            "aborted"
+        );
+
+        let after = reconstruct_state(&log.read_events().unwrap());
+        assert_eq!(after.workflow_status(), "failed");
+        assert_eq!(after.failed_node.as_deref(), Some("build"));
+        assert!(!runs.join("deploy-1").join("stop_request").exists());
+    }
+
+    #[test]
+    fn abort_leaves_a_completed_run_alone() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        let log = started_run(&runs, "deploy-1");
+        log.workflow_complete("deploy-1").unwrap();
+        let log_path = runs.join("deploy-1").join("log.jsonl");
+        let before = std::fs::read(&log_path).unwrap();
+
+        assert_eq!(
+            abort_run(td.path(), "deploy-1", ABORT_LIMIT).unwrap(),
+            "already_completed"
+        );
+        assert_eq!(std::fs::read(&log_path).unwrap(), before);
+    }
+
+    #[test]
+    fn abort_of_a_run_that_does_not_stop_changes_nothing() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        started_run(&runs, "deploy-1");
+        let run_dir = runs.join("deploy-1");
+        let before = std::fs::read(run_dir.join("log.jsonl")).unwrap();
+        let _engine = SessionLock::acquire(&run_dir).unwrap();
+
+        let err = abort_run(td.path(), "deploy-1", std::time::Duration::ZERO)
+            .expect_err("the run is still live");
+
+        assert!(format!("{err:#}").contains("still running"), "{err:#}");
+        assert_eq!(std::fs::read(run_dir.join("log.jsonl")).unwrap(), before);
+        assert!(!run_dir.join("stop_request").exists());
+    }
+
+    #[test]
+    fn abort_takes_only_a_plain_run_id() {
+        let td = tempfile::TempDir::new().unwrap();
+        started_run(&td.path().join("workflow-runs"), "deploy-1");
+        for id in ["", ".", "..", "../workflow-runs", "deploy-1/", "deploy-1/."] {
+            let err = abort_run(td.path(), id, ABORT_LIMIT).expect_err(id);
+            assert!(
+                matches!(
+                    coded_error::downcast_ref::<CliError>(&err),
+                    Some(CliError::NotFound(_))
+                ),
+                "{id:?}: {err:#}"
+            );
+        }
+        assert!(!td.path().join("lock").exists());
     }
 }
 

@@ -16,6 +16,7 @@ pub mod outcome;
 pub mod output;
 pub mod record;
 pub mod run_log;
+pub mod run_stop;
 pub mod script;
 pub mod script_turns;
 pub mod step;

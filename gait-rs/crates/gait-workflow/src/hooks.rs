@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use crate::clock::{within, Clock, SystemClock};
+use crate::clock::{Clock, SystemClock};
+use crate::exec_shell::output_in_group;
 
 /// Run a hook command with a CLEARED environment: only the shared step env
 /// (`step::build_shell_env`) is visible. `cwd`, when given, is the hook's
@@ -28,11 +29,7 @@ pub async fn run_hook_on(
     if let Some(dir) = cwd {
         command.current_dir(dir);
     }
-    // Without this, a timed-out hook's `sh` (and whatever it spawned) leaks as
-    // an orphan on drop — same fix as exec_shell.rs's finding #4 kill_on_drop.
-    command.kill_on_drop(true);
-
-    let result = within(clock, timeout_ms, command.output()).await;
+    let result = output_in_group(clock, timeout_ms, &mut command).await;
 
     match result {
         Some(Ok(o)) => {
