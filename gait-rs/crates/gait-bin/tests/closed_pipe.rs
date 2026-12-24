@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-fn gait_dir_with_workflow(root: &Path) -> std::path::PathBuf {
+pub(super) fn gait_dir_with_workflow(root: &Path) -> std::path::PathBuf {
     let dir = root.join("gd");
     std::fs::create_dir_all(dir.join("codebase")).unwrap();
     std::fs::create_dir_all(dir.join("workflows")).unwrap();
@@ -37,7 +37,7 @@ fn broken_pipe() -> Stdio {
     Stdio::from(writer)
 }
 
-fn gait(dir: &Path, args: &[&str]) -> Command {
+pub(super) fn gait(dir: &Path, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_gait"));
     cmd.args(args).arg("--gait-dir").arg(dir);
     cmd.env_remove("GAIT_DIR")

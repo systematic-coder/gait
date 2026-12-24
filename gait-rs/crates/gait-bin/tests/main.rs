@@ -24,6 +24,7 @@ mod output_capture;
 mod providers;
 mod reply;
 mod retired_event_kind;
+mod run_lock;
 mod run_tool_hand;
 mod sessions_and_log;
 mod signin_stop;

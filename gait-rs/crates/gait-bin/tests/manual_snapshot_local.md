@@ -286,6 +286,11 @@ run was interrupted; its earlier side effects are not undone. `gait workflow lis
 and `log` only see workflow runs, never ordinary tasks or REPL turns. `gait workflow
 run` exits 2 when paused at a gate and 0 when paused at a turn without a prompt.
 
+`gait workflow run --lock-file PATH`, with the option before the workflow name, holds an
+exclusive lock on PATH until the gait process ends, however it ends, and writes that
+process's id into the file. While another run holds it, no run is created and the
+command exits 73. PATH is created if missing and never deleted.
+
 `enable`/`disable`/`register`/`unregister`/`load`/`unload` also accept a `skill` kind —
 that usage works in every Gait build (see the Skills guide), since skills are not part of
 this extensions capability.

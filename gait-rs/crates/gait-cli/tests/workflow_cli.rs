@@ -375,3 +375,140 @@ async fn run_id_file_gets_the_run_id() {
     .expect("trailing --run-id-file is a workflow argument");
     assert!(!late.exists());
 }
+
+/// A held `--lock-file` ends `run` with 73: no run, no run id file, and the
+/// holder's content untouched.
+#[tokio::test]
+async fn held_lock_file_creates_no_run() {
+    let td = tempfile::TempDir::new().unwrap();
+    let gait_dir = td.path().to_path_buf();
+    init_git_repo(&gait_dir);
+    init_codebase(&gait_dir);
+    let marker = td.path().join("marker");
+    write_script(&gait_dir, "r", &marker, "ok");
+
+    let lock = td.path().join("run.lock");
+    std::fs::write(&lock, "4242").unwrap();
+    let holder = std::fs::File::open(&lock).unwrap();
+    holder.try_lock().unwrap();
+    let id_file = td.path().join("run.id");
+
+    let code = cmd_workflow_run(
+        &[
+            "--run-id-file".to_string(),
+            id_file.display().to_string(),
+            "--lock-file".to_string(),
+            lock.display().to_string(),
+            "r".to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect("a held lock is an exit code, not an error");
+
+    assert_eq!(code, 73u8);
+    assert!(run_ids(&gait_dir).is_empty());
+    assert!(!id_file.exists());
+    assert!(!marker.exists());
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "4242");
+}
+
+/// A free `--lock-file` is locked and holds this process's id, in both
+/// spellings and on either side of `--run-id-file`. The lock outlasts the call:
+/// it ends with the process.
+#[tokio::test]
+async fn free_lock_file_is_locked_and_holds_the_pid() {
+    let td = tempfile::TempDir::new().unwrap();
+    let gait_dir = td.path().to_path_buf();
+    init_git_repo(&gait_dir);
+    init_codebase(&gait_dir);
+    let marker = td.path().join("marker");
+    write_script(&gait_dir, "r", &marker, "ok");
+
+    let first = td.path().join("first.lock");
+    std::fs::write(&first, "a longer content left by an earlier run").unwrap();
+    let second = td.path().join("second.lock");
+    let first_id = td.path().join("first.id");
+    let second_id = td.path().join("second.id");
+    let calls = [
+        vec![
+            "--lock-file".to_string(),
+            first.display().to_string(),
+            "--run-id-file".to_string(),
+            first_id.display().to_string(),
+            "r".to_string(),
+        ],
+        vec![
+            format!("--run-id-file={}", second_id.display()),
+            format!("--lock-file={}", second.display()),
+            "r".to_string(),
+        ],
+    ];
+    for argv in calls {
+        let code = cmd_workflow_run(&argv, gait_dir.clone())
+            .await
+            .expect("run with --lock-file");
+        assert_eq!(code, 0u8);
+    }
+
+    assert_eq!(run_ids(&gait_dir).len(), 2);
+    assert!(first_id.exists() && second_id.exists());
+    for lock in [&first, &second] {
+        assert_eq!(
+            std::fs::read_to_string(lock).unwrap(),
+            std::process::id().to_string()
+        );
+        let other = std::fs::File::open(lock).unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+    }
+}
+
+/// A `--lock-file` that cannot be opened, or has no usable value, is an
+/// ordinary error and creates no run; after the name the option is the
+/// workflow's.
+#[tokio::test]
+async fn bad_lock_file_is_an_error() {
+    let td = tempfile::TempDir::new().unwrap();
+    let gait_dir = td.path().to_path_buf();
+    init_git_repo(&gait_dir);
+    init_codebase(&gait_dir);
+    let marker = td.path().join("marker");
+    write_script(&gait_dir, "r", &marker, "ok");
+    let id_file = td.path().join("run.id");
+    let missing_dir = td.path().join("no-such-dir").join("x.lock");
+
+    for bad in [
+        vec![format!("--lock-file={}", missing_dir.display())],
+        vec![format!("--lock-file={}", td.path().display())],
+        vec!["--lock-file=".to_string()],
+        vec!["--lock-file".to_string(), "--pretty".to_string()],
+    ] {
+        let mut argv = vec![format!("--run-id-file={}", id_file.display())];
+        argv.extend(bad);
+        argv.push("r".to_string());
+        cmd_workflow_run(&argv, gait_dir.clone())
+            .await
+            .expect_err("a bad --lock-file fails");
+    }
+    cmd_workflow_run(&["--lock-file".to_string()], gait_dir.clone())
+        .await
+        .expect_err("missing value fails");
+    assert!(run_ids(&gait_dir).is_empty());
+    assert!(!id_file.exists());
+
+    let late = td.path().join("late.lock");
+    cmd_workflow_run(
+        &[
+            "r".to_string(),
+            "--lock-file".to_string(),
+            late.display().to_string(),
+        ],
+        gait_dir.clone(),
+    )
+    .await
+    .expect("trailing --lock-file is a workflow argument");
+    assert!(!late.exists());
+}

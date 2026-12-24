@@ -45,7 +45,7 @@ everything it does outside the script goes through `gait.wf`.
 ## Commands
 
 ```bash
-gait workflow run [--run-id-file PATH] <name> [args...]   # run <gait-dir>/workflows/<name>.js; PATH gets the run id as soon as the run exists
+gait workflow run [--run-id-file PATH] [--lock-file PATH] <name> [args...]   # run <gait-dir>/workflows/<name>.js
 gait workflow continue <run-id>           # resume a paused or interrupted run
 gait workflow list                        # runs and their status
 gait workflow log <run-id>                # one JSON object per logged event
@@ -57,6 +57,16 @@ In the REPL, `/workflow <name> [args...]` runs a workflow.
 
 `run` and `continue` exit 0 when the run completes and 2 when it pauses at a gate.
 `list` and `log` only see workflow runs, never ordinary tasks or REPL turns.
+
+Both options of `run` go before the workflow name; what follows the name belongs to
+the script.
+
+- `--run-id-file PATH`: PATH gets the run id as soon as the run exists.
+- `--lock-file PATH`: the run holds an exclusive lock (`flock`) on PATH until the
+  gait process ends, however it ends, and PATH holds that process's id. Commands the
+  run starts do not keep the lock. While another run holds it, no run is created, the
+  run id file is not written and `run` exits 73. PATH is created if missing and never
+  deleted.
 
 ## The script API
 

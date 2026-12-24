@@ -2,6 +2,7 @@
 //! Pulled out of gait-bin so the bin can become a thin dispatcher.
 
 use clap::Parser;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::cli::error::{CliError, CliResult};
@@ -152,28 +153,81 @@ pub fn cmd_workflow_types(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
     Ok(())
 }
 
-/// Pull leading `--run-id-file PATH` / `--run-id-file=PATH` flags off the
-/// `run` argv. Only tokens before the workflow name count: everything after
-/// the name belongs to the workflow script.
-fn extract_run_id_file(argv: &[String]) -> anyhow::Result<(Option<PathBuf>, Vec<String>)> {
-    let needs_path = || CliError::usage("[gait] --run-id-file needs a path");
-    let mut found: Option<PathBuf> = None;
+/// The options of `run` that come before the workflow name.
+#[derive(Default)]
+struct RunOptions {
+    run_id_file: Option<PathBuf>,
+    lock_file: Option<PathBuf>,
+}
+
+/// Pull the leading `--run-id-file` / `--lock-file` options (`--opt PATH` or
+/// `--opt=PATH`) off the `run` argv. Only tokens before the workflow name
+/// count: everything after the name belongs to the workflow script.
+fn extract_run_options(argv: &[String]) -> anyhow::Result<(RunOptions, Vec<String>)> {
+    let mut found = RunOptions::default();
     let mut i = 0;
     while i < argv.len() {
-        let value = if argv[i] == "--run-id-file" {
-            i += 1;
-            Some(argv.get(i).ok_or_else(needs_path)?.as_str())
-        } else {
-            argv[i].strip_prefix("--run-id-file=")
+        let (option, inline) = match argv[i].split_once('=') {
+            Some((option, value)) => (option, Some(value)),
+            None => (argv[i].as_str(), None),
         };
+        let slot = match option {
+            "--run-id-file" => &mut found.run_id_file,
+            "--lock-file" => &mut found.lock_file,
+            _ => break,
+        };
+        let value = inline.or_else(|| {
+            i += 1;
+            argv.get(i).map(String::as_str)
+        });
         match value {
-            Some(v) if v.is_empty() || v.starts_with('-') => return Err(needs_path()),
-            Some(v) => found = Some(PathBuf::from(v)),
-            None => break,
+            Some(v) if !v.is_empty() && !v.starts_with('-') => *slot = Some(PathBuf::from(v)),
+            _ => return Err(CliError::usage(format!("[gait] {option} needs a path"))),
         }
         i += 1;
     }
     Ok((found, argv[i..].to_vec()))
+}
+
+/// Exit code of `run --lock-file` when another run holds the lock.
+const RUN_LOCK_HELD_EXIT: u8 = 73;
+
+/// Lock `path` until this process ends and write the process id into it.
+/// `false`: another run holds the lock, which is reported; the file is left
+/// as it was.
+fn take_run_lock(path: &Path) -> anyhow::Result<bool> {
+    let failed =
+        |e: std::io::Error| CliError::failed(format!("[gait] cannot lock {}: {e}", path.display()));
+    // Not truncated on open: the content belongs to whoever holds the lock.
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .map_err(failed)?;
+    match file.try_lock() {
+        Ok(()) => {}
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let holder = std::io::read_to_string(&file)
+                .ok()
+                .and_then(|text| text.trim().parse::<u32>().ok())
+                .map_or_else(|| "?".to_string(), |pid| pid.to_string());
+            gait_core::err_line!(
+                "[gait] --lock-file {} is held by another run (pid {holder})",
+                path.display()
+            );
+            return Ok(false);
+        }
+        Err(std::fs::TryLockError::Error(e)) => return Err(failed(e)),
+    }
+    file.set_len(0)
+        .and_then(|()| write!(file, "{}", std::process::id()))
+        .map_err(failed)?;
+    // Never closed: the lock lasts until the process ends. The descriptor is
+    // close-on-exec, so no command this process starts keeps it.
+    std::mem::forget(file);
+    Ok(true)
 }
 
 /// Temp file next to `path` (unique per process) used for the atomic write.
@@ -214,16 +268,23 @@ fn write_run_id_file(path: &Path, id: &str) -> anyhow::Result<()> {
 }
 
 pub async fn cmd_workflow_run(argv: &[String], gait_dir: PathBuf) -> anyhow::Result<u8> {
-    let (run_id_file, argv) = extract_run_id_file(argv)?;
+    let (options, argv) = extract_run_options(argv)?;
+    let run_id_file = options.run_id_file;
     let name = match argv.first() {
         Some(n) => n.clone(),
         None => {
             return Err(CliError::usage(
-                "[gait] usage: gait workflow run [--run-id-file PATH] <name> [args...]",
+                "[gait] usage: gait workflow run [--run-id-file PATH] [--lock-file PATH] <name> [args...]",
             ))
         }
     };
     let args: Vec<String> = argv[1..].to_vec();
+    // Before the run exists and before the run id file is touched.
+    if let Some(path) = &options.lock_file {
+        if !take_run_lock(path)? {
+            return Ok(RUN_LOCK_HELD_EXIT);
+        }
+    }
     // Fail before the run exists if the path is unwritable.
     if let Some(path) = &run_id_file {
         probe_run_id_file(path)?;

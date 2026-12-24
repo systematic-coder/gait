@@ -302,6 +302,11 @@ and `log` only see workflow runs, never ordinary tasks or REPL turns. `gait work
 run` exits 2 when paused at a gate. Every turn needs a prompt; use `gate` to wait
 for a person.
 
+`gait workflow run --lock-file PATH`, with the option before the workflow name, holds an
+exclusive lock on PATH until the gait process ends, however it ends, and writes that
+process's id into the file. While another run holds it, no run is created and the
+command exits 73. PATH is created if missing and never deleted.
+
 `enable`/`disable`/`register`/`unregister`/`load`/`unload` also accept a `skill` kind —
 that usage works in every Gait build (see the Skills guide), since skills are not part of
 this extensions capability.
@@ -399,6 +404,8 @@ A command that fails exits with the code of its error's class:
   timed out before the first byte, the provider answered 429 or 500 to 504.
 - 70 (unclassified): the error has no code, so gait cannot say what kind of failure it is.
 - 2: a clap usage error.
+- 73: the run lock is held: another run holds the `--lock-file` of a workflow run, so no
+  run was created.
 
 A failed run's final JSON line on stdout carries the reason under `state.failed`:
 `errorCode`, `errorClass` and `message`, copied from the failed turn. A failure with no
