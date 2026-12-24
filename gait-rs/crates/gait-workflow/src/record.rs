@@ -70,7 +70,7 @@ pub async fn begin_on(
             if !ids.insert(command.id.clone()) {
                 anyhow::bail!("duplicate record command id '{}'", command.id);
             }
-            commands.push(run_command(clock, command, worktree).await);
+            commands.push(run_command(clock, run_id, command, worktree).await);
         }
     }
     Ok(WorkflowRecord {
@@ -107,14 +107,16 @@ pub fn read(path: &Path) -> anyhow::Result<WorkflowRecord> {
 
 async fn run_command(
     clock: &dyn Clock,
+    run_id: &str,
     command: &RecordCommand,
     worktree: &Path,
 ) -> RecordCommandResult {
     let timeout_ms = command.timeout_ms;
     let start = Instant::now();
     let mut child = tokio::process::Command::new("sh");
-    let env = build_shell_env(&BTreeMap::new(), &BTreeMap::new(), &[])
-        .expect("empty record environment cannot contain a reserved key");
+    let well_known = BTreeMap::from([("WORKFLOW_ID".to_string(), run_id.to_string())]);
+    let env = build_shell_env(&well_known, &BTreeMap::new(), &[])
+        .expect("a record command has no env of its own that could use a reserved key");
     child
         .arg("-c")
         .arg(&command.command)

@@ -84,9 +84,10 @@ pub struct LaunchEnv<'a, 's> {
     pub started: &'a mut Started<'s>,
     pub sink: &'a mut dyn TurnSink,
     pub observer: &'a mut dyn WorkflowObserver,
-    /// End the process on SIGINT/SIGTERM (130/143) once the running turns and
-    /// shell commands are stopped: right for `gait workflow`, wrong for the
-    /// REPL, which goes on once the run has ended as stopped.
+    /// The process exists for this one run (`gait workflow`): SIGINT/SIGTERM end it
+    /// (130/143) once the running turns and shell commands are stopped, and it keeps
+    /// the run's lock until it ends. False for the REPL: its own signal handler
+    /// ends the session and drops the run.
     pub exit_on_signal: bool,
 }
 
@@ -134,7 +135,8 @@ pub async fn run_named(
 }
 
 /// The script engine for a fresh (or resumed-by-id) named run. `run_lock` is
-/// released once everything the run started has been stopped.
+/// released once everything the run started has been stopped; with
+/// `exit_on_signal` only when the process ends.
 async fn run_script_engine(
     run_lock: SessionLock,
     script_path: PathBuf,
@@ -178,7 +180,10 @@ async fn run_script_engine(
     )
     .await;
     stop_handler.run_ended().await;
-    drop(run_lock);
+    if exit_on_signal {
+        // Whoever gets the lock next (`abort`) then knows this process is ending.
+        std::mem::forget(run_lock);
+    }
     outcome
 }
 
@@ -220,7 +225,7 @@ impl StopHandler {
 /// With `exit_on_signal` the process then ends with the signal's conventional
 /// status (130, 143), as the one-shot `gait` run does, also when the engine does
 /// not end: a registered tokio signal replaces the default disposition, so no
-/// other signal could end it. Without it (the REPL) the caller goes on.
+/// other signal could end it. Without it (the REPL) ending is up to the caller.
 /// A step already journaled stays so: `gait workflow continue` resumes from it.
 fn install_stop_handler(exit_on_signal: bool) -> StopHandler {
     let signalled = Arc::new(AtomicBool::new(false));

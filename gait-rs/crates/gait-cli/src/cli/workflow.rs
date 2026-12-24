@@ -226,7 +226,7 @@ fn take_run_lock(path: &Path) -> anyhow::Result<bool> {
         .truncate(false)
         .open(path)
         .map_err(failed)?;
-    match file.try_lock() {
+    match gait_core::session::lock::try_lock_with_retry(&file) {
         Ok(()) => {}
         Err(std::fs::TryLockError::WouldBlock) => {
             let holder = std::io::read_to_string(&file)
@@ -458,16 +458,8 @@ struct ContinueArgs {
 }
 
 pub async fn cmd_workflow_continue(argv: &[String], gait_dir: PathBuf) -> anyhow::Result<u8> {
-    let parsed = match ContinueArgs::try_parse_from(argv) {
-        Ok(a) => a,
-        // clap's message already ends in a newline; main adds its own, so trim
-        // it to keep the printed bytes identical to the old `eprint!`.
-        Err(e) => {
-            return Err(CliError::usage(
-                format!("{e}").trim_end_matches('\n').to_string(),
-            ))
-        }
-    };
+    let parsed = ContinueArgs::try_parse_from(argv)
+        .map_err(|e| CliError::usage_with("[gait] workflow continue", e))?;
     let workflow_id = parsed.run_id;
 
     // The log must be openable BEFORE the engine is chosen; the engine
@@ -572,6 +564,24 @@ fn abort_run(
     Ok("aborted")
 }
 
+/// Refuse to abort a live run from one of its own commands: the stop would end
+/// this process before it could record the abort. `own_run` is the `WORKFLOW_ID` of
+/// this process, which gait gives to shell steps, hooks and record commands.
+fn refuse_own_run(
+    gait_dir: &Path,
+    workflow_id: &str,
+    own_run: Option<&std::ffi::OsStr>,
+) -> CliResult {
+    let run_dir = gait_dir.join("workflow-runs").join(workflow_id);
+    if own_run == Some(std::ffi::OsStr::new(workflow_id)) && SessionLock::is_running(&run_dir) {
+        return Err(CliError::failed(format!(
+            "[gait] cannot abort {workflow_id} from inside it: this command is part of that run \
+             (WORKFLOW_ID). Fail the step instead, or abort from outside the run"
+        )));
+    }
+    Ok(())
+}
+
 pub fn cmd_workflow_abort(argv: &[String], gait_dir: PathBuf, pretty: bool) -> CliResult {
     let workflow_id = match argv.first() {
         Some(id) => id.clone(),
@@ -582,6 +592,11 @@ pub fn cmd_workflow_abort(argv: &[String], gait_dir: PathBuf, pretty: bool) -> C
         }
     };
 
+    refuse_own_run(
+        &gait_dir,
+        &workflow_id,
+        std::env::var_os("WORKFLOW_ID").as_deref(),
+    )?;
     let action = abort_run(&gait_dir, &workflow_id, ABORT_LIMIT)?;
     gait_core::out_line!(
         "{}",
@@ -822,6 +837,22 @@ mod abort_tests {
     }
 
     #[test]
+    fn only_a_command_of_the_live_run_is_refused() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        started_run(&runs, "deploy-1");
+        let own = Some(std::ffi::OsStr::new("deploy-1"));
+        refuse_own_run(td.path(), "deploy-1", own).expect("the run is not live");
+
+        let _engine = SessionLock::acquire(&runs.join("deploy-1")).unwrap();
+        let err = refuse_own_run(td.path(), "deploy-1", own).expect_err("inside the live run");
+        assert!(format!("{err:#}").contains("from inside it"), "{err:#}");
+        for other in [None, Some(std::ffi::OsStr::new("deploy-2"))] {
+            refuse_own_run(td.path(), "deploy-1", other).expect("not this run's command");
+        }
+    }
+
+    #[test]
     fn abort_takes_only_a_plain_run_id() {
         let td = tempfile::TempDir::new().unwrap();
         started_run(&td.path().join("workflow-runs"), "deploy-1");
@@ -934,6 +965,31 @@ mod list_tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn list_and_log_leave_a_torn_last_line_in_the_file() {
+        let td = tempfile::TempDir::new().unwrap();
+        let runs = td.path().join("workflow-runs");
+        let log = WorkflowRunLog::create(&runs, "deploy-1").unwrap();
+        log.script_workflow_start("deploy-1", "deploy", "wf.js", "deadbeef", "", &[])
+            .unwrap();
+        // The engine is in the middle of its next append.
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(log.path())
+            .unwrap();
+        file.write_all(br#"{"version":1,"id":"next","seq":2,"nodeSt"#)
+            .unwrap();
+        let before = std::fs::read(log.path()).unwrap();
+
+        let summaries = collect_workflow_summaries(&runs);
+        assert_eq!(summaries.len(), 1);
+        assert_eq!(summaries[0].status, "running");
+        assert_eq!(std::fs::read(log.path()).unwrap(), before, "after list");
+
+        assert_eq!(workflow_log_lines(td.path(), "deploy-1").len(), 1);
+        assert_eq!(std::fs::read(log.path()).unwrap(), before, "after log");
     }
 
     #[test]

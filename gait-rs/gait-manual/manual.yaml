@@ -225,7 +225,8 @@ guides:
       `gait workflow types` writes the type declarations for the script API. A step's
       `model` names a gait inference (an entry under `inferences/`); an unknown name fails
       the step. Shell steps run in a private worktree of the run, not the codebase (use
-      `$CODEBASE`), with no permission prompt and no sandbox.
+      `$CODEBASE`), with no permission prompt and no sandbox. Shell steps, hooks and
+      record commands have no stdin and no terminal.
 
       `gait workflow continue --force` resumes the script saved in the run log even if the
       file on disk has changed; without it an edited script is a hard error.
@@ -242,7 +243,8 @@ guides:
       `gait workflow abort <run-id>` ends a run: it stops the gait process that runs it, with
       its turns, commands and hooks, then marks the run failed. It fails and changes nothing if
       that process does not stop within 10 seconds. A completed run stays completed. A `run` or
-      `continue` stopped this way exits 143, as after a SIGTERM.
+      `continue` stopped this way exits 143, as after a SIGTERM. A run's own shell steps, hooks
+      and record commands cannot abort it; do not let a turn's agent try.
 
       `gait workflow run --lock-file PATH`, with the option before the workflow name, holds an
       exclusive lock on PATH until the gait process ends, however it ends, and writes that

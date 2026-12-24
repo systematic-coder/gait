@@ -28,6 +28,12 @@ impl CliError {
     pub fn usage(message: impl Into<String>) -> anyhow::Error {
         coded_error::into_anyhow(Self::Usage(message.into()))
     }
+    /// `CliError::Usage` with `cause` kept as its source: prints
+    /// `"{label}: {cause}"`.
+    pub fn usage_with(label: &str, cause: impl Into<anyhow::Error>) -> anyhow::Error {
+        let usage = Self::Usage(label.to_owned());
+        coded_error::attach(cause.into().context(Self::Usage(label.to_owned())), &usage)
+    }
     pub fn invalid_input(message: impl Into<String>) -> anyhow::Error {
         coded_error::into_anyhow(Self::InvalidInput(message.into()))
     }
@@ -127,6 +133,19 @@ mod tests {
         assert_eq!(exit_code_anyhow(&CliError::not_found("x")), 65);
         assert_eq!(exit_code_anyhow(&CliError::failed("x")), 69);
         assert_eq!(exit_code_anyhow(&anyhow::anyhow!("uncoded")), 70);
+    }
+
+    #[test]
+    fn usage_with_keeps_its_cause() {
+        let cause = std::io::Error::other("no such flag");
+        let err = CliError::usage_with("[gait] run", cause);
+        assert_eq!(coded_error::cli::exit_code_anyhow(&err), 65);
+        assert_eq!(format!("{err:#}"), "[gait] run: no such flag");
+        assert!(matches!(
+            coded_error::downcast_ref::<CliError>(&err),
+            Some(CliError::Usage(_))
+        ));
+        assert!(coded_error::downcast_ref::<std::io::Error>(&err).is_some());
     }
 
     #[test]

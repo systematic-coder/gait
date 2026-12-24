@@ -67,6 +67,11 @@ stop within 10 seconds (a script stuck in a plain JS loop), `abort` fails and ch
 nothing. A completed run stays completed. After a `kill -9` of the gait process, `abort`
 marks the run failed but does not reach the commands it left running.
 
+A run cannot abort itself: in its shell steps, hooks and record commands `abort` with
+the run's own id fails and changes nothing. To end the run from there, fail the step. Do
+not let a turn's agent abort its own run: gait does not detect that case, and the agent
+is stopped before the run is marked failed.
+
 Both options of `run` go before the workflow name; what follows the name belongs to
 the script.
 
@@ -156,12 +161,14 @@ command that opens `/dev/tty` (an ssh or git credential prompt) cannot read it f
 it stops until the step times out.
 
 Shell steps, hooks and record commands run as ordinary processes of your user, with no
-permission prompt and no sandbox. Read a script before you run it.
+permission prompt and no sandbox. Read a script before you run it. They have no stdin
+(it is empty) and no terminal, so a command that asks a question gets no answer.
 
 Their environment is cleared. Only `PATH`, `HOME`, `SSH_AUTH_SOCK`, `GH_TOKEN`,
 `CARGO_HOME`, `RUSTUP_HOME`, `TMPDIR` and `LANG` are passed through. Steps also get
 `WORKFLOW_ID`, `SESSION_ID`, `NODE_ID`, `CODEBASE`, `WORKSPACE` and `ARGS`; hooks get
-`FAILED_NODE` as well. A step's `env` cannot override these or set `GAIT_*` names.
+`FAILED_NODE` as well, record commands only `WORKFLOW_ID`. A step's `env` cannot override
+these or set `GAIT_*` names.
 
 To pass a value into a command safely, use the `sh` template. Values travel as
 environment variables and are never pasted into the command text:

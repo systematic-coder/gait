@@ -55,7 +55,7 @@ fn read_errors_are_not_swallowed_by_abort() {
     let run_dir = gait_dir.join("workflow-runs").join("mid-corrupt-run");
     std::fs::create_dir_all(&run_dir).unwrap();
     // Line 1 is corrupt garbage; line 2 is a valid-looking event. Because the
-    // corrupt line is NOT last, read_events must hard-error (not self-heal).
+    // corrupt line is NOT last, read_events must hard-error.
     std::fs::write(
         run_dir.join("log.jsonl"),
         "{\"version\":1,garbage\n{\"version\":1,\"id\":\"b\",\"seq\":2,\"kind\":null}\n",

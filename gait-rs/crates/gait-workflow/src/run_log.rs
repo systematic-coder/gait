@@ -73,39 +73,41 @@ impl WorkflowRunLog {
         &self.path
     }
 
-    /// Read all events from the log. Blank lines are skipped.
+    /// Read all events from the log. Blank lines are skipped. Never writes: a
+    /// reader needs no lock, also while another process appends.
     ///
-    /// Tail-tolerant: because writes are append-only, a crash mid-`writeln!`
-    /// can only ever tear the LAST line. If the last non-blank line fails to
-    /// parse as JSON at all (`serde_json::from_str::<serde_json::Value>`
-    /// fails), it's treated as a torn write — logged, dropped, and the file
-    /// is rewritten on disk to just the good events, so the torn tail doesn't
-    /// persist and corrupt the next read/write cycle (`emit` calls
-    /// `read_events` on every append to find its parent event). A last line
-    /// that IS valid JSON but does not parse as a [`WorkflowEvent`], or a
-    /// parse failure on any EARLIER line, is real corruption, not a crash
-    /// artifact, and hard-errors — the file is left byte-identical on disk.
+    /// Tail-tolerant: because writes are append-only, a crash mid-`writeln!`, or an
+    /// append still under way, can only ever tear the LAST line. If the last
+    /// non-blank line is not JSON at all it is left out of the result; the next
+    /// append removes it from the file. A last line that IS valid JSON but does
+    /// not parse as a [`WorkflowEvent`], or a parse failure on any EARLIER line,
+    /// is real corruption, not a torn write, and hard-errors.
     pub fn read_events(&self) -> anyhow::Result<Vec<WorkflowEvent>> {
+        Ok(self.read_with_tail()?.0)
+    }
+
+    /// The events, and whether the file ends with a complete line, so that a line
+    /// can be appended to it as it is.
+    fn read_with_tail(&self) -> anyhow::Result<(Vec<WorkflowEvent>, bool)> {
         if !self.path.exists() {
-            return Ok(Vec::new());
+            return Ok((Vec::new(), true));
         }
-        let text = std::fs::read_to_string(&self.path)?;
-        let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
+        // Bytes, not a string: a torn line can end inside a character.
+        let bytes = std::fs::read(&self.path)?;
+        let mut ends_complete = bytes.is_empty() || bytes.ends_with(b"\n");
+        let lines: Vec<&[u8]> = bytes
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.trim_ascii().is_empty())
+            .collect();
         let mut events = Vec::with_capacity(lines.len());
         for (i, line) in lines.iter().enumerate() {
-            match serde_json::from_str::<WorkflowEvent>(line) {
+            match serde_json::from_slice::<WorkflowEvent>(line) {
                 Ok(ev) => events.push(ev),
-                Err(e)
+                Err(_)
                     if i == lines.len() - 1
-                        && serde_json::from_str::<serde_json::Value>(line).is_err() =>
+                        && serde_json::from_slice::<serde_json::Value>(line).is_err() =>
                 {
-                    gait_core::err_line!(
-                        "[gait workflow] {}: dropping unparseable trailing line (torn write from a mid-write crash): {}",
-                        self.path.display(),
-                        e
-                    );
-                    self.rewrite_clean(&events)?;
-                    break;
+                    ends_complete = false;
                 }
                 Err(e) => {
                     anyhow::bail!(
@@ -118,7 +120,7 @@ impl WorkflowRunLog {
                 }
             }
         }
-        Ok(events)
+        Ok((events, ends_complete))
     }
 
     /// Path to the advisory lock file guarding append-serialization, sibling
@@ -131,8 +133,8 @@ impl WorkflowRunLog {
     }
 
     /// Rewrite the log file to contain exactly `events`, one JSON line each.
-    /// Used by `read_events` to truncate a torn trailing write off disk once
-    /// it's been dropped from the in-memory result.
+    /// Used by an append, under the append lock, to take a torn trailing write
+    /// off disk first.
     ///
     /// Crash-atomic: writes to a sibling temp file in the same directory,
     /// then renames it over the real path. Rename is atomic on the same
@@ -349,7 +351,15 @@ impl WorkflowRunLog {
         &self,
         kind: gait_core::proto::gait::workflow::v1::workflow_event::Kind,
     ) -> anyhow::Result<WorkflowEvent> {
-        let prev = self.read_events()?.pop();
+        let (mut events, ends_complete) = self.read_with_tail()?;
+        if !ends_complete {
+            gait_core::err_line!(
+                "[gait workflow] {}: repairing the last line (torn write from a mid-write crash)",
+                self.path.display()
+            );
+            self.rewrite_clean(&events)?;
+        }
+        let prev = events.pop();
         let ev =
             gait_core::proto::workflow_envelope::mint(WORKFLOW_LOG_VERSION, kind, prev.as_ref());
         let mut file = std::fs::OpenOptions::new()
@@ -489,7 +499,7 @@ mod tests {
     }
 
     #[test]
-    fn read_events_self_heals_a_torn_trailing_write() {
+    fn a_torn_last_line_is_skipped_by_readers_and_removed_by_the_next_append() {
         let dir = TempDir::new().unwrap();
         let log = WorkflowRunLog::create(dir.path(), "run-torn").unwrap();
         log.node_start("a", "shell", 1, "sa").unwrap();
@@ -509,28 +519,61 @@ mod tests {
             .unwrap();
         }
 
+        let torn = std::fs::read(log.path()).unwrap();
         let events = log.read_events().unwrap();
         assert_eq!(
             events.len(),
             2,
             "the torn trailing line must be dropped, not fail the whole read"
         );
+        assert_eq!(
+            std::fs::read(log.path()).unwrap(),
+            torn,
+            "a read must not write"
+        );
 
-        // The self-heal must persist to disk: a second, independent read must
-        // not see the torn line again (proves it was truncated, not just
-        // filtered out of this one Vec).
-        let log2 = WorkflowRunLog::open(dir.path(), "run-torn").unwrap();
-        let events2 = log2.read_events().unwrap();
-        assert_eq!(events2.len(), 2);
+        log.workflow_complete("run-torn").unwrap();
+        assert_eq!(log.read_events().unwrap().len(), 3);
         let raw = std::fs::read_to_string(log.path()).unwrap();
         assert!(
             !raw.contains("broken"),
-            "the torn line's bytes must be gone from disk after self-heal, got: {raw}"
+            "the torn line's bytes must be gone from disk after an append, got: {raw}"
         );
     }
 
     #[test]
-    fn read_events_self_heals_when_the_torn_line_is_the_only_line() {
+    fn a_line_torn_inside_a_character_is_skipped() {
+        let dir = TempDir::new().unwrap();
+        let log = WorkflowRunLog::create(dir.path(), "run-char").unwrap();
+        log.node_start("a", "shell", 1, "sa").unwrap();
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(log.path())
+            .unwrap();
+        // The first byte of a two-byte character.
+        f.write_all(b"{\"id\":\"\xc3").unwrap();
+
+        assert_eq!(log.read_events().unwrap().len(), 1);
+        log.node_complete("a", "sa", "ok", Some(0), "{}").unwrap();
+        assert_eq!(log.read_events().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn an_append_after_a_last_line_without_its_newline_starts_a_new_line() {
+        let dir = TempDir::new().unwrap();
+        let log = WorkflowRunLog::create(dir.path(), "run-newline").unwrap();
+        log.node_start("a", "shell", 1, "sa").unwrap();
+        // A crash after the event was written, before its newline.
+        let bytes = std::fs::read(log.path()).unwrap();
+        std::fs::write(log.path(), &bytes[..bytes.len() - 1]).unwrap();
+        assert_eq!(log.read_events().unwrap().len(), 1);
+
+        log.node_complete("a", "sa", "ok", Some(0), "{}").unwrap();
+        assert_eq!(log.read_events().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_log_with_only_a_torn_line_reads_as_empty() {
         let dir = TempDir::new().unwrap();
         let log = WorkflowRunLog::create(dir.path(), "run-only-line-torn").unwrap();
 
@@ -552,15 +595,12 @@ mod tests {
         assert_eq!(
             events.len(),
             0,
-            "a torn-only-line log must self-heal to empty, not error"
+            "a torn-only-line log must read as empty, not error"
         );
-
-        let log2 = WorkflowRunLog::open(dir.path(), "run-only-line-torn").unwrap();
-        assert_eq!(log2.read_events().unwrap().len(), 0);
     }
 
     #[test]
-    fn emit_after_self_heal_chains_onto_the_last_good_event_not_the_torn_one() {
+    fn an_append_after_a_torn_line_chains_onto_the_last_good_event() {
         let dir = TempDir::new().unwrap();
         let log = WorkflowRunLog::create(dir.path(), "run-resume").unwrap();
         let first = log.node_start("a", "shell", 1, "sa").unwrap();
@@ -612,7 +652,7 @@ mod tests {
         let result = log.read_events();
         assert!(
             result.is_err(),
-            "corruption that is NOT the last line must hard-error, not self-heal"
+            "corruption that is NOT the last line must hard-error"
         );
     }
 

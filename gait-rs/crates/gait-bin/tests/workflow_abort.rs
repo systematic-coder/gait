@@ -40,6 +40,7 @@ fn abort_stops_a_live_run_and_its_command() {
     let root = tempfile::tempdir().unwrap();
     let dir = gait_dir_with_workflow(root.path());
     let id_file = root.path().join("run.id");
+    let lock_file = root.path().join("run.lock");
     let pid_file = root.path().join("command.pid");
     let script = format!(
         "sleep 600 & echo $! > '{0}.tmp' && mv '{0}.tmp' '{0}'; wait",
@@ -53,6 +54,11 @@ fn abort_stops_a_live_run_and_its_command() {
         ),
     )
     .unwrap();
+    std::fs::write(
+        dir.join("workflows").join("next.js"),
+        "await gait.wf.config({ name: \"next\" });\nawait gait.wf.shell({ id: \"s\", script: \"true\" });\n",
+    )
+    .unwrap();
 
     let mut run = Gait(
         gait(
@@ -62,6 +68,8 @@ fn abort_stops_a_live_run_and_its_command() {
                 "run",
                 "--run-id-file",
                 id_file.to_str().unwrap(),
+                "--lock-file",
+                lock_file.to_str().unwrap(),
                 "w",
             ],
         )
@@ -98,6 +106,23 @@ fn abort_stops_a_live_run_and_its_command() {
     let answer: Value = serde_json::from_slice(&abort.stdout).unwrap();
     assert_eq!(answer["action"], "aborted");
 
+    // The aborted process is gone or ending: its lock file is free at once.
+    let next = gait(
+        &dir,
+        &[
+            "workflow",
+            "run",
+            "--lock-file",
+            lock_file.to_str().unwrap(),
+            "next",
+        ],
+    )
+    .env("HOME", root.path())
+    .output()
+    .unwrap();
+    let stderr = String::from_utf8_lossy(&next.stderr);
+    assert_eq!(next.status.code(), Some(0), "{stderr}");
+
     let mut status = None;
     wait_until("the run to exit", || {
         status = run.0.try_wait().unwrap();
@@ -119,6 +144,56 @@ fn abort_stops_a_live_run_and_its_command() {
         "{events:?}"
     );
     assert!(!run_dir.join("stop_request").exists());
+}
+
+#[test]
+fn a_run_s_own_commands_cannot_abort_it() {
+    let root = tempfile::tempdir().unwrap();
+    let dir = gait_dir_with_workflow(root.path());
+    let id_file = root.path().join("run.id");
+    let abort_from = |place: &str| {
+        let command = format!(
+            "'{}' workflow abort \"$WORKFLOW_ID\" --gait-dir '{}' 2> '{}'; true",
+            env!("CARGO_BIN_EXE_gait"),
+            dir.display(),
+            root.path().join(place).display()
+        );
+        serde_json::to_string(&command).unwrap()
+    };
+    std::fs::write(
+        dir.join("workflows").join("w.js"),
+        format!(
+            "await gait.wf.config({{ name: \"w\", record: {{ commands: [{{ id: \"r\", command: {} }}] }} }});\n\
+             await gait.wf.shell({{ id: \"s\", script: {}, hooks: {{ before: {} }} }});\n",
+            abort_from("record"),
+            abort_from("step"),
+            abort_from("hook")
+        ),
+    )
+    .unwrap();
+
+    let run = gait(
+        &dir,
+        &[
+            "workflow",
+            "run",
+            "--run-id-file",
+            id_file.to_str().unwrap(),
+            "w",
+        ],
+    )
+    .env("HOME", root.path())
+    .output()
+    .unwrap();
+
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{stderr}");
+    for place in ["record", "hook", "step"] {
+        let said = std::fs::read_to_string(root.path().join(place)).unwrap();
+        assert!(said.contains("from inside it"), "{place}: {said}");
+    }
+    let run_id = std::fs::read_to_string(&id_file).unwrap();
+    assert_eq!(listed(root.path(), &dir, &run_id)["status"], "done");
 }
 
 #[test]

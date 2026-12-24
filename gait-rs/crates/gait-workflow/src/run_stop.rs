@@ -23,10 +23,8 @@ pub(crate) fn is_requested(run_dir: &Path) -> bool {
 fn remove_request(run_dir: &Path) -> anyhow::Result<()> {
     let path = run_dir.join(REQUEST_FILE);
     match std::fs::remove_file(&path) {
-        Err(e) if e.kind() != ErrorKind::NotFound => {
-            Err(e).with_context(|| format!("cannot remove {}", path.display()))
-        }
-        _ => Ok(()),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        removed => removed.with_context(|| format!("cannot remove {}", path.display())),
     }
 }
 
