@@ -26,6 +26,8 @@ path = "src/bin/mock_brain.rs"
 required-features = ["dev-harness"]
 
 [dev-dependencies]
+# The tests run this crate's mock-brain binary, which needs the feature.
+gait-turn-runner = { path = ".", features = ["dev-harness"] }
 tokio     = { version = "1", features = ["full", "test-util"] }
 tempfile  = "3"
 git2      = "0.20"

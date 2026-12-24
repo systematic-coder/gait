@@ -71,6 +71,8 @@ name = "exec_no_gait_dir"
 path = "tests/exec_no_gait_dir.rs"
 
 [dev-dependencies]
+# The tests run this crate's mock-brain binary, which needs the feature.
+gait-cli = { path = ".", features = ["dev-harness"] }
 serial_test = "3"
 tempfile    = "3"
 gait-state    = { path = "../gait-state" }
