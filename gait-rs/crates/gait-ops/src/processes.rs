@@ -306,9 +306,15 @@ mod tests {
         assert_eq!(outcome.id, "dead-process");
         assert!(!outcome.was_alive);
         assert!(!outcome.signalled);
-        assert!(outcome.reconciled.is_some());
+        assert!(
+            outcome.reconciled.is_none(),
+            "an unsupervised record is finished history: {:?}",
+            outcome.reconciled
+        );
         let registry = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
         assert!(!registry.contains("kill_asked"), "{registry}");
+        assert!(registry.contains(r#""kind":"stop""#), "{registry}");
+        assert!(!registry.contains("notified"), "{registry}");
         let err = stop(dir.path(), "dead-process", None).unwrap_err();
         assert!(err.to_string().contains("is not running"), "{err}");
     }

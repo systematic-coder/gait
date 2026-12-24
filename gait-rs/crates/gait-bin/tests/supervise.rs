@@ -885,7 +885,7 @@ fn stop_asks_and_the_stop_line_waits_for_the_command_to_be_gone() {
 }
 
 #[test]
-fn an_old_live_record_is_left_and_once_dead_gets_one_notice() {
+fn an_old_commands_record_is_finished_without_telling_anyone() {
     let gait = Gait::with_bare_parent();
     let mut child = Command::new("sleep")
         .arg("60")
@@ -924,9 +924,11 @@ fn an_old_live_record_is_left_and_once_dead_gets_one_notice() {
     assert_eq!(left.json(0), nothing());
 
     let out = gait.cli(RECONCILE).json(0);
-    assert_eq!(out, reconciled("old", "ended, exit unknown", "sent"));
+    assert_eq!(out, nothing());
     assert_eq!(gait.cli(RECONCILE).json(0), nothing());
-    assert_eq!(gait.notices().len(), 1);
+    assert!(gait.notices().is_empty());
+    let listed = gait.cli(&["processes", "list"]).json(0);
+    assert_eq!(listed["items"].as_array().unwrap().len(), 0, "{listed}");
 }
 
 #[test]

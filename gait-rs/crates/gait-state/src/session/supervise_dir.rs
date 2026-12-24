@@ -200,7 +200,7 @@ pub fn views(gait_dir: &Path) -> io::Result<Vec<ProcessView>> {
                     }
                 }
                 State::Ended(_) => {
-                    let history = lock.is_none() && exit != Some(EXIT_UNKNOWN);
+                    let history = lock.is_none();
                     if history || held()? {
                         classify_exit(exit.unwrap_or(EXIT_UNKNOWN))
                     } else {
@@ -341,6 +341,11 @@ fn lock_of(gait_dir: &Path, rec: &pb::ProcessStart) -> Option<PathBuf> {
     ours.then(|| lock_path(gait_dir, &rec.session, &run.to_string_lossy()))
 }
 
+/// Whether a run's records are kept by a supervisor: only [`lock_of`] decides.
+pub fn is_supervised(gait_dir: &Path, rec: &pb::ProcessStart) -> bool {
+    lock_of(gait_dir, rec).is_some()
+}
+
 /// One run of [`reconcile`]: its exit code and what became of the notice;
 /// `None` when there is nothing to send.
 fn reconcile_run(
@@ -367,24 +372,24 @@ fn reconcile_run(
     else {
         return Ok(None);
     };
+    if !supervised {
+        // An old record with no supervisor: a live command is left alone; a
+        // dead one is finished history, whatever its code. Nobody is told.
+        if let State::Running(_) | State::KillAsked(_) = state {
+            if !is_alive(&rec) {
+                append_stop_if_open(gait_dir, &rec.name, rec.started_at, EXIT_UNKNOWN)?;
+            }
+        }
+        return Ok(None);
+    }
     let ended = match state {
         State::Running(_) | State::KillAsked(_) => {
-            let code = if supervised {
-                if is_alive(&rec) && !kill_group(&rec) {
-                    return Ok(None);
-                }
-                KILLED
-            } else {
-                if is_alive(&rec) {
-                    return Ok(None);
-                }
-                EXIT_UNKNOWN
-            };
-            append_stop_if_open(gait_dir, &rec.name, rec.started_at, code)?;
-            code
+            if is_alive(&rec) && !kill_group(&rec) {
+                return Ok(None);
+            }
+            append_stop_if_open(gait_dir, &rec.name, rec.started_at, KILLED)?;
+            KILLED
         }
-        // An old run that was stopped by anything but a reconcile is history.
-        State::Ended(_) if !supervised && exit != Some(EXIT_UNKNOWN) => return Ok(None),
         State::Ended(_) => exit.unwrap_or(EXIT_UNKNOWN),
         State::Starting(_) | State::Closed(_) => return Ok(None),
     };
@@ -567,28 +572,26 @@ mod tests {
 
     #[test]
     fn two_reconciles_at_once_send_one_notice() {
-        for supervised in [true, false] {
-            let dir = gait_dir_with_parent();
-            append_start(dir.path(), &record(dir.path(), "svc", GONE, supervised)).unwrap();
-            let barrier = std::sync::Barrier::new(2);
-            let wakes: usize = std::thread::scope(|scope| {
-                let both: Vec<_> = (0..2)
-                    .map(|_| {
-                        scope.spawn(|| {
-                            barrier.wait();
-                            run(dir.path()).1
-                        })
+        let dir = gait_dir_with_parent();
+        append_start(dir.path(), &record(dir.path(), "svc", GONE, true)).unwrap();
+        let barrier = std::sync::Barrier::new(2);
+        let wakes: usize = std::thread::scope(|scope| {
+            let both: Vec<_> = (0..2)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        run(dir.path()).1
                     })
-                    .collect();
-                both.into_iter().map(|t| t.join().unwrap()).sum()
-            });
-            run(dir.path());
-            assert_eq!(wakes, 1, "supervised: {supervised}");
-            assert_eq!(notices(dir.path()), 1, "supervised: {supervised}");
-            assert_eq!(only_run(dir.path()).0, State::Closed(Closed));
-            let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
-            assert_eq!(raw.matches(r#""kind":"stop""#).count(), 1, "{raw}");
-        }
+                })
+                .collect();
+            both.into_iter().map(|t| t.join().unwrap()).sum()
+        });
+        run(dir.path());
+        assert_eq!(wakes, 1);
+        assert_eq!(notices(dir.path()), 1);
+        assert_eq!(only_run(dir.path()).0, State::Closed(Closed));
+        let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
+        assert_eq!(raw.matches(r#""kind":"stop""#).count(), 1, "{raw}");
     }
 
     #[test]
@@ -610,37 +613,39 @@ mod tests {
     #[test]
     fn a_failed_append_writes_no_notified_line() {
         use std::os::unix::fs::PermissionsExt as _;
-        for (supervised, exit) in [(true, -9), (false, EXIT_UNKNOWN)] {
-            let dir = gait_dir_with_parent();
-            append_start(dir.path(), &record(dir.path(), "svc", GONE, supervised)).unwrap();
-            let log = crate::session::live::log_path(dir.path(), PARENT);
-            std::fs::create_dir_all(log.parent().unwrap()).unwrap();
-            std::fs::write(&log, "").unwrap();
-            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
+        let exit = -9;
+        let dir = gait_dir_with_parent();
+        append_start(dir.path(), &record(dir.path(), "svc", GONE, true)).unwrap();
+        let log = crate::session::live::log_path(dir.path(), PARENT);
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        std::fs::write(&log, "").unwrap();
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o400)).unwrap();
 
-            assert_eq!(run(dir.path()), (vec![Notice::Failed], 0));
-            assert_eq!(only_run(dir.path()), (State::Ended(Ended), Some(exit)));
-            let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
-            assert!(!raw.contains("notified"), "{raw}");
+        assert_eq!(run(dir.path()), (vec![Notice::Failed], 0));
+        assert_eq!(only_run(dir.path()), (State::Ended(Ended), Some(exit)));
+        let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
+        assert!(!raw.contains("notified"), "{raw}");
 
-            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
-            assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
-            assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(exit)));
-            assert_eq!(notices(dir.path()), 1);
-        }
+        std::fs::set_permissions(&log, std::fs::Permissions::from_mode(0o600)).unwrap();
+        assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
+        assert_eq!(only_run(dir.path()), (State::Closed(Closed), Some(exit)));
+        assert_eq!(notices(dir.path()), 1);
     }
 
     #[test]
-    fn a_legacy_record_alive_is_left_and_dead_is_noticed_once() {
+    fn a_dead_record_without_a_supervisor_is_finished_with_no_notice_and_no_wake() {
         let dir = gait_dir_with_parent();
-        let old = record(dir.path(), "old", GONE, false);
-        append_start(dir.path(), &old).unwrap();
-        append_stop_if_open(dir.path(), "old", old.started_at, 0).unwrap();
+        append_start(dir.path(), &record(dir.path(), "old", GONE, false)).unwrap();
         let (pid, reaper) = sleeper();
         append_start(dir.path(), &record(dir.path(), "live", pid, false)).unwrap();
 
         assert_eq!(run(dir.path()), (vec![], 0));
         assert_eq!(notices(dir.path()), 0);
+        let runs = state_of(dir.path()).unwrap();
+        assert_eq!(
+            (runs[0].1.clone(), runs[0].2),
+            (State::Ended(Ended), Some(EXIT_UNKNOWN))
+        );
         assert_eq!(
             unsafe { libc::kill(pid, 0) },
             0,
@@ -649,18 +654,15 @@ mod tests {
 
         unsafe { libc::killpg(pid, libc::SIGKILL) };
         reaper.join().unwrap();
-        assert_eq!(run(dir.path()), (vec![Notice::Sent], 1));
         assert_eq!(run(dir.path()), (vec![], 0));
-        assert_eq!(notices(dir.path()), 1);
-        let runs = state_of(dir.path()).unwrap();
-        assert_eq!(
-            (runs[0].1.clone(), runs[0].2),
-            (State::Ended(Ended), Some(0))
-        );
-        assert_eq!(
-            (runs[1].1.clone(), runs[1].2),
-            (State::Closed(Closed), Some(EXIT_UNKNOWN))
-        );
+        assert_eq!(notices(dir.path()), 0);
+        let views = views(dir.path()).unwrap();
+        assert_eq!(views.len(), 2);
+        for view in &views {
+            assert_eq!(view.status, classify_exit(EXIT_UNKNOWN));
+        }
+        let raw = std::fs::read_to_string(dir.path().join("processes.jsonl")).unwrap();
+        assert!(!raw.contains("notified"), "{raw}");
     }
 
     #[test]

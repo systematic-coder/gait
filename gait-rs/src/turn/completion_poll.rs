@@ -64,6 +64,7 @@ pub fn pending_process_completions(
     };
     runs.into_iter()
         .filter(|(rec, _, _)| rec.session == session_id)
+        .filter(|(rec, _, _)| crate::session::supervise_dir::is_supervised(gait_dir, rec))
         .filter_map(|run| match run {
             (rec, State::Ended(_), Some(exit)) => Some(process_completion(&rec, exit)),
             _ => None,
@@ -213,6 +214,7 @@ mod tests {
     fn pending_excludes_already_surfaced_and_live() {
         use crate::proto::gait::log::v1 as pb;
         use crate::session::processes;
+        use crate::session::supervise_dir::{supervise_dir, LOG_FILE};
         use std::process::Command;
 
         let dir = tempfile::TempDir::new().unwrap();
@@ -228,7 +230,10 @@ mod tests {
             started_at: 1,
             cmd: "echo done1".into(),
             cwd: "/tmp".into(),
-            log_path: "/tmp/done1.log".into(),
+            log_path: supervise_dir(gait_dir, "S", "done1-1")
+                .join(LOG_FILE)
+                .to_string_lossy()
+                .into_owned(),
             session: "S".into(),
             ..Default::default()
         };
@@ -258,7 +263,10 @@ mod tests {
             started_at,
             cmd: "sleep 999".into(),
             cwd: "/tmp".into(),
-            log_path: "/tmp/live1.log".into(),
+            log_path: supervise_dir(gait_dir, "S", "live1-2")
+                .join(LOG_FILE)
+                .to_string_lossy()
+                .into_owned(),
             session: "S".into(),
             ..Default::default()
         };
@@ -273,7 +281,10 @@ mod tests {
             started_at: 1,
             cmd: "echo other".into(),
             cwd: "/tmp".into(),
-            log_path: "/tmp/other.log".into(),
+            log_path: supervise_dir(gait_dir, "T", "other-1")
+                .join(LOG_FILE)
+                .to_string_lossy()
+                .into_owned(),
             session: "T".into(),
             ..Default::default()
         };
@@ -317,7 +328,13 @@ mod tests {
                     crate::proto::gait::log::v1::ProcessStatus::try_from(du.status).unwrap(),
                     crate::proto::gait::log::v1::ProcessStatus::Done
                 );
-                assert_eq!(du.log_path, "/tmp/done1.log", "the recorded log");
+                assert_eq!(
+                    du.log_path,
+                    supervise_dir(gait_dir, "S", "done1-1")
+                        .join(LOG_FILE)
+                        .to_string_lossy(),
+                    "the recorded log"
+                );
             }
         }
 
@@ -326,14 +343,22 @@ mod tests {
         let _ = child.wait();
     }
 
-    fn start_of(name: &str, started_at: u64) -> crate::proto::gait::log::v1::ProcessStart {
+    fn start_of(
+        gait_dir: &Path,
+        name: &str,
+        started_at: u64,
+    ) -> crate::proto::gait::log::v1::ProcessStart {
+        use crate::session::supervise_dir::{supervise_dir, LOG_FILE};
         crate::proto::gait::log::v1::ProcessStart {
             name: name.into(),
             // Above the kernel's maximum: never alive.
             pid: i32::MAX - 1,
             pgid: i32::MAX - 1,
             started_at,
-            log_path: format!("/runs/{name}-{started_at}/output.log"),
+            log_path: supervise_dir(gait_dir, "S", &format!("{name}-{started_at}"))
+                .join(LOG_FILE)
+                .to_string_lossy()
+                .into_owned(),
             session: "S".into(),
             ..Default::default()
         }
@@ -353,7 +378,8 @@ mod tests {
     #[test]
     fn a_command_gone_with_no_stop_line_is_not_reported() {
         let dir = tempfile::TempDir::new().unwrap();
-        crate::session::processes::append_start(dir.path(), &start_of("gone", 1)).unwrap();
+        crate::session::processes::append_start(dir.path(), &start_of(dir.path(), "gone", 1))
+            .unwrap();
         assert_eq!(reported(dir.path()), vec![]);
     }
 
@@ -361,15 +387,15 @@ mod tests {
     fn a_command_that_never_started_is_not_reported() {
         use crate::session::processes::{self, NotifiedOutcome};
         let dir = tempfile::TempDir::new().unwrap();
-        processes::append_start(dir.path(), &start_of("refused", 1)).unwrap();
+        processes::append_start(dir.path(), &start_of(dir.path(), "refused", 1)).unwrap();
         processes::append_stop_if_open(dir.path(), "refused", 1, 126).unwrap();
         processes::append_notified(dir.path(), "refused@1", NotifiedOutcome::NotStarted).unwrap();
         // The same exit code from a command that did run is reported.
-        processes::append_start(dir.path(), &start_of("ran", 2)).unwrap();
+        processes::append_start(dir.path(), &start_of(dir.path(), "ran", 2)).unwrap();
         processes::append_stop_if_open(dir.path(), "ran", 2, 126).unwrap();
         assert_eq!(
             reported(dir.path()),
-            vec![("ran@2".into(), 126, "/runs/ran-2/output.log".into())]
+            vec![("ran@2".into(), 126, start_of(dir.path(), "ran", 2).log_path)]
         );
     }
 
@@ -378,14 +404,23 @@ mod tests {
         use crate::session::processes;
         let dir = tempfile::TempDir::new().unwrap();
         for (started_at, code) in [(1, 0), (2, 3)] {
-            processes::append_start(dir.path(), &start_of("build", started_at)).unwrap();
+            processes::append_start(dir.path(), &start_of(dir.path(), "build", started_at))
+                .unwrap();
             processes::append_stop_if_open(dir.path(), "build", started_at, code).unwrap();
         }
         assert_eq!(
             reported(dir.path()),
             vec![
-                ("build@1".into(), 0, "/runs/build-1/output.log".into()),
-                ("build@2".into(), 3, "/runs/build-2/output.log".into()),
+                (
+                    "build@1".into(),
+                    0,
+                    start_of(dir.path(), "build", 1).log_path
+                ),
+                (
+                    "build@2".into(),
+                    3,
+                    start_of(dir.path(), "build", 2).log_path
+                ),
             ]
         );
     }
@@ -395,6 +430,19 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let already = HashSet::new();
         assert!(pending_process_completions(dir.path(), "NoSuchSession", &already).is_empty());
+    }
+
+    /// A record of an older gait, with a stop line but no supervisor, is not
+    /// surfaced to its session.
+    #[test]
+    fn an_old_stopped_record_is_not_surfaced_to_its_session() {
+        use crate::session::processes;
+        let dir = tempfile::TempDir::new().unwrap();
+        let mut rec = start_of(dir.path(), "old", 1);
+        rec.log_path = "/tmp/old.log".into();
+        processes::append_start(dir.path(), &rec).unwrap();
+        processes::append_stop_if_open(dir.path(), "old", 1, 0).unwrap();
+        assert!(pending_process_completions(dir.path(), "S", &HashSet::new()).is_empty());
     }
 
     // ── Agent completion tests ────────────────────────────────────────────────
