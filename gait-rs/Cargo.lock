@@ -3540,8 +3540,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "op-registry"
-version = "0.4.1"
-source = "git+https://github.com/systematic-coder/op-registry.git?rev=92d540e74cc690bab7fa0d9459fa2515d005a252#92d540e74cc690bab7fa0d9459fa2515d005a252"
+version = "0.4.2"
+source = "git+https://github.com/systematic-coder/op-registry.git?rev=00ac421281dc032685c692f1ecf281bdc5e7a107#00ac421281dc032685c692f1ecf281bdc5e7a107"
 dependencies = [
  "anyhow",
  "clap",
@@ -3560,8 +3560,8 @@ dependencies = [
 
 [[package]]
 name = "op-registry-derive"
-version = "0.4.1"
-source = "git+https://github.com/systematic-coder/op-registry.git?rev=92d540e74cc690bab7fa0d9459fa2515d005a252#92d540e74cc690bab7fa0d9459fa2515d005a252"
+version = "0.4.2"
+source = "git+https://github.com/systematic-coder/op-registry.git?rev=00ac421281dc032685c692f1ecf281bdc5e7a107#00ac421281dc032685c692f1ecf281bdc5e7a107"
 dependencies = [
  "proc-macro2",
  "quote",
