@@ -573,6 +573,11 @@ fn a_command_that_outlives_its_step_wakes_nobody() {
     ));
     let ran = run_step_workflow(&gait, &steps);
     assert_eq!(ran.code, Some(0), "{} {}", ran.stdout, ran.stderr);
+    // The step's wait gives up after 60s: the command must really have ended.
+    assert!(
+        gait.registry().contains("\"kind\":\"notified\""),
+        "the command's notice was never recorded"
+    );
     wakes_settled(&gait);
     assert_eq!(requests(&model), 3, "one setup turn and the step's two");
 }
