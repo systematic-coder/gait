@@ -33,6 +33,7 @@ pub(super) struct Request {
     pub(super) role: Role,
     pub(super) step: usize,
     pub(super) tools: String,
+    pub(super) model: String,
 }
 pub(super) struct FakeModel {
     pub(super) port: u16,
@@ -143,6 +144,7 @@ fn handle(
         role,
         step,
         tools: tools.clone(),
+        model: json["model"].as_str().unwrap_or_default().to_string(),
     });
     let reply = match plan.get(&(role, step)) {
         Some(reply) => reply.clone(),

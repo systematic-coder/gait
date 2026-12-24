@@ -485,6 +485,49 @@ fn discarded_parent_closes_without_a_wake() {
     assert_eq!(requests(&model), 1);
 }
 
+/// Supervises `echo done` under `gait` and returns the model the wake ran on.
+fn wake_model(gait: Gait, model: &FakeModel) -> String {
+    let mut supervisor = gait.supervise(&Request::new("build", "r1", "echo done"));
+    assert!(supervisor.finish().success());
+    assert_eq!(requests(model), 2, "one wake turn");
+    let seen = model.requests.lock().unwrap();
+    seen[1].model.clone()
+}
+
+#[test]
+fn a_wake_runs_on_the_model_the_session_ran_on() {
+    let (gait, model) = Gait::with_parent();
+    gait.ok(&[
+        "inference",
+        "add",
+        "--id",
+        "other",
+        "--model",
+        "ollama/other",
+        "--compaction-threshold-tokens",
+        "100000",
+    ]);
+    let path = gait.gait_dir.join("gait.jsonc");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config["inference"] = "other".into();
+    std::fs::write(&path, config.to_string()).unwrap();
+
+    assert_eq!(wake_model(gait, &model), "fake");
+}
+
+#[test]
+fn a_wake_needs_no_default_model() {
+    let (gait, model) = Gait::with_parent();
+    let path = gait.gait_dir.join("gait.jsonc");
+    let mut config: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    config.as_object_mut().unwrap().remove("inference");
+    std::fs::write(&path, config.to_string()).unwrap();
+
+    assert_eq!(wake_model(gait, &model), "fake");
+}
+
 #[test]
 fn an_identity_that_cannot_be_loaded_sends_nothing_until_it_can() {
     let (gait, model) = Gait::with_parent();

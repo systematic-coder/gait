@@ -290,6 +290,7 @@ pub async fn run_chat(
                     verified_goal: startup_verified_goal.clone(),
                     inference: model_override.clone(),
                     explicit_inference_override: model_override.is_some(),
+                    resolved_inference: None,
                     session_updates: Vec::new(),
                     // Presence-based resolution (gait-turn-runner C3):
                     // any `Some(profile)` speaks for `allow`/`deny`

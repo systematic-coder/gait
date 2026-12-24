@@ -433,6 +433,17 @@ pub fn active_inference(
     run_projection(&ActiveInference, events, muts)
 }
 
+/// The model a session runs on: the user's selection (`Inference` event) when
+/// there is one, else the snapshot of the last run (`Agent` event). `None` when
+/// the log records no model — the one place that decides it.
+pub fn session_inference(events: &[Event]) -> Option<pb::Inference> {
+    let mut muts = active_mutations(events);
+    apply_cascade(&mut muts, events);
+    active_inference(events, &muts)
+        .or_else(|| active_agent_checkpoint(events)?.inference)
+        .filter(|inference| !inference.model.is_empty())
+}
+
 /// Coalescing phase for the `ActiveMessages` fold: tracks whether the previous
 /// folded event was part of a consecutive tool-call run or tool-result run, so
 /// consecutive `ToolCall`s collapse into one assistant message and consecutive

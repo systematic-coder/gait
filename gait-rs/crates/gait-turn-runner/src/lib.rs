@@ -25,6 +25,8 @@ struct SealedTurnDriver {
     codebase: PathBuf,
     /// Named inference selected for this turn.
     inference_override: Option<String>,
+    /// Model snapshot a wake runs on (`session_inference`); overrides `inference_override`.
+    resolved_inference: Option<gait_core::proto::gait::log::v1::Inference>,
     explicit_inference_override: bool,
     /// Allow list (replaces config.allow).
     allow_override: Option<Vec<String>>,
@@ -75,8 +77,13 @@ impl TurnDriver for SealedTurnDriver {
         let gait_bin = std::env::var_os("GAIT_BRAIN_EXE")
             .map(PathBuf::from)
             .unwrap_or_else(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from("gait")));
+        // A resolved snapshot's model layers in as the name: `resolve_checked`
+        // then passes whatever the config's default is, with no default needed.
         let inference_layer = gait_core::config::resolver::Overrides {
-            inference: self.inference_override.clone(),
+            inference: match &self.resolved_inference {
+                Some(snapshot) => Some(snapshot.model.clone()),
+                None => self.inference_override.clone(),
+            },
             ..gait_core::config::resolver::Overrides::empty()
         };
         let resolved = gait_core::config::ConfigResolver::new(config.clone())
@@ -102,6 +109,10 @@ impl TurnDriver for SealedTurnDriver {
             self.deny.clone(),
             self.result_schema.clone(),
         );
+        if let Some(snapshot) = &self.resolved_inference {
+            bl.profile_inputs.resolved_inference = Some(snapshot.clone());
+            bl.profile_inputs.inference_override = None;
+        }
         bl.profile_inputs.verified_goal = self.verified_goal.clone();
         bl.profile_inputs.status_block = self.status_block.clone();
         bl.fs_delegate = self.fs_delegate.clone();
@@ -265,6 +276,9 @@ pub struct TurnProfileOverride {
     /// Whether `inference` is an explicit caller override rather than a
     /// resolved workflow/config model passed across the driver boundary.
     pub explicit_inference_override: bool,
+    /// An already-resolved model snapshot to run on (a wake's session model).
+    /// Takes precedence over `inference`.
+    pub resolved_inference: Option<gait_core::proto::gait::log::v1::Inference>,
     /// Durable session-control events queued before the turn's first model
     /// turn. Core persists these through `SessionUpdate`; the caller never
     /// appends them directly.
@@ -487,6 +501,7 @@ async fn run_sealed_turn(
         status_block,
         codebase,
         inference_override: ov.and_then(|p| p.inference.clone()),
+        resolved_inference: ov.and_then(|p| p.resolved_inference.clone()),
         explicit_inference_override,
         allow_override,
         agent_name,
@@ -659,6 +674,7 @@ mod tests {
             codebase: PathBuf::from("/tmp/cb"),
             inference_override: Some("test".into()),
             explicit_inference_override: false,
+            resolved_inference: None,
             allow_override: Some(vec![]),
             agent_name: None,
             result_schema: None,
@@ -703,6 +719,7 @@ mod tests {
             codebase: PathBuf::from("/tmp/cb"),
             inference_override: Some("test".into()),
             explicit_inference_override: false,
+            resolved_inference: None,
             allow_override: Some(vec!["run_workflow".into()]),
             agent_name: None,
             result_schema: None,
@@ -728,6 +745,7 @@ mod tests {
                 codebase: PathBuf::from("/tmp/cb"),
                 inference_override: None,
                 explicit_inference_override: false,
+                resolved_inference: None,
                 allow_override: None,
                 agent_name: None,
                 result_schema: None,
@@ -792,6 +810,7 @@ mod tests {
             codebase: std::path::PathBuf::from("/tmp/x"),
             inference_override: Some("test".into()),
             explicit_inference_override: false,
+            resolved_inference: None,
             allow_override: Some(vec![]),
             agent_name: None,
             result_schema: None,
@@ -819,6 +838,7 @@ mod tests {
             verified_goal: None,
             inference: None,
             explicit_inference_override: false,
+            resolved_inference: None,
             session_updates: vec![],
             allow: Some(vec![]),
             deny: vec![],
@@ -832,6 +852,7 @@ mod tests {
             verified_goal: None,
             inference: None,
             explicit_inference_override: false,
+            resolved_inference: None,
             session_updates: vec![],
             allow: Some(vec![]),
             deny: vec![],
@@ -865,6 +886,7 @@ mod tests {
             verified_goal: None,
             inference: None,
             explicit_inference_override: false,
+            resolved_inference: None,
             session_updates: vec![],
             allow: Some(allow),
             deny: vec![],

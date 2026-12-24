@@ -320,6 +320,7 @@ async fn caller_supplied_inference_override_satisfies_resolve_checked_with_no_di
         verified_goal: None,
         inference: Some("mock".to_string()),
         explicit_inference_override: true,
+        resolved_inference: None,
         session_updates: vec![],
         allow: Some(vec![]),
         deny: vec![],

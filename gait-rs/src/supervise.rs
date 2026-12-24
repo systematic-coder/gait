@@ -326,7 +326,10 @@ fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str) {
         let outcome = with_signer(|signer| deliver_notice(gait_dir, &repos, id, signer))
             .unwrap_or_else(|e| NotifyOutcome::Failed(NotifyError::LoadIdentity(e)));
         match outcome {
-            NotifyOutcome::Woke(wake) => return crate::launch::spawn_wake_with(exe, &wake),
+            NotifyOutcome::Woke(wake) => {
+                crate::launch::spawn_wake_with(exe, &wake);
+                return;
+            }
             NotifyOutcome::ParentBusy => {}
             NotifyOutcome::Failed(why) => {
                 crate::err_line!("[gait] supervise: notice for {id} not sent: {why}");

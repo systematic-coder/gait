@@ -140,6 +140,7 @@ pub(crate) fn turn_run_opts(spec: TurnSpec) -> gait_turn_runner::TurnRunOpts {
             verified_goal: None,
             inference: spec.per_call_inference,
             explicit_inference_override: false,
+            resolved_inference: None,
             session_updates: Default::default(),
             allow: spec.per_call_allow,
             deny: Vec::new(),

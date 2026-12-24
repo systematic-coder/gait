@@ -83,6 +83,15 @@ pub struct RunArgs {
     pub task: Option<String>,
     #[arg(long)]
     pub auto: bool,
+    /// A wake (passed by `spawn_wake`): run on the model the session ran on,
+    /// not the default. Refuses when the session records no model.
+    #[arg(
+        long,
+        hide = true,
+        conflicts_with = "inference",
+        requires = "session_id"
+    )]
+    pub wake: bool,
     #[arg(long = "inference")]
     pub inference: Option<String>,
     #[arg(long = "agent")]
@@ -297,13 +306,37 @@ pub async fn cmd_run(
             None
         }
     };
-    let profile = gait_core::profile::Profile::from_config_and_agent(
-        &config,
-        &gait_dir,
-        Some(codebase_path.as_path()),
-        agent_path.as_deref(),
-        args.inference.clone(),
-    );
+    // A wake runs on the model its session ran on, as the session's log records it.
+    let wake_inference: Option<gait_core::proto::gait::log::v1::Inference> = if args.wake {
+        let events = gait_core::session::ingestor::Ingestor::from_session(&gait_dir, &session_id)
+            .events()
+            .unwrap_or_default();
+        let inference =
+            gait_core::session::retrace::session_inference(&events).ok_or_else(|| {
+                CliError::failed(format!(
+                    "[gait] not waking session {session_id}: it records no model"
+                ))
+            })?;
+        Some(inference)
+    } else {
+        None
+    };
+    let profile = match &wake_inference {
+        Some(inference) => gait_core::profile::Profile::from_resolved_inference(
+            &config,
+            &gait_dir,
+            Some(codebase_path.as_path()),
+            agent_path.as_deref(),
+            inference,
+        ),
+        None => gait_core::profile::Profile::from_config_and_agent(
+            &config,
+            &gait_dir,
+            Some(codebase_path.as_path()),
+            agent_path.as_deref(),
+            args.inference.clone(),
+        ),
+    };
     let model = profile.model.clone();
     // Validation only — the turn driver's `brain_launch` re-derives the
     // provider (and resolves the API key) from `self.model` itself now that
@@ -430,6 +463,7 @@ pub async fn cmd_run(
         verified_goal: args.verified_goal.clone(),
         inference: args.inference.clone(),
         explicit_inference_override: args.inference.is_some(),
+        resolved_inference: wake_inference,
         status_block: None,
         session_updates: if prompt.is_some() {
             inference_selection
@@ -1015,7 +1049,8 @@ mod tests {
             session: Some("s1".to_string()),
             task: Some("do the thing".to_string()),
             auto: true,
-            inference: Some("deep".to_string()),
+            wake: true,
+            inference: None,
             agent_name: Some("default".to_string()),
             result_schema_path: Some("/schema.json".to_string()),
             result_schema_json: None,
@@ -1040,6 +1075,7 @@ mod tests {
         assert_eq!(parsed.session_id, launch.session);
         assert_eq!(parsed.task, launch.task);
         assert_eq!(parsed.auto, launch.auto);
+        assert_eq!(parsed.wake, launch.wake);
         assert_eq!(parsed.inference, launch.inference);
         assert_eq!(parsed.agent_name, launch.agent_name);
         assert_eq!(parsed.result_schema_path, launch.result_schema_path);

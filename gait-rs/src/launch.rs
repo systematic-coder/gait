@@ -83,6 +83,8 @@ pub struct RunLaunch {
     pub session: Option<String>,
     pub task: Option<String>,
     pub auto: bool,
+    /// A wake: run on the model the session ran on (`--wake`), not the default.
+    pub wake: bool,
     pub inference: Option<String>,
     pub agent_name: Option<String>,
     pub result_schema_path: Option<String>,
@@ -116,6 +118,9 @@ impl RunLaunch {
         }
         if self.auto {
             a.push("--auto".to_string());
+        }
+        if self.wake {
+            a.push("--wake".to_string());
         }
         if let Some(inference) = &self.inference {
             a.extend(["--inference".to_string(), inference.clone()]);
@@ -190,6 +195,7 @@ impl WakeLaunch {
         RunLaunch {
             session: Some(self.parent_session.clone()),
             auto: true,
+            wake: true,
             gait_dir: Some(self.gait_dir.clone()),
             ..Default::default()
         }
@@ -217,10 +223,25 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
     spawn_wake_with(&exe, req);
 }
 
-/// [`spawn_wake`] running the gait binary at `exe`.
-pub fn spawn_wake_with(exe: &std::path::Path, req: &crate::session::completion::WakeRequest) {
+/// [`spawn_wake`] running the gait binary at `exe`. Returns whether a wake was
+/// started: a session that records no model is not woken.
+pub fn spawn_wake_with(
+    exe: &std::path::Path,
+    req: &crate::session::completion::WakeRequest,
+) -> bool {
     // A turn takes its codebase from its cwd, and ours may be anywhere.
     let gait_dir = std::path::absolute(&req.gait_dir).unwrap_or_else(|_| req.gait_dir.clone());
+    let recorded = crate::session::ingestor::Ingestor::from_session(&gait_dir, &req.parent_session)
+        .events()
+        .ok()
+        .and_then(|events| crate::session::retrace::session_inference(&events));
+    if recorded.is_none() {
+        crate::err_line!(
+            "[gait] not waking session {}: it records no model",
+            req.parent_session
+        );
+        return false;
+    }
     let codebase = crate::session::session_meta::read_session_meta(&gait_dir, &req.parent_session)
         .ok()
         .and_then(|meta| meta.codebase_path)
@@ -239,17 +260,21 @@ pub fn spawn_wake_with(exe: &std::path::Path, req: &crate::session::completion::
     if let Some(codebase) = codebase {
         cmd.current_dir(codebase);
     }
-    if let Err(e) = cmd.spawn() {
-        // Diagnostic warn: a failed wake is invisible to the parent, so we
-        // surface it via the diagnostic module + stderr. The next process
-        // exit will retry, and the processes.jsonl registry is the durable
-        // fallback until then.
-        let rec = crate::diagnostic::DiagRecord::terminal(
-            &req.parent_session,
-            crate::diagnostic::Phase::Unknown,
-            &format!("notify_parent wake spawn failed: {e}"),
-        );
-        crate::err_line!("[gait] {}", rec.to_json_line());
+    match cmd.spawn() {
+        Ok(_) => true,
+        Err(e) => {
+            // Diagnostic warn: a failed wake is invisible to the parent, so we
+            // surface it via the diagnostic module + stderr. The next process
+            // exit will retry, and the processes.jsonl registry is the durable
+            // fallback until then.
+            let rec = crate::diagnostic::DiagRecord::terminal(
+                &req.parent_session,
+                crate::diagnostic::Phase::Unknown,
+                &format!("notify_parent wake spawn failed: {e}"),
+            );
+            crate::err_line!("[gait] {}", rec.to_json_line());
+            false
+        }
     }
 }
 
@@ -704,5 +729,33 @@ mod tests {
         let argv = launch.to_argv();
         assert_eq!(argv[0], "--gait-dir");
         assert_eq!(argv[1], "/g");
+    }
+
+    #[test]
+    fn a_session_with_no_recorded_model_is_not_woken() {
+        use crate::proto::gait::log::v1 as pb;
+        let gait_dir = tempfile::TempDir::new().unwrap();
+        let req = crate::session::completion::WakeRequest {
+            gait_dir: gait_dir.path().to_path_buf(),
+            parent_session: "parent".to_string(),
+        };
+        let exe = std::path::Path::new("/bin/true");
+        assert!(!spawn_wake_with(exe, &req));
+
+        let log = crate::session::live::log_path(gait_dir.path(), "parent");
+        std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+        crate::proto::wire::append(
+            &log,
+            crate::proto::wire::body(pb::payload::Kind::Agent(pb::Agent {
+                inference: Some(pb::Inference {
+                    name: "fake".to_string(),
+                    model: "ollama/fake".to_string(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })),
+        )
+        .unwrap();
+        assert!(spawn_wake_with(exe, &req));
     }
 }

@@ -313,6 +313,7 @@ async fn run_plain_loop(
                     verified_goal: startup_verified_goal.clone(),
                     inference: model_override.clone(),
                     explicit_inference_override: model_override.is_some(),
+                    resolved_inference: None,
                     session_updates: Vec::new(),
                     allow: Some(base_allow.clone()),
                     deny: base_deny.clone(),

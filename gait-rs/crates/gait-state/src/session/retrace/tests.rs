@@ -2967,3 +2967,37 @@ fn an_old_log_without_resources_replays_with_the_exact_resource() {
         "an old log without `resources` must replay with the item's exact resource"
     );
 }
+
+#[test]
+fn session_inference_is_the_selection_else_the_last_run() {
+    let run = |model: &str| {
+        wire::body(pb::payload::Kind::Agent(pb::Agent {
+            inference: Some(pb::Inference {
+                name: "run".into(),
+                model: model.into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }))
+    };
+    let model_of = |events: &[Event]| session_inference(events).map(|i| i.model);
+
+    assert_eq!(model_of(&mint_events(vec![])), None);
+
+    let runs = vec![run("model-a"), run("model-b")];
+    assert_eq!(
+        model_of(&mint_events(runs.clone())).as_deref(),
+        Some("model-b")
+    );
+
+    let mut picked = runs;
+    picked.push(events::inference(pb::Inference {
+        name: "pick".into(),
+        model: "model-c".into(),
+        ..Default::default()
+    }));
+    assert_eq!(model_of(&mint_events(picked)).as_deref(), Some("model-c"));
+
+    let bare = wire::body(pb::payload::Kind::Agent(pb::Agent::default()));
+    assert_eq!(model_of(&mint_events(vec![bare])), None);
+}
