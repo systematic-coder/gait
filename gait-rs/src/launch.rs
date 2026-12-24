@@ -260,22 +260,20 @@ pub fn spawn_wake_with(
     if let Some(codebase) = codebase {
         cmd.current_dir(codebase);
     }
-    match cmd.spawn() {
-        Ok(_) => true,
-        Err(e) => {
-            // Diagnostic warn: a failed wake is invisible to the parent, so we
-            // surface it via the diagnostic module + stderr. The next process
-            // exit will retry, and the processes.jsonl registry is the durable
-            // fallback until then.
-            let rec = crate::diagnostic::DiagRecord::terminal(
-                &req.parent_session,
-                crate::diagnostic::Phase::Unknown,
-                &format!("notify_parent wake spawn failed: {e}"),
-            );
-            crate::err_line!("[gait] {}", rec.to_json_line());
-            false
-        }
+    if let Err(e) = cmd.spawn() {
+        // Diagnostic warn: a failed wake is invisible to the parent, so we
+        // surface it via the diagnostic module + stderr. The next process
+        // exit will retry, and the processes.jsonl registry is the durable
+        // fallback until then.
+        let rec = crate::diagnostic::DiagRecord::terminal(
+            &req.parent_session,
+            crate::diagnostic::Phase::Unknown,
+            &format!("notify_parent wake spawn failed: {e}"),
+        );
+        crate::err_line!("[gait] {}", rec.to_json_line());
+        return false;
     }
+    true
 }
 
 // ── SuperviseLaunch (the supervisor of a detached command) ─────────────────
