@@ -119,8 +119,10 @@ pub struct Answered {
     pub approved: Vec<(String, String, Option<pbjson_types::Struct>)>,
     /// Calls the user refused, same shape.
     pub rejected: Vec<(String, String, Option<pbjson_types::Struct>)>,
-    /// The verifier command's pause (item id `verified_goal`) was approved and not yet used.
-    pub verifier: bool,
+    /// The verifier command's pause (item id `verified_goal`): the `cmd`
+    /// string from the approved ask item's `tool_args`, when approved and not
+    /// yet used; `None` otherwise.
+    pub verifier: Option<String>,
 }
 
 pub fn answered_pause(
@@ -208,30 +210,29 @@ pub fn answered_pause(
         }
     }
 
-    // verifier flag: false once a verified_goal event with a non-pending
-    // status follows the Permissions.
-    out.verifier = allowed.contains("verified_goal")
-        && !evs[reply_idx..].iter().any(|ev| {
-            let Some((_, kind)) =
-                crate::session::retrace::effective_kinds(std::slice::from_ref(ev), muts).next()
-            else {
-                return false;
-            };
-            match kind {
-                Kind::Raw(raw) if raw.r#type == "verified_goal" => {
-                    let status = raw
-                        .payload
-                        .as_ref()
-                        .and_then(|p| p.fields.get("status"))
-                        .and_then(|v| match &v.kind {
-                            Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.as_str()),
-                            _ => None,
-                        });
-                    status.map(|s| s != "pending").unwrap_or(false)
-                }
-                _ => false,
+    // verifier: the approved verifier command's `cmd`, or None once a
+    // verified_goal event with a non-pending status follows the Permissions.
+    let verifier_not_run = !evs[reply_idx..].iter().any(|ev| {
+        let Some((_, kind)) =
+            crate::session::retrace::effective_kinds(std::slice::from_ref(ev), muts).next()
+        else {
+            return false;
+        };
+        match kind {
+            Kind::Raw(raw) if raw.r#type == "verified_goal" => {
+                let status = raw
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.fields.get("status"))
+                    .and_then(|v| match &v.kind {
+                        Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+                        _ => None,
+                    });
+                status.map(|s| s != "pending").unwrap_or(false)
             }
-        });
+            _ => false,
+        }
+    });
 
     let push = |map: &mut Vec<(String, String, Option<pbjson_types::Struct>)>,
                 item: &crate::proto::gait::log::v1::PermissionItem| {
@@ -248,6 +249,26 @@ pub fn answered_pause(
     };
     let Kind::Permissions(ask) = ask_kind else {
         return out;
+    };
+    let verifier_cmd = ask
+        .items
+        .iter()
+        .find(|item| item.id == "verified_goal")
+        .map(|item| {
+            item.tool_args.as_ref().and_then(|args| {
+                args.fields.get("cmd").and_then(|v| match &v.kind {
+                    Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.clone()),
+                    _ => None,
+                })
+            })
+        });
+    out.verifier = if !allowed.contains("verified_goal")
+        || denied.contains("verified_goal")
+        || !verifier_not_run
+    {
+        None
+    } else {
+        verifier_cmd.flatten()
     };
     // The answer is used up once ANY item (other than verified_goal) has run.
     if ask
@@ -404,7 +425,7 @@ mod answered_pause_tests {
                 events::to_struct(&serde_json::json!({"path": "/foo"})),
             )]
         );
-        assert!(!a.verifier);
+        assert!(a.verifier.is_none());
     }
 
     #[test]
@@ -452,14 +473,21 @@ mod answered_pause_tests {
 
     #[test]
     fn answered_pause_marks_the_verifier_until_it_ran() {
-        // A verified_goal ask, allowed, no verifier run yet.
+        // A verified_goal ask with a `cmd`, allowed, no verifier run yet.
+        let ask_with_cmd = || {
+            let mut item = ask_item("verified_goal", "shell");
+            item.tool_args = events::to_struct(
+                &serde_json::json!({"cmd": "make test", "reason": "[verified_goal verifier]"}),
+            );
+            item
+        };
         let bodies = vec![
-            events::permissions(&[ask_item("verified_goal", "shell")]),
+            events::permissions(&[ask_with_cmd()]),
             events::permissions_reply(&[reply_item("verified_goal", pb::Decision::Allow)]),
         ];
         let evs = mint_events(bodies);
         let a = answered(&evs);
-        assert!(a.verifier);
+        assert_eq!(a.verifier.as_deref(), Some("make test"));
         assert!(
             a.approved.is_empty(),
             "verified_goal never goes in the lists"
@@ -468,7 +496,7 @@ mod answered_pause_tests {
 
         // A pending verified_goal event after the reply does not clear it.
         let bodies = vec![
-            events::permissions(&[ask_item("verified_goal", "shell")]),
+            events::permissions(&[ask_with_cmd()]),
             events::permissions_reply(&[reply_item("verified_goal", pb::Decision::Allow)]),
             events::verified_goal(
                 "a1",
@@ -480,11 +508,11 @@ mod answered_pause_tests {
             ),
         ];
         let evs = mint_events(bodies);
-        assert!(answered(&evs).verifier);
+        assert_eq!(answered(&evs).verifier.as_deref(), Some("make test"));
 
         // A passed verified_goal event clears it.
         let bodies = vec![
-            events::permissions(&[ask_item("verified_goal", "shell")]),
+            events::permissions(&[ask_with_cmd()]),
             events::permissions_reply(&[reply_item("verified_goal", pb::Decision::Allow)]),
             events::verified_goal(
                 "a1",
@@ -496,7 +524,26 @@ mod answered_pause_tests {
             ),
         ];
         let evs = mint_events(bodies);
-        assert!(!answered(&evs).verifier);
+        assert!(answered(&evs).verifier.is_none());
+
+        // One Allow and one Deny for verified_goal: no verifier approval.
+        let bodies = vec![
+            events::permissions(&[ask_with_cmd()]),
+            events::permissions_reply(&[
+                reply_item("verified_goal", pb::Decision::Allow),
+                reply_item("verified_goal", pb::Decision::Deny),
+            ]),
+        ];
+        let evs = mint_events(bodies);
+        assert!(answered(&evs).verifier.is_none());
+
+        // An ask item without a `cmd` in its tool_args: None even when allowed.
+        let bodies = vec![
+            events::permissions(&[ask_item("verified_goal", "shell")]),
+            events::permissions_reply(&[reply_item("verified_goal", pb::Decision::Allow)]),
+        ];
+        let evs = mint_events(bodies);
+        assert!(answered(&evs).verifier.is_none());
     }
 }
 

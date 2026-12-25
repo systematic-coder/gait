@@ -271,9 +271,14 @@ pub(crate) fn init(
         retrace::apply_cascade(&mut muts, &evs);
         let seed: std::collections::HashSet<String> = allow.iter().cloned().collect();
         let ea = crate::permissions::grants::effective_allow(seed, &evs, &muts);
-        // The verifier's once approval covers one verify_completion dispatch;
-        // the flag is consumed there (see `verify_completion`).
-        state.verifier_approved = crate::permissions::grants::answered_pause(&evs, &muts).verifier;
+        // The verifier's once approval covers one verify_completion dispatch,
+        // and only for the command that was approved — a different
+        // `--verified-goal` command pauses again. The flag is consumed in
+        // `verify_completion`.
+        state.verifier_approved = matches!(
+            crate::permissions::grants::answered_pause(&evs, &muts).verifier,
+            Some(ref cmd) if Some(cmd.as_str()) == state.verified_goal.as_deref()
+        );
         // Session-scoped Rejects (mirrors session-scoped Allows above): union
         // them into `deny` so a repeat of an identical, already-rejected
         // request short-circuits at the gate's deny tier instead of asking

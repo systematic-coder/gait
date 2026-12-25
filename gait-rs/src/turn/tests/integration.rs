@@ -4022,6 +4022,65 @@ async fn once_approved_verifier_runs() {
     );
 }
 
+/// A verifier approval covers only the command the user saw: resuming with a
+/// different `--verified-goal` command pauses again and nothing runs.
+#[tokio::test]
+async fn verifier_approval_does_not_cover_another_command() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb4-verifier-04";
+    let approved_cmd = "touch verified-approved-b4.txt".to_string();
+    let resumed_cmd = "touch verified-resumed-b4.txt".to_string();
+
+    let item = verifier_ask_for(&approved_cmd);
+    seed_verifier_ask(&ws, session_id, &[item]);
+    seed_answered_pause(&ws, session_id, &[once_allow_for("verified_goal")]);
+
+    let (provider, _captured) = make_mock_provider(vec![vec![
+        StreamChunk::Text("Task done".into()),
+        StreamChunk::Done,
+    ]]);
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![shell.arced()],
+        vec![],
+        vec![],
+        Some(resumed_cmd),
+        None,
+    );
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Permissions), "got {result:?}");
+    assert!(
+        !ws.path().join("verified-approved-b4.txt").exists(),
+        "the approved command must not run for another verifier"
+    );
+    assert!(
+        !ws.path().join("verified-resumed-b4.txt").exists(),
+        "the resumed command must pause, not run"
+    );
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    assert_eq!(
+        verifier_statuses(&events).last().map(String::as_str),
+        Some("pending")
+    );
+}
+
 /// The once approval covers one verification only: when the approved command
 /// fails, the model's next completion asks again instead of running it.
 #[tokio::test]
