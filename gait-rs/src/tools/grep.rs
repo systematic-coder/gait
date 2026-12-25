@@ -116,13 +116,29 @@ async fn rg_search(
         // under the seal), even when it still wrote matches. Matches it did
         // write are a usable answer; only a failure with nothing found is an error.
         _ if output_path_has_content(output_path) => Ok(Some(true)),
-        _ => anyhow::bail!(
-            "ripgrep failed ({}): {}",
-            status,
-            String::from_utf8_lossy(&stderr).trim()
-        ),
+        _ => {
+            let stderr = String::from_utf8_lossy(&stderr);
+            let message = format!("ripgrep failed ({status}): {}", stderr.trim());
+            if stderr.contains("error parsing glob") {
+                return Err(RgGlobRejected(message).into());
+            }
+            anyhow::bail!(message)
+        }
     }
 }
+
+/// rg refused the include glob. Carries rg's own message, which is what is
+/// reported unless the stricter `compile_include` also rejects the glob.
+#[derive(Debug)]
+struct RgGlobRejected(String);
+
+impl std::fmt::Display for RgGlobRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for RgGlobRejected {}
 
 fn output_path_has_content(output_path: &std::path::Path) -> bool {
     std::fs::metadata(output_path).is_ok_and(|m| m.len() > 0)
@@ -394,7 +410,7 @@ impl GrepTool {
                 // rg itself rejected the include glob do we validate it with
                 // the stricter engine and, if that also fails, report the
                 // include error instead of rg's.
-                if params.include.is_some() && error.to_string().contains("error parsing glob") {
+                if params.include.is_some() && error.downcast_ref::<RgGlobRejected>().is_some() {
                     if let Err(include_error) = compile_include(params.include.as_deref()) {
                         return grep_error_result(&output_path, &include_error);
                     }
