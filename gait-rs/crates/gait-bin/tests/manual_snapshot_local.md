@@ -149,6 +149,9 @@ discarded session gets none. A session that belongs to a workflow step (one a st
 or one spawned by a step) records the notice and is never woken, during its run or after.
 A `gait` run started by a step's shell command is a session of its own, and is woken as
 usual.
+Once a workflow step has run in this gait dir, a session with a spawning session above it
+whose log is gone (persisted or discarded) is not woken either, because gait cannot tell
+whether it came from a step.
 
 If the process watching a command is lost (killed, or the machine restarted), `gait
 processes reconcile` kills the command if it still runs and sends the notices owed.

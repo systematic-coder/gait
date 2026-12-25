@@ -16,7 +16,9 @@ pub const RUNS_DIR: &str = "workflow-runs";
 /// The event log file inside a run's directory.
 pub const LOG_FILE: &str = "log.jsonl";
 
-/// Why [`belongs_to_a_step`] cannot tell: a file it must read cannot be read.
+/// Why [`belongs_to_a_step`] cannot tell: a file it must read cannot be read, or
+/// a log above the session is missing (the session was persisted or discarded)
+/// and some run names a session, so what spawned it is not known.
 #[derive(Debug, thiserror::Error, coded_error::CodedError)]
 #[coded(namespace = "gait.wake")]
 pub enum StepUnknown {
@@ -31,10 +33,13 @@ pub enum StepUnknown {
 
 /// Whether `session_id` belongs to a workflow step: a session a step ran in, or
 /// one spawned from a step, followed up its `assigned_by` chain. A step is named
-/// by a `NodeStart` in a run log. No runs dir and no run log is no step; any
-/// other failure to read is an error naming the file, since then it is not known.
+/// by a `NodeStart` in a run log. No runs dir, and no run log in a gait dir where
+/// no step ever ran, is no step; any other failure to read is an error naming the
+/// file, since then it is not known. So is a missing log above `session_id` once
+/// some run names a session: a persisted or discarded session has no log left,
+/// and what spawned it cannot be told, so it is not woken.
 pub fn belongs_to_a_step(gait_dir: &Path, session_id: &str) -> Result<bool, StepUnknown> {
-    let candidates = candidates(gait_dir, session_id)?;
+    let (candidates, cut) = candidates(gait_dir, session_id)?;
     let runs = gait_dir.join(RUNS_DIR);
     let entries = match std::fs::read_dir(&runs) {
         Ok(entries) => entries,
@@ -42,6 +47,7 @@ pub fn belongs_to_a_step(gait_dir: &Path, session_id: &str) -> Result<bool, Step
         Err(e) => return Err(unreadable(&runs, e.into())),
     };
     let mut belongs = false;
+    let mut names_a_session = false;
     for entry in entries {
         let dir = match entry {
             Ok(entry) => entry.path(),
@@ -55,27 +61,56 @@ pub fn belongs_to_a_step(gait_dir: &Path, session_id: &str) -> Result<bool, Step
         }
         let log = dir.join(LOG_FILE);
         let (events, _) = read_log(&log).map_err(|cause| unreadable(&log, cause))?;
-        belongs |= events.iter().any(|ev| names_a_candidate(ev, &candidates));
+        for ev in &events {
+            belongs |= names_a_candidate(ev, &candidates);
+            names_a_session |= names_a_session_event(ev);
+        }
     }
-    Ok(belongs)
+    if belongs {
+        return Ok(true);
+    }
+    if let Some(cut) = cut {
+        if names_a_session {
+            let cause = anyhow::anyhow!(
+                "no log: that session was persisted or discarded, so what spawned it is not known"
+            );
+            return Err(unreadable(&cut, cause));
+        }
+    }
+    Ok(false)
 }
 
-/// `session_id` and each session above it through `assigned_by`, once each.
-fn candidates(gait_dir: &Path, session_id: &str) -> Result<HashSet<String>, StepUnknown> {
+/// `session_id` and each session above it through `assigned_by`, once each, and
+/// the log path at which the walk stopped for want of a session's log: the first
+/// session above `session_id` whose log is missing, since a persisted or
+/// discarded session has none left. `session_id`'s own missing log is no cut.
+fn candidates(
+    gait_dir: &Path,
+    session_id: &str,
+) -> Result<(HashSet<String>, Option<PathBuf>), StepUnknown> {
     let mut seen = HashSet::new();
+    let mut cut = None;
     let mut next = Some(session_id.to_string());
     while let Some(id) = next.take() {
         if !seen.insert(id.clone()) {
             break;
         }
-        let meta =
-            crate::session::session_meta::read_session_meta(gait_dir, &id).map_err(|cause| {
-                let path = crate::session::live::log_path(gait_dir, &id);
-                unreadable(&path, cause)
-            })?;
+        let path = crate::session::live::log_path(gait_dir, &id);
+        match std::fs::metadata(&path) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if id != session_id {
+                    cut = Some(path);
+                }
+                break;
+            }
+            Err(e) => return Err(unreadable(&path, e.into())),
+        }
+        let meta = crate::session::session_meta::read_session_meta(gait_dir, &id)
+            .map_err(|cause| unreadable(&path, cause))?;
         next = meta.assigned_by;
     }
-    Ok(seen)
+    Ok((seen, cut))
 }
 
 /// Whether `ev` is a `NodeStart` naming one of `candidates`.
@@ -84,6 +119,14 @@ fn names_a_candidate(ev: &WorkflowEvent, candidates: &HashSet<String>) -> bool {
         &ev.kind,
         Some(Kind::NodeStart(start))
             if !start.session_id.is_empty() && candidates.contains(&start.session_id)
+    )
+}
+
+/// Whether `ev` is a `NodeStart` naming any session.
+fn names_a_session_event(ev: &WorkflowEvent) -> bool {
+    matches!(
+        &ev.kind,
+        Some(Kind::NodeStart(start)) if !start.session_id.is_empty()
     )
 }
 
@@ -190,6 +233,27 @@ mod tests {
         write_log(gait, "run-b", "{}\nnot json\n{}\n");
         let err = belongs_to_a_step(gait, "sother").unwrap_err();
         assert!(err.to_string().contains("run-b"), "{err}");
+    }
+
+    #[test]
+    fn a_missing_ancestor_log_is_not_taken_for_the_end_of_the_chain() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let gait = dir.path();
+        spawned_by(gait, "schild", "sgone");
+        assert!(!belongs_to_a_step(gait, "schild").unwrap());
+
+        write_log(gait, "run-a", &node_start("sstep"));
+        let err = belongs_to_a_step(gait, "schild").unwrap_err();
+        assert!(err.to_string().contains("sgone"), "{err}");
+
+        spawned_by(gait, "sgrand", "schild");
+        let err = belongs_to_a_step(gait, "sgrand").unwrap_err();
+        assert!(err.to_string().contains("sgone"), "{err}");
+
+        spawned_by(gait, "sunder", "sstep");
+        assert!(belongs_to_a_step(gait, "sunder").unwrap());
+
+        assert!(!belongs_to_a_step(gait, "sother").unwrap());
     }
 
     #[cfg(unix)]
