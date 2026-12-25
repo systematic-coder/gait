@@ -9,6 +9,7 @@
 use std::sync::OnceLock;
 
 use gait_proto::gait::log::v1::{Event, IncomingMessage};
+use identity_crypto::pb;
 use identity_crypto::PrincipalId;
 use message_attestation::{render_message, MessageView, RenderOptions, Trust};
 
@@ -21,16 +22,46 @@ pub fn install_process_self_id(id: impl Into<String>) {
     let _ = PROCESS_SELF_ID.set(id.into());
 }
 
+/// The closing line `message_attestation`'s list form holds once after the
+/// last message of a list in which some message needs no reply. gait renders
+/// one event at a time, so the fold holds it on the LAST message of a run of
+/// consecutive incoming messages instead (see [`advance_run_line`]).
+pub(crate) const NO_REPLY_LINE: &str = message_attestation::NO_REPLY_LINE;
+
+/// Fold one incoming message into the closing-line state of its run. `prev`
+/// is the previous message's text when this message continues a run (the last
+/// message pushed one after another, `deferred.last()` during a tool-call
+/// run), `None` when it starts one. Returns whether the message being pushed
+/// must carry the line: when some message of the run needs no reply, the
+/// run's LAST message ends with it — the line is moved forward off the
+/// previous message as the next one arrives.
+pub(crate) fn advance_run_line(prev: Option<&mut String>, current_needs_no_reply: bool) -> bool {
+    match prev {
+        Some(text) => {
+            let suffix = format!("\n{NO_REPLY_LINE}");
+            let had = text.ends_with(&suffix);
+            if had {
+                text.truncate(text.len() - suffix.len());
+            }
+            had || current_needs_no_reply
+        }
+        None => current_needs_no_reply,
+    }
+}
+
 /// True when the message carries the structured fields of a verified Message.
 pub(crate) fn is_structured(m: &IncomingMessage) -> bool {
     !m.message_id.is_empty()
 }
 
-/// The rendered text of a structured, non-rejected incoming message, or `None`
-/// when the message cannot be rendered (no verified author on the event, or the
-/// stored fields no longer pass the Message rules). A message that cannot be
-/// rendered is left out of the model's context rather than shown unlabeled.
-pub(crate) fn rendered(ev: &Event, m: &IncomingMessage) -> Option<String> {
+/// The rendered text of a structured, non-rejected incoming message, plus
+/// whether the message "needs no reply" from this agent — `render_version >= 3`
+/// and `reply_required` false, the condition under which the run it belongs to
+/// ends with `message_attestation::NO_REPLY_LINE`. `None` when the message
+/// cannot be rendered (no verified author on the event, or the stored fields no
+/// longer pass the Message rules). A message that cannot be rendered is left
+/// out of the model's context rather than shown unlabeled.
+pub(crate) fn rendered_with_reply(ev: &Event, m: &IncomingMessage) -> Option<(String, bool)> {
     if m.rejected_provenance_claim || !is_structured(m) {
         return None;
     }
@@ -46,6 +77,7 @@ pub(crate) fn rendered(ev: &Event, m: &IncomingMessage) -> Option<String> {
         reply_to: m.reply_to.as_deref(),
         references: &m.references,
         mentions: &m.mentions,
+        reply: pb::ReplyExpected::try_from(m.reply).unwrap_or(pb::ReplyExpected::Unspecified),
         author_name: m.from_name.as_deref(),
         body: &m.content,
     };
@@ -60,7 +92,11 @@ pub(crate) fn rendered(ev: &Event, m: &IncomingMessage) -> Option<String> {
     };
     let self_id = PROCESS_SELF_ID.get().map(String::as_str).unwrap_or("");
     match render_message(&view, self_id, Trust::Verified, m.render_version, &options) {
-        Ok(text) => Some(text),
+        Ok(text) => {
+            let needs_no_reply =
+                m.render_version >= 3 && !message_attestation::reply_required(&view, self_id);
+            Some((text, needs_no_reply))
+        }
         Err(error) => {
             // A delivery that does not verify never reaches the model: a security
             // signal, so it is a coded record and not a line on stderr.

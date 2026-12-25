@@ -327,6 +327,7 @@ impl Fixture {
                     message_id: id.clone(),
                     to: vec![room("room-general")],
                     reply_to: None,
+                    reply: pb::ReplyExpected::NotNeeded as i32,
                     references: vec![],
                     mentions: vec![],
                     authored_at: Some(Timestamp {
@@ -1169,7 +1170,7 @@ fn logged_incoming(events: &[Event]) -> gait_proto::gait::log::v1::IncomingMessa
 }
 
 /// A name signed into the Delivery is logged beside the structured fields and
-/// shown to the model next to `from`; the log records render version 2.
+/// shown to the model next to `from`; the log records render version 3.
 #[tokio::test]
 #[serial]
 async fn incoming_message_logs_and_renders_from_name_end_to_end() {
@@ -1186,7 +1187,7 @@ async fn incoming_message_logs_and_renders_from_name_end_to_end() {
     let events = deliver(fixture.attestor(), meta).await;
     let logged = logged_incoming(&events);
     assert_eq!(logged.from_name.as_deref(), Some("gp"));
-    assert_eq!(logged.render_version, 2);
+    assert_eq!(logged.render_version, 3);
     let text = rendered_incoming(&events);
     assert!(
         text.contains(&format!(

@@ -514,6 +514,37 @@ impl MessagesState {
         self.phase = MsgPhase::Other;
     }
 
+    /// The text of the previous message of an incoming run: in a tool-call run
+    /// it is `deferred.last()`, else `msgs.last()`. `None` when this message
+    /// starts a new run or is not model-visible.
+    fn previous_incoming_text(&mut self) -> Option<&mut String> {
+        let list = if self.phase == MsgPhase::ToolCallRun {
+            &mut self.deferred
+        } else {
+            &mut self.msgs
+        };
+        match list.last_mut() {
+            Some(Message::User {
+                content: MessageContent::Text(text),
+                ..
+            }) => Some(text),
+            _ => None,
+        }
+    }
+
+    /// The fold of one incoming message: render it, then keep the closing
+    /// line on the run's LAST message (see `incoming::advance_run_line`).
+    fn push_incoming(&mut self, text: String, id: &str, needs_no_reply: bool) {
+        let prev = self.previous_incoming_text();
+        let carry = incoming::advance_run_line(prev, needs_no_reply);
+        let mut text = text;
+        if carry {
+            text.push('\n');
+            text.push_str(incoming::NO_REPLY_LINE);
+        }
+        self.push_user(text, id);
+    }
+
     fn push_user(&mut self, text: String, id: &str) {
         self.push_non_tool(Message::User {
             content: MessageContent::Text(text),
@@ -739,8 +770,8 @@ impl Projection for ActiveMessages {
                 st.push_user(u.content.clone(), &ev.id)
             }
             payload::Kind::IncomingMessage(m) if provenance_unsigned(ev) => {
-                if let Some(text) = incoming::rendered(ev, m) {
-                    st.push_user(text, &ev.id)
+                if let Some((text, needs_no_reply)) = incoming::rendered_with_reply(ev, m) {
+                    st.push_incoming(text, &ev.id, needs_no_reply)
                 }
             }
             payload::Kind::UserText(_) | payload::Kind::IncomingMessage(_) => {}
@@ -924,7 +955,12 @@ impl Projection for ActiveRawMessages {
             payload::Kind::IncomingMessage(m) => {
                 // Only a structured (verified) Message reaches the model, as
                 // its re-rendered text with no extra attribution wrapper.
-                if let Some(text) = incoming::rendered(ev, m) {
+                if let Some((text, needs_no_reply)) = incoming::rendered_with_reply(ev, m) {
+                    let mut text = text;
+                    if needs_no_reply {
+                        text.push('\n');
+                        text.push_str(incoming::NO_REPLY_LINE);
+                    }
                     st.base.push(Message::User {
                         content: MessageContent::Text(text),
                         id: ev.id.clone(),

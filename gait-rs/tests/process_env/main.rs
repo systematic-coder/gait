@@ -6,4 +6,5 @@ mod common;
 
 mod integration_workflow;
 mod repl_live_render;
+mod self_id_render;
 mod spine_watchdog;

@@ -107,7 +107,7 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let ctx = super::super::test_ctx(ws.path(), "s1", None);
         let fb = handle_send_message(
-            serde_json::json!({"to": ["room:r"], "body": "x"}),
+            serde_json::json!({"to": ["room:r"], "body": "x", "reply": "needed"}),
             ctx,
             crate::types::OutputPresentation::ModelPreview,
         )
@@ -148,7 +148,7 @@ mod tests {
         unsafe { std::env::set_var("GAIT_IDENTITY_DIR", "/secret") };
         let fb = send_with(
             &config,
-            serde_json::json!({"to": ["room:r1"], "body": "hi"}),
+            serde_json::json!({"to": ["room:r1"], "body": "hi", "reply": "needed"}),
             ctx,
             crate::types::OutputPresentation::ModelPreview,
         )
@@ -162,6 +162,10 @@ mod tests {
         let message = identity_crypto::pb::Message::decode(signed.body.as_slice()).unwrap();
         assert_eq!(message.message_id, json["message_id"].as_str().unwrap());
         assert_eq!(message.body, "hi");
+        assert_eq!(
+            message.reply,
+            identity_crypto::pb::ReplyExpected::Needed as i32
+        );
         let _ = agent;
         let env = std::fs::read_to_string(&envf).unwrap();
         assert!(!env.contains("GAIT_IDENTITY_DIR"), "{env}");
@@ -178,7 +182,7 @@ mod tests {
         };
         let fb = send_with(
             &config,
-            serde_json::json!({"to": ["room:r1"], "body": "hi"}),
+            serde_json::json!({"to": ["room:r1"], "body": "hi", "reply": "needed"}),
             ctx,
             crate::types::OutputPresentation::ModelPreview,
         )
@@ -204,7 +208,7 @@ mod tests {
         };
         let fb = send_with(
             &config,
-            serde_json::json!({"to": ["room:r1"], "body": "hi"}),
+            serde_json::json!({"to": ["room:r1"], "body": "hi", "reply": "needed"}),
             ctx,
             crate::types::OutputPresentation::ModelPreview,
         )

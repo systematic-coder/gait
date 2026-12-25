@@ -2709,6 +2709,269 @@ fn structured_incoming(
     }
 }
 
+fn recipient(id: &str) -> identity_crypto::pb::Target {
+    identity_crypto::pb::Target {
+        target: Some(identity_crypto::pb::target::Target::RecipientId(id.into())),
+    }
+}
+
+// The self id is a process-wide `OnceLock`: one fixed principal, installed by
+// a shared helper, that every reply test addresses its messages to.
+fn fixed_self_id() -> String {
+    static SELF: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    SELF.get_or_init(|| {
+        let id = real_principal();
+        install_process_self_id(id.clone());
+        id
+    })
+    .clone()
+}
+
+fn reply_incoming(
+    message_id: &str,
+    reply: identity_crypto::pb::ReplyExpected,
+    to: Vec<identity_crypto::pb::Target>,
+) -> pb::IncomingMessage {
+    pb::IncomingMessage {
+        reply: reply as i32,
+        ..structured_incoming(message_id, "hi", to, 3)
+    }
+}
+
+#[test]
+fn a_message_that_needs_a_reply_renders_the_sentence_with_its_id() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("tx.jsonl");
+    let author = real_principal();
+    let self_id = fixed_self_id();
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-1",
+            identity_crypto::pb::ReplyExpected::Needed,
+            vec![recipient(&self_id)],
+        ),
+        &author,
+    );
+    let text = user_text_of(&messages(&read_events(&path).unwrap()).unwrap()[0]);
+    assert_eq!(
+        text,
+        format!(
+            "<incoming-message id=\"m-1\" from=\"{author}\" to=\"you\" via=\"you\" \
+             trust=\"verified\">hi</incoming-message>\n\
+             A reply to m-1 is required, with that id as reply_to."
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains(&message_attestation::NO_REPLY_LINE),
+        "a single message never carries the closing line: {text}"
+    );
+}
+
+#[test]
+fn a_message_that_needs_no_reply_renders_no_sentence_and_closes_with_the_line() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("tx.jsonl");
+    let author = real_principal();
+    let self_id = fixed_self_id();
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-1",
+            identity_crypto::pb::ReplyExpected::NotNeeded,
+            vec![recipient(&self_id)],
+        ),
+        &author,
+    );
+    let text = user_text_of(&messages(&read_events(&path).unwrap()).unwrap()[0]);
+    assert!(
+        !text.contains("A reply to m-1 is required"),
+        "a not-needed message never carries the sentence: {text}"
+    );
+    assert!(
+        text.ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_run_of_messages_holds_the_closing_line_once_after_the_last() {
+    use std::collections::HashMap;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("tx.jsonl");
+    let author = real_principal();
+    let self_id = fixed_self_id();
+    let to = vec![recipient(&self_id)];
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-1",
+            identity_crypto::pb::ReplyExpected::Needed,
+            to.clone(),
+        ),
+        &author,
+    );
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-2",
+            identity_crypto::pb::ReplyExpected::NotNeeded,
+            to.clone(),
+        ),
+        &author,
+    );
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-3",
+            identity_crypto::pb::ReplyExpected::Needed,
+            to.clone(),
+        ),
+        &author,
+    );
+    // A tool call and its result split the runs: one message arrives between.
+    wire::append(
+        &path,
+        events::tool_call("c1".into(), "read".into(), &serde_json::json!({})),
+    )
+    .unwrap();
+    append_incoming(
+        &path,
+        reply_incoming(
+            "m-4",
+            identity_crypto::pb::ReplyExpected::NotNeeded,
+            to.clone(),
+        ),
+        &author,
+    );
+    wire::append(
+        &path,
+        events::tool_result("c1".into(), "r1".into(), None, None),
+    )
+    .unwrap();
+    // A non-tool message after the result flushes `deferred` (the m-4 that
+    // arrived between the call and its result) into `msgs`.
+    wire::append(&path, events::assistant_text("done".into())).unwrap();
+    let msgs = run_projection(
+        &ActiveMessages,
+        &read_events(&path).unwrap(),
+        &HashMap::new(),
+    )
+    .msgs;
+    let texts: Vec<String> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            Message::User {
+                content: MessageContent::Text(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts.len(),
+        4,
+        "four incoming messages folded, got: {texts:?}"
+    );
+    // First run (m-1..m-3): the line goes after the LAST message, and only
+    // there — m-2 holds it until m-3 arrives.
+    assert!(
+        !texts[0].contains(&message_attestation::NO_REPLY_LINE),
+        "moved forward off the earlier message: {}",
+        texts[0]
+    );
+    assert!(
+        !texts[1].contains(&message_attestation::NO_REPLY_LINE),
+        "moved forward off the earlier message: {}",
+        texts[1]
+    );
+    assert!(
+        texts[2].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the last message of a run that needs no reply closes it: {}",
+        texts[2]
+    );
+    assert!(
+        texts[3].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the second run's message closes it again: {}",
+        texts[3]
+    );
+    assert!(
+        texts[2]
+            .matches(&message_attestation::NO_REPLY_LINE)
+            .count()
+            == 1
+            && texts[3]
+                .matches(&message_attestation::NO_REPLY_LINE)
+                .count()
+                == 1,
+        "one line per run that needs it"
+    );
+    // An assistant message between two runs gives one line per run that
+    // needs it: fold a second sequence with an assistant text in between.
+    let dir2 = TempDir::new().unwrap();
+    let path2 = dir2.path().join("tx.jsonl");
+    for (id, reply) in [
+        ("n-1", identity_crypto::pb::ReplyExpected::NotNeeded),
+        ("n-2", identity_crypto::pb::ReplyExpected::Needed),
+    ] {
+        append_incoming(&path2, reply_incoming(id, reply, to.clone()), &author);
+        wire::append(&path2, events::assistant_text("ok".into())).unwrap();
+    }
+    let msgs2 = run_projection(
+        &ActiveMessages,
+        &read_events(&path2).unwrap(),
+        &HashMap::new(),
+    )
+    .msgs;
+    let texts2: Vec<String> = msgs2
+        .iter()
+        .filter_map(|m| match m {
+            Message::User {
+                content: MessageContent::Text(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts2.len(), 2, "{texts2:?}");
+    assert!(
+        texts2[0].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the run's one message closes it: {}",
+        texts2[0]
+    );
+    assert!(
+        !texts2[1].contains(&message_attestation::NO_REPLY_LINE),
+        "a run where every message needs a reply has no line: {}",
+        texts2[1]
+    );
+}
+
+#[test]
+fn a_version_2_incoming_message_renders_as_before() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("tx.jsonl");
+    let author = real_principal();
+    let self_id = fixed_self_id();
+    append_incoming(
+        &path,
+        pb::IncomingMessage {
+            reply: identity_crypto::pb::ReplyExpected::NotNeeded as i32,
+            ..structured_incoming("m-1", "hi", vec![recipient(&self_id)], 2)
+        },
+        &author,
+    );
+    let text = user_text_of(&messages(&read_events(&path).unwrap()).unwrap()[0]);
+    assert_eq!(
+        text,
+        format!(
+            "<incoming-message id=\"m-1\" from=\"{author}\" to=\"you\" via=\"you\" \
+             trust=\"verified\">hi</incoming-message>"
+        ),
+        "no sentence and no closing line at version 2: {text}"
+    );
+}
+
 fn real_principal() -> String {
     let duo = identity_crypto::jwk_duo::GenerationService::generate_key_duo();
     identity_crypto::principal_id(&duo).to_string()

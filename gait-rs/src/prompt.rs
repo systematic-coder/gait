@@ -136,7 +136,11 @@ static SELF_IDENTITY: std::sync::OnceLock<SelfIdentity> = std::sync::OnceLock::n
 
 /// Installs the process-wide self identity. The first call wins.
 pub fn install_self_identity(identity: SelfIdentity) {
-    let _ = SELF_IDENTITY.set(identity);
+    let _ = SELF_IDENTITY.set(identity.clone());
+    // The retrace fold renders `to="you"` and the reply sentence against the
+    // same id; the brain runs without the gait-acp parent that installs the
+    // renderer's id, so `--self-id` is the one place it can come from.
+    gait_state::session::retrace::install_process_self_id(identity.agent_id.clone());
 }
 
 pub(crate) fn installed_self_identity() -> Option<&'static SelfIdentity> {
