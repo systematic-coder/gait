@@ -527,7 +527,7 @@ mod tests {
 
     /// `docs/manual.md` is the published copy of `gait manual install`. This
     /// fails when a flag, command or guide changes without regenerating it;
-    /// `GAIT_UPDATE_MANUAL=1 cargo test -p gait-bin committed_manual` (or
+    /// `GAIT_UPDATE_MANUAL=1 cargo test -p gait-bin --lib committed_manual` (or
     /// `make manual`) rewrites the file.
     #[cfg(feature = "full")]
     #[test]
