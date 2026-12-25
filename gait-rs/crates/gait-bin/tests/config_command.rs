@@ -67,39 +67,17 @@ fn config_tool_leaves_no_output_file() {
     assert_eq!(run.finish(), 0);
     let results = run.tool_results(Role::Parent, 1);
     assert!(results.contains("OPEN-VALUE"), "{results}");
+    let all = files(&run.gd);
     assert!(
-        !walks_named(&run.gd, "__command.txt"),
+        !all.iter().any(|p| p.ends_with("/__command.txt")),
         "a leftover __command.txt is in {}:\n{}",
         run.gd.display(),
-        files(&run.gd)
+        all.join("\n")
     );
 }
 
-/// Every path under `root` whose file name is `name`.
-fn walks_named(root: &std::path::Path, name: &str) -> bool {
-    !matching(root, name).is_empty()
-}
-
-fn matching(root: &std::path::Path, name: &str) -> Vec<std::path::PathBuf> {
-    let mut out = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                stack.push(path);
-            } else if path.file_name().and_then(|n| n.to_str()) == Some(name) {
-                out.push(path);
-            }
-        }
-    }
-    out
-}
-
-fn files(root: &std::path::Path) -> String {
+/// Every file path under `root`, sorted.
+fn files(root: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -116,5 +94,5 @@ fn files(root: &std::path::Path) -> String {
         }
     }
     out.sort();
-    out.join("\n")
+    out
 }
