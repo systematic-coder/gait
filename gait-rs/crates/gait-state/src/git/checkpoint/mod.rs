@@ -143,7 +143,12 @@ fn write_kept(git_dir: &Path, kept: &[Vec<u8>]) -> anyhow::Result<()> {
         bytes.extend_from_slice(entry);
         bytes.push(0);
     }
-    std::fs::write(info_dir.join("kept"), bytes)?;
+    // Write in place via a temporary file and an atomic rename: a full disk or
+    // a crash must not leave `info/kept` empty or cut short, since the next
+    // call would trust it and drop remembered ignored files.
+    let tmp = info_dir.join("kept.tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, info_dir.join("kept"))?;
     Ok(())
 }
 
@@ -194,37 +199,38 @@ impl<'a> Protection<'a> {
             .unwrap_or(false)
     }
 
-    fn is_protected(&self, path: &Path) -> bool {
+    fn is_protected(&self, path: &Path) -> anyhow::Result<bool> {
         if self.is_tracked(path) {
-            return false;
+            return Ok(false);
         }
         if kept_covers(self.kept, path) {
-            return true;
+            return Ok(true);
         }
-        self.shadow.is_path_ignored(path).unwrap_or(false)
+        Ok(self.shadow.is_path_ignored(path)?)
     }
 }
 
 /// Remove every index entry that is protected; returns the removed paths.
-fn drop_protected(index: &mut git2::Index, protection: &Protection) -> Vec<Vec<u8>> {
+fn drop_protected(
+    index: &mut git2::Index,
+    protection: &Protection,
+) -> anyhow::Result<Vec<Vec<u8>>> {
     let paths: Vec<Vec<u8>> = index
         .iter()
-        .filter(|entry| protection.is_protected(Path::new(OsStr::from_bytes(&entry.path))))
+        .filter(|entry| {
+            protection
+                .is_protected(Path::new(OsStr::from_bytes(&entry.path)))
+                .unwrap_or(true)
+        })
         .map(|entry| entry.path.clone())
         .collect();
     let mut removed = Vec::with_capacity(paths.len());
     for path in paths {
         let rel = Path::new(OsStr::from_bytes(&path));
-        if let Err(err) = index.remove_path(rel) {
-            crate::err_line!(
-                "[gait] warning: could not drop protected path {} from the shadow index: {err}",
-                rel.display()
-            );
-        } else {
-            removed.push(path);
-        }
+        index.remove_path(rel)?;
+        removed.push(path);
     }
-    removed
+    Ok(removed)
 }
 
 /// Add `dropped` and every currently ignored path to `info/kept`, writing
@@ -245,9 +251,13 @@ fn record_kept(
     let statuses = shadow.statuses(Some(&mut options))?;
     for entry in statuses.iter() {
         if entry.status().contains(Status::IGNORED) {
-            if let Some(rel) = entry.path() {
-                next.push(normalized_rel(rel).as_os_str().as_bytes().to_vec());
+            // `path()` is None for a non-UTF-8 name; the raw bytes must be
+            // remembered so undo never touches such an ignored file.
+            let mut bytes = entry.path_bytes().to_vec();
+            while bytes.last() == Some(&b'/') {
+                bytes.pop();
             }
+            next.push(bytes);
         }
     }
     next.sort();
@@ -278,7 +288,31 @@ fn tracked_paths_to_add(
             continue;
         }
         let rel = Path::new(OsStr::from_bytes(&entry.path));
-        if is_in_nested_repo(codebase, rel) || shadow_index.get_path(rel, 0).is_some() {
+        if shadow_index.get_path(rel, 0).is_some() || is_in_nested_repo(codebase, rel) {
+            continue;
+        }
+        // `symlink_metadata` follows symlinked parent folders, so a tracked
+        // file behind a symlinked folder would pull in a file outside the
+        // codebase. Skip the path when any of its parent folders under the
+        // codebase is itself a symlink.
+        let mut behind_symlink = false;
+        for ancestor in rel.ancestors().skip(1) {
+            if ancestor.as_os_str().is_empty() {
+                continue;
+            }
+            match std::fs::symlink_metadata(codebase.join(ancestor)) {
+                Ok(meta) if meta.file_type().is_symlink() => {
+                    behind_symlink = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(_) => {
+                    behind_symlink = true;
+                    break;
+                }
+            }
+        }
+        if behind_symlink {
             continue;
         }
         match std::fs::symlink_metadata(codebase.join(rel)) {
@@ -377,7 +411,7 @@ impl CheckpointRepo for GitCheckpointRepo {
                 );
             }
         }
-        let dropped = drop_protected(&mut index, &protection);
+        let dropped = drop_protected(&mut index, &protection)?;
         index.write()?;
         record_kept(&git_dir, &shadow, &mut kept, dropped)?;
         let tree_id = index.write_tree()?;
@@ -420,7 +454,7 @@ impl CheckpointRepo for GitCheckpointRepo {
         let mut shadow_index = shadow.index()?;
         let dropped = {
             let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
-            drop_protected(&mut shadow_index, &protection)
+            drop_protected(&mut shadow_index, &protection)?
         };
         shadow_index.write()?;
         record_kept(&git_dir, &shadow, &mut kept, dropped)?;
@@ -440,7 +474,7 @@ impl CheckpointRepo for GitCheckpointRepo {
         target_index.read_tree(&target.tree()?)?;
         let mut strip = {
             let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
-            let mut paths = drop_protected(&mut target_index, &protection);
+            let mut paths = drop_protected(&mut target_index, &protection)?;
             for entry in target_index.iter() {
                 let rel = Path::new(OsStr::from_bytes(&entry.path));
                 if !protection.is_tracked(rel) && kept_under(&kept, rel) {

@@ -1,4 +1,6 @@
 use super::*;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
@@ -8,7 +10,7 @@ fn checkpoint_boundary(run: u32) -> CheckpointBoundary {
 
 /// True when the snapshot commit `sha` in the shadow repo holds `path`.
 fn shadow_has_path(ws: &Path, id: &str, sha: &str, path: &str) -> bool {
-    let shadow = Repository::open_bare(&checkpoint_git_dir(ws, id)).unwrap();
+    let shadow = Repository::open_bare(checkpoint_git_dir(ws, id)).unwrap();
     let commit = shadow.find_commit(Oid::from_str(sha).unwrap()).unwrap();
     let tree = commit.tree().unwrap();
     tree.get_path(Path::new(path)).is_ok()
@@ -589,7 +591,7 @@ fn checkpoint_refreshes_a_kept_path_the_codebase_tracks() {
     let cp3 = GitCheckpointRepo
         .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(3))
         .unwrap();
-    let shadow = Repository::open_bare(&checkpoint_git_dir(ws.path(), &id)).unwrap();
+    let shadow = Repository::open_bare(checkpoint_git_dir(ws.path(), &id)).unwrap();
     let tree = shadow
         .find_commit(Oid::from_str(&cp3).unwrap())
         .unwrap()
@@ -838,4 +840,73 @@ fn records_calls_and_injects_error() {
 
     mock.remove(&ws, "s1").unwrap();
     assert_eq!(mock.remove_calls(), vec!["s1".to_string()]);
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn undo_keeps_an_ignored_file_with_a_non_utf8_name() {
+    let (ws, cb, id) = fixture();
+    let name = OsStr::from_bytes(b"\xff.env");
+    std::fs::write(cb.path().join(".gitignore"), b"*\xff.env\n").unwrap();
+    std::fs::write(cb.path().join(name), "E\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+
+    // The rule is gone, but the file was seen ignored: it must stay kept.
+    std::fs::remove_file(cb.path().join(".gitignore")).unwrap();
+    GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    std::fs::write(cb.path().join(name), "changed\n").unwrap();
+
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp0)
+        .unwrap();
+    assert_eq!(
+        std::fs::read(cb.path().join(name)).unwrap(),
+        b"changed\n",
+        "an ignored file with a non-utf8 name must keep its changed content"
+    );
+}
+
+#[test]
+fn tracked_path_behind_a_symlinked_folder_is_not_snapshotted() {
+    let (ws, cb, id) = fixture();
+    std::fs::create_dir_all(cb.path().join("data")).unwrap();
+    std::fs::write(cb.path().join("data/f"), "inside\n").unwrap();
+    let repo = Repository::open(cb.path()).unwrap();
+    let parent = repo.head().unwrap().peel_to_commit().unwrap();
+    let mut idx = repo.index().unwrap();
+    idx.add_path(Path::new("data/f")).unwrap();
+    idx.write().unwrap();
+    let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+    let sig = repo.signature().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "track data/f", &tree, &[&parent])
+        .unwrap();
+
+    let outside = TempDir::new().unwrap();
+    std::fs::write(outside.path().join("f"), "outside\n").unwrap();
+    std::fs::remove_dir_all(cb.path().join("data")).unwrap();
+    std::os::unix::fs::symlink(outside.path(), cb.path().join("data")).unwrap();
+
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &sha)
+        .unwrap();
+
+    let meta = std::fs::symlink_metadata(cb.path().join("data")).unwrap();
+    assert!(
+        meta.file_type().is_symlink(),
+        "undo must not replace the data symlink with a folder"
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("f")).unwrap(),
+        "outside\n",
+        "the file outside the codebase must be untouched"
+    );
 }
