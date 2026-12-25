@@ -75,8 +75,8 @@ fn single_matcher_invariant_across_grant_sources() {
     ];
 
     for (pat, tool_name, req) in &forms {
-    // The grant sources differ ONLY in how `effective_allow` is built;
-    // each reduces to a `Vec<String>` containing `pat`. So a single-element
+        // The grant sources differ ONLY in how `effective_allow` is built;
+        // each reduces to a `Vec<String>` containing `pat`. So a single-element
         // allow vec models every source identically — that's the invariant.
         let allow = vec![pat.to_string()];
         assert!(
@@ -91,4 +91,3 @@ fn single_matcher_invariant_across_grant_sources() {
         );
     }
 }
-

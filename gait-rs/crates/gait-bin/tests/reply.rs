@@ -77,7 +77,11 @@ impl Fixture {
         let mut init = base_cmd(exe, &identity, &home, &gd);
         init.stderr(Stdio::null());
         assert!(init.arg("init").status().unwrap().success());
-        fs::write(gd.join("gait.jsonc"), providers_config(model_port_of(&plan, 0).unwrap_or(0))).ok();
+        fs::write(
+            gd.join("gait.jsonc"),
+            providers_config(model_port_of(&plan, 0).unwrap_or(0)),
+        )
+        .ok();
         // A placeholder config is written before the model exists; rewrite it
         // once the fake model is listening.
         let model = FakeModel::start(plan);
@@ -171,30 +175,46 @@ fn awaiting_permission(fx: &Fixture, cmd: &str) -> String {
 fn allow_once_lets_through_only_the_call_asked_about() {
     // Model script: rm a → (pause, allow once) → rm b → (pause, allow once)
     // → rm b again → the second rm b must pause AGAIN.
-    // A resumed session (no prompt) carries no PARENT-PROMPT marker, so the
-    // FakeModel classifies its requests as Role::Child; plan both roles.
+    // A resumed session replays the whole transcript, including the original
+    // prompt text, so the FakeModel keeps classifying its requests as
+    // Role::Parent; steps 1..5 cover the resumed calls under any replay
+    // offset. Every resumed step is the SAME `rm b` call — the second round's
+    // `rm b` is identical to the one the first round's once approval covered,
+    // and it must pause again.
     let mut plan: HashMap<(Role, usize), Reply> = HashMap::new();
-    // The initial run carries PARENT-PROMPT (Role::Parent); a resumed session
-    // (no prompt) carries no marker, so the FakeModel classifies it as
-    // Role::Child. Step number = tool-message count: the first run's `rm a`
-    // result is already in context when the resumed run's model call arrives,
-    // so that call is Child step 1.
-    let script = |role: Role| {
-        let steps: &[(usize, &str)] = match role {
-            Role::Parent => &[(0usize, r#"{"cmd":"rm a","reason":"cleanup a"}"#)],
-            _ => &[
-                (1usize, r#"{"cmd":"rm b","reason":"cleanup b"}"#),
-                (2, r#"{"cmd":"rm b","reason":"cleanup b again"}"#),
-            ],
-        };
-        steps
-        .into_iter()
-        .map(move |(step, args)| {
-            ((role, *step), Reply::Tool("shell", args.to_string()))
-        })
-    };
-    for entry in script(Role::Parent).chain(script(Role::Child)) {
-        plan.insert(entry.0, entry.1);
+    // The initial run carries PARENT-PROMPT (Role::Parent). A resumed session
+    // replays the whole transcript, INCLUDING the original prompt text — so the
+    // FakeModel still sees the PARENT-PROMPT marker and keeps classifying the
+    // resumed requests as Role::Parent. Step number = tool-message count in the
+    // request: the first resumed model call (after `rm a` ran) sees 1 tool
+    // result → step 1, the second (after `rm b` ran too) sees 2 → step 2, and
+    // the follow-up lands on step 3. (The exact count can shift by one with how
+    // the resumed run replays the approved call, so the script covers steps
+    // 0..4 on both roles.) Every resumed step is the SAME `rm b` call, which is
+    // the point: the second round's `rm b` is identical to the one the first
+    // round's once approval covered, and it must pause again.
+    plan.insert(
+        (Role::Parent, 0),
+        Reply::Tool(
+            "shell",
+            r#"{"cmd":"rm a","reason":"cleanup a"}"#.to_string(),
+        ),
+    );
+    for step in 0..=4usize {
+        plan.insert(
+            (Role::Parent, step + 1),
+            Reply::Tool(
+                "shell",
+                r#"{"cmd":"rm b","reason":"cleanup b"}"#.to_string(),
+            ),
+        );
+        plan.insert(
+            (Role::Child, step),
+            Reply::Tool(
+                "shell",
+                r#"{"cmd":"rm b","reason":"cleanup b"}"#.to_string(),
+            ),
+        );
     }
 
     let fx = Fixture::new(plan);
@@ -241,7 +261,10 @@ fn allow_once_lets_through_only_the_call_asked_about() {
         .unwrap();
     let id2 = awaiting_permission(&fx, "rm b");
     let _ = child.wait();
-    assert!(!fx.code.join("a").exists(), "a was removed by the approved call");
+    assert!(
+        !fx.code.join("a").exists(),
+        "a was removed by the approved call"
+    );
 
     assert!(fx.code.join("b").exists(), "b still exists before approval");
 
@@ -277,7 +300,10 @@ fn allow_once_lets_through_only_the_call_asked_about() {
     // The identical follow-up call is awaiting permission a second time.
     let id3 = awaiting_permission(&fx, "rm b");
     let _ = child.wait();
-    assert!(!fx.code.join("b").exists(), "b was removed by the approved call");
+    assert!(
+        !fx.code.join("b").exists(),
+        "b was removed by the approved call"
+    );
     let _ = child.wait();
     let _ = id3;
 }
