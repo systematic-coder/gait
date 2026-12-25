@@ -4443,6 +4443,93 @@ struct CompactionCapProvider {
     calls: Arc<std::sync::Mutex<Vec<(Option<u32>, bool)>>>,
 }
 
+/// A `pre_tool` hook that cancels the turn's token and blocks.
+struct CancellingBlockHook {
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl crate::types::Hook for CancellingBlockHook {
+    fn pre_tool(
+        &self,
+        _ctx: &crate::types::HookContext,
+        _rec: &dyn crate::types::Rec,
+    ) -> crate::types::HookAction {
+        self.cancel.cancel();
+        crate::types::HookAction::Block {
+            reason: "cancelled during hook".into(),
+        }
+    }
+}
+
+/// A stop that arrives while a serial `pre_tool` hook runs cancels the call:
+/// the re-check after the hook wins over the hook's block, so the call is not
+/// reported to the model as `[Blocked by hook]`.
+#[tokio::test]
+async fn a_stop_during_a_serial_pre_tool_hook_cancels_the_call() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "b2-serial-hook-cancel-01";
+
+    let probe = ToolDef {
+        name: "probe".into(),
+        description: "test probe".into(),
+        parameters: serde_json::json!({ "type": "object" }),
+        execute: Box::new(|_args| {
+            Box::pin(async move { Ok(serde_json::Value::String("ok".into())) })
+        }),
+        permission: None,
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let provider = single_call_then_done(
+        "tc-serial-hook-1",
+        "probe",
+        serde_json::json!({}),
+        "done-serial-hook-1",
+    );
+    let mut caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![Arc::new(probe), StructuredDoneTool::new().arced()],
+        vec!["probe".into()],
+        vec![],
+        None,
+        None,
+    );
+    caps.hooks = vec![Box::new(CancellingBlockHook {
+        cancel: cancel.clone(),
+    })];
+    let input = TurnInput {
+        cancel: Some(cancel),
+        ..b3_input()
+    };
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        input,
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, TurnResult::Done { .. } | TurnResult::Cancelled),
+        "got {result:?}"
+    );
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let blocked: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, out)| id == "tc-serial-hook-1" && out.contains("[Blocked by hook]"))
+        .map(|(_, out)| out)
+        .collect();
+    assert!(
+        blocked.is_empty(),
+        "a stop during the serial pre_tool hook must cancel the call, not block it: {blocked:?}"
+    );
+}
+
 #[async_trait::async_trait]
 impl Provider for CompactionCapProvider {
     fn model_id(&self) -> &str {

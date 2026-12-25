@@ -532,6 +532,11 @@ pub(crate) async fn run_tools(
                     None
                 }
             }) {
+                if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                    let exec = cancelled_tool_result(tc, env.emitter)?;
+                    all_results[*i] = Some((exec.part, exec.result));
+                    continue;
+                }
                 let output = format!("[Blocked by hook] {reason}");
                 env.emitter.record(events::tool_call(
                     tc.tool_call_id.clone(),
@@ -556,12 +561,6 @@ pub(crate) async fn run_tools(
                         result: serde_json::Value::String(output),
                     },
                 ));
-                continue;
-            }
-
-            if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
-                let exec = cancelled_tool_result(tc, env.emitter)?;
-                all_results[*i] = Some((exec.part, exec.result));
                 continue;
             }
 
