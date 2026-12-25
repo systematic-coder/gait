@@ -93,7 +93,7 @@ pub fn compute_allow_decisions(
     for item in items {
         let effective_pattern = params.pattern.clone().unwrap_or_else(|| {
             item.patterns
-                .first()
+                .last()
                 .cloned()
                 .unwrap_or_else(|| item.tool_name.clone())
         });
@@ -200,6 +200,34 @@ mod tests {
         assert_eq!(reply.len(), 1);
         assert_eq!(reply[0].decision, pb::Decision::Allow as i32);
         assert_eq!(reply[0].scope, pb::Scope::Once as i32);
+    }
+
+    #[test]
+    fn compute_allow_decisions_without_pattern_grants_the_exact_one() {
+        // Patterns are ordered broadest first, exact last. With no --pattern,
+        // the grant must default to the exact (last) pattern, not the broadest.
+        let items = vec![pb::PermissionItem {
+            id: "1".to_string(),
+            tool_name: "shell".to_string(),
+            cmd: "rm -rf build".to_string(),
+            patterns: vec![
+                "rm *".to_string(),
+                "rm -rf *".to_string(),
+                "rm -rf build".to_string(),
+            ],
+            reason: String::new(),
+            preview: None,
+            tool_args: None,
+        }];
+        let params = AllowParams {
+            scope: AllowScope::Session,
+            pattern: None,
+        };
+        let reply = compute_allow_decisions(&items, &params, Path::new("/tmp"), "s", None)
+            .expect("compute should succeed");
+        assert_eq!(reply.len(), 1);
+        assert_eq!(reply[0].decision, pb::Decision::Allow as i32);
+        assert_eq!(reply[0].text.as_deref(), Some("rm -rf build"));
     }
 
     #[test]
