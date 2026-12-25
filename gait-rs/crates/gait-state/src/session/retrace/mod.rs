@@ -956,8 +956,16 @@ impl Projection for ActiveRawMessages {
                 // Only a structured (verified) Message reaches the model, as
                 // its re-rendered text with no extra attribution wrapper.
                 if let Some((text, needs_no_reply)) = incoming::rendered_with_reply(ev, m) {
+                    let prev = match st.base.last_mut() {
+                        Some(Message::User {
+                            content: MessageContent::Text(text),
+                            ..
+                        }) => Some(text),
+                        _ => None,
+                    };
+                    let carry = incoming::advance_run_line(prev, needs_no_reply);
                     let mut text = text;
-                    if needs_no_reply {
+                    if carry {
                         text.push('\n');
                         text.push_str(incoming::NO_REPLY_LINE);
                     }
