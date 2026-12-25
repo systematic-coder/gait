@@ -4530,6 +4530,90 @@ async fn a_stop_during_a_serial_pre_tool_hook_cancels_the_call() {
     );
 }
 
+/// A `pre_tool` hook that cancels the turn's token and lets the tool go ahead.
+struct CancellingContinueHook {
+    cancel: tokio_util::sync::CancellationToken,
+}
+
+#[async_trait::async_trait]
+impl crate::types::Hook for CancellingContinueHook {
+    fn pre_tool(
+        &self,
+        _ctx: &crate::types::HookContext,
+        _rec: &dyn crate::types::Rec,
+    ) -> crate::types::HookAction {
+        self.cancel.cancel();
+        crate::types::HookAction::Continue
+    }
+}
+
+/// A stop that arrives while a serial `pre_tool` hook runs cancels the call
+/// even when the hook returns `Continue`: the tool must not run.
+#[tokio::test]
+async fn a_stop_during_a_serial_pre_tool_hook_continuing_cancels_the_call() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "b2-serial-hook-continue-cancel-01";
+
+    let probe = ToolDef {
+        name: "probe".into(),
+        description: "test probe".into(),
+        parameters: serde_json::json!({ "type": "object" }),
+        execute: Box::new(|_args| {
+            Box::pin(async move { Ok(serde_json::Value::String("ok".into())) })
+        }),
+        permission: None,
+    };
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let provider = single_call_then_done(
+        "tc-serial-hook-continue-1",
+        "probe",
+        serde_json::json!({}),
+        "done-serial-hook-continue-1",
+    );
+    let mut caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![Arc::new(probe), StructuredDoneTool::new().arced()],
+        vec!["probe".into()],
+        vec![],
+        None,
+        None,
+    );
+    caps.hooks = vec![Box::new(CancellingContinueHook {
+        cancel: cancel.clone(),
+    })];
+    let input = TurnInput {
+        cancel: Some(cancel),
+        ..b3_input()
+    };
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        input,
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, TurnResult::Done { .. } | TurnResult::Cancelled),
+        "got {result:?}"
+    );
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let ran: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, _)| id == "tc-serial-hook-continue-1")
+        .map(|(_, out)| out)
+        .collect();
+    assert!(
+        ran.iter().all(|out| out.contains("[Cancelled]")),
+        "a stop during the serial pre_tool hook must cancel the call, not run it: {ran:?}"
+    );
+}
+
 #[async_trait::async_trait]
 impl Provider for CompactionCapProvider {
     fn model_id(&self) -> &str {

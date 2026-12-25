@@ -524,19 +524,20 @@ pub(crate) async fn run_tools(
                 tool_args: tc.args.clone(),
                 ..Default::default()
             };
-            if let Some(reason) = env.hooks.iter().find_map(|h| {
+            let serial_block_reason = env.hooks.iter().find_map(|h| {
                 if let HookAction::Block { reason } = h.pre_tool(&serial_pre_tool_ctx, env.emitter)
                 {
                     Some(reason)
                 } else {
                     None
                 }
-            }) {
-                if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
-                    let exec = cancelled_tool_result(tc, env.emitter)?;
-                    all_results[*i] = Some((exec.part, exec.result));
-                    continue;
-                }
+            });
+            if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                let exec = cancelled_tool_result(tc, env.emitter)?;
+                all_results[*i] = Some((exec.part, exec.result));
+                continue;
+            }
+            if let Some(reason) = serial_block_reason {
                 let output = format!("[Blocked by hook] {reason}");
                 env.emitter.record(events::tool_call(
                     tc.tool_call_id.clone(),
