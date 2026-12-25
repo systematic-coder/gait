@@ -145,20 +145,10 @@ path = "src/bin/mock_brain.rs"
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: sets the process-global env GAIT_BRAIN_EXE (set_var).
+# Separate: these tests set env vars the code only reads from the environment.
 [[test]]
-name = "repl_live_render"
-path = "tests/repl_live_render.rs"
-
-# Separate: sets the process-global env MINIMAX_API_KEY (set_var).
-[[test]]
-name = "integration_workflow"
-path = "tests/integration_workflow.rs"
-
-# Separate: sets the process-global env GAIT_TEST_WATCHDOG_MS (set_var).
-[[test]]
-name = "spine_watchdog"
-path = "tests/spine_watchdog.rs"
+name = "process_env"
+path = "tests/process_env/main.rs"
 
 # Separate: installs the process-global telemetry subscriber (one init per process).
 [[test]]
@@ -185,7 +175,3 @@ path = "tests/landlock_seal.rs"
 name = "seatbelt_seal"
 path = "tests/seatbelt_seal.rs"
 
-# Separate: a structural guard over the whole workspace's sources (no harness state).
-[[test]]
-name = "run_close_guard"
-path = "tests/run_close_guard.rs"

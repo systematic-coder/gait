@@ -114,20 +114,8 @@ identity-keyfile = { workspace = true, features = ["testkit"] }
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: sets process-global env (GAIT_BRAIN_EXE, GAIT_HOME) via set_var,
-# and is `#![cfg(feature = "telemetry")]`.
+# Separate: these tests set process env vars, change the cwd and capture
+# telemetry.
 [[test]]
-name = "error_record"
-path = "tests/error_record.rs"
-
-# Separate: sets process-global env (GAIT_HOME, GAIT_DIR) and changes the
-# process cwd.
-[[test]]
-name = "ops_registry"
-path = "tests/ops_registry.rs"
-
-# Separate: installs the process-global telemetry capture, and is
-# `#![cfg(feature = "telemetry")]`.
-[[test]]
-name = "trace_join"
-path = "tests/trace_join.rs"
+name = "process_env"
+path = "tests/process_env/main.rs"

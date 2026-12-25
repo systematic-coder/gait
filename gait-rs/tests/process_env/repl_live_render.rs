@@ -15,7 +15,7 @@
 //! — so a `Completed` outcome with `probe` `Done` proves the reply reached the
 //! sink WHILE the run was still going, not after it ended.
 
-mod common;
+use crate::common;
 
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -100,6 +100,7 @@ impl TurnSink for WatchSink {
 /// A workflow turn's streamed reply must reach the caller's sink WHILE the run
 /// is still going — not batched out after it ends.
 #[tokio::test]
+#[serial_test::serial]
 async fn workflow_turn_reply_renders_live_not_after_the_run_ends() {
     let gait = TempDir::new().unwrap();
     let gait_dir = gait.path().to_path_buf();

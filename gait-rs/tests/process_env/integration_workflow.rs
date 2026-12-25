@@ -3,7 +3,7 @@
 //! entry point `gait_workflow::launch::run_named`, then asserts on the run log
 //! under `<gait_dir>/workflow-runs/<run_id>/`.
 
-mod common;
+use crate::common;
 
 use gait_workflow::{
     launch::{run_named, LaunchEnv},
@@ -60,6 +60,7 @@ async fn run_script_workflow(ws: &TempDir, name: &str, source: &str) -> String {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn shell_only_workflow_runs_and_commits() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
@@ -98,6 +99,7 @@ async fn shell_only_workflow_runs_and_commits() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn script_if_runs_only_the_taken_step() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
@@ -157,6 +159,7 @@ async fn script_if_runs_only_the_taken_step() {
 ///   2. `.await.unwrap()` returns — the run drops the `Recorder` (closing the
 ///      channel) and joins the consumer cleanly, i.e. no deadlock on exit.
 #[tokio::test]
+#[serial_test::serial]
 async fn workflow_events_recorded_through_channel_no_stdout_echo() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
@@ -198,13 +201,14 @@ async fn workflow_events_recorded_through_channel_no_stdout_echo() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn smoke_parallel_workflow_completes() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
     let session_id = run_script_workflow(
         &ws,
         "smoke-parallel",
-        include_str!("fixtures/workflows/smoke-parallel.js"),
+        include_str!("../fixtures/workflows/smoke-parallel.js"),
     )
     .await;
 
@@ -267,13 +271,14 @@ async fn smoke_parallel_workflow_completes() {
 // so the retry budget is exercised with no wall-clock/timing race, and the
 // downstream `recovery` step still waits for the recovery.
 #[tokio::test]
+#[serial_test::serial]
 async fn retry_recovers_from_transient_failure() {
     let ws = TempDir::new().unwrap();
     init_git_repo(ws.path());
     let session_id = run_script_workflow(
         &ws,
         "smoke-retry",
-        include_str!("fixtures/workflows/smoke-retry.js"),
+        include_str!("../fixtures/workflows/smoke-retry.js"),
     )
     .await;
 
@@ -364,6 +369,7 @@ async fn run_mock_turn_workflow(
 /// A workflow TURN step whose brain fails the first invocation must be retried
 /// (per `retry.times`) and succeed on the second attempt.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_turn_step_that_fails_once_succeeds_on_retry() {
     // Per-invocation frames: invocation 0 fails, invocation 1 succeeds.
     let fail_frames = {
@@ -409,6 +415,7 @@ async fn a_turn_step_that_fails_once_succeeds_on_retry() {
 /// A workflow TURN step whose brain fails with no `retry` configured must fail
 /// the whole run (not report success), and the brain must have run once.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_turn_step_that_fails_without_retry_fails_the_run() {
     let fail_frames = {
         let mut blob = Vec::new();
