@@ -107,6 +107,8 @@ Every turn is reversible. gait snapshots your codebase's working tree at the sta
 
 Snapshots live in a bare shadow repository inside the session directory, not in your project's `.git`. gait never writes to your repository's git history, branches or index. The command is `gait undo`; see the [manual](docs/manual.md) for its options and the REPL equivalents (`/undo`, `/uc`, `/ut`). The on-disk layout is in [gait-rs/docs/architecture.md](gait-rs/docs/architecture.md).
 
+Files git ignores (`.gitignore`, `.git/info/exclude`) are not snapshotted and undo leaves them alone, also after the rule is gone; files your repository tracks are always included.
+
 ## Modes
 
 | Invocation | Mode |

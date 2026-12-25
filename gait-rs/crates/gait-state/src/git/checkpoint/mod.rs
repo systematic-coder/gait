@@ -1,7 +1,9 @@
 use super::{checkpoint_git_dir, signature_or_default};
 #[allow(unused_imports)]
 use git2::{IndexAddOption, Oid, Repository, ResetType, Status, StatusOptions};
-use std::path::Path;
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 #[cfg(any(test, feature = "testing"))]
 use std::sync::Mutex;
 
@@ -94,6 +96,192 @@ fn normalized_rel(rel: &str) -> &Path {
     Path::new(trimmed)
 }
 
+/// Write `<shadow git dir>/info/exclude` from the codebase's own
+/// `info/exclude` followed by `.git`, so the shadow honours the same
+/// exclude rules as the codebase. Without a codebase repo only `.git` is
+/// excluded.
+fn write_exclude(codebase_repo: Option<&Repository>, git_dir: &Path) -> anyhow::Result<()> {
+    let info_dir = git_dir.join("info");
+    std::fs::create_dir_all(&info_dir)?;
+    let mut bytes: Vec<u8> = Vec::new();
+    if let Some(repo) = codebase_repo {
+        let exclude = repo.commondir().join("info").join("exclude");
+        match std::fs::read(&exclude) {
+            Ok(raw) => bytes.extend_from_slice(&raw),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        bytes.extend_from_slice(b"\n.git\n");
+    } else {
+        bytes.extend_from_slice(b".git\n");
+    }
+    std::fs::write(info_dir.join("exclude"), bytes)?;
+    Ok(())
+}
+
+fn kept_path(git_dir: &Path) -> PathBuf {
+    git_dir.join("info").join("kept")
+}
+
+fn read_kept(git_dir: &Path) -> anyhow::Result<Vec<Vec<u8>>> {
+    match std::fs::read(kept_path(git_dir)) {
+        Ok(bytes) => Ok(bytes
+            .split(|byte| *byte == 0)
+            .filter(|entry| !entry.is_empty())
+            .map(|entry| entry.to_vec())
+            .collect()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn write_kept(git_dir: &Path, kept: &[Vec<u8>]) -> anyhow::Result<()> {
+    let info_dir = git_dir.join("info");
+    std::fs::create_dir_all(&info_dir)?;
+    let mut bytes = Vec::new();
+    for entry in kept {
+        bytes.extend_from_slice(entry);
+        bytes.push(0);
+    }
+    std::fs::write(info_dir.join("kept"), bytes)?;
+    Ok(())
+}
+
+/// True when `path` equals a remembered kept path or lies under one.
+fn kept_covers(kept: &[Vec<u8>], path: &Path) -> bool {
+    kept.iter()
+        .any(|entry| path.starts_with(Path::new(OsStr::from_bytes(entry))))
+}
+
+/// True when some remembered kept path lies strictly under `path`.
+fn kept_under(kept: &[Vec<u8>], path: &Path) -> bool {
+    kept.iter().any(|entry| {
+        let entry = Path::new(OsStr::from_bytes(entry));
+        entry != path && entry.starts_with(path)
+    })
+}
+
+/// Protection rules shared by `checkpoint` and `restore_to`: a path the
+/// codebase tracks is never protected; an untracked path is protected when
+/// remembered in `info/kept` or ignored by the shadow right now.
+struct Protection<'a> {
+    codebase_index: Option<git2::Index>,
+    shadow: &'a Repository,
+    kept: &'a [Vec<u8>],
+}
+
+impl<'a> Protection<'a> {
+    fn new(
+        codebase_repo: Option<&Repository>,
+        shadow: &'a Repository,
+        kept: &'a [Vec<u8>],
+    ) -> anyhow::Result<Self> {
+        let codebase_index = match codebase_repo {
+            Some(repo) => Some(repo.index()?),
+            None => None,
+        };
+        Ok(Self {
+            codebase_index,
+            shadow,
+            kept,
+        })
+    }
+
+    fn is_tracked(&self, path: &Path) -> bool {
+        self.codebase_index
+            .as_ref()
+            .map(|index| index.get_path(path, 0).is_some())
+            .unwrap_or(false)
+    }
+
+    fn is_protected(&self, path: &Path) -> bool {
+        if self.is_tracked(path) {
+            return false;
+        }
+        if kept_covers(self.kept, path) {
+            return true;
+        }
+        self.shadow.is_path_ignored(path).unwrap_or(false)
+    }
+}
+
+/// Remove every index entry that is protected; returns the removed paths.
+fn drop_protected(index: &mut git2::Index, protection: &Protection) -> Vec<Vec<u8>> {
+    let paths: Vec<Vec<u8>> = index
+        .iter()
+        .filter(|entry| protection.is_protected(Path::new(OsStr::from_bytes(&entry.path))))
+        .map(|entry| entry.path.clone())
+        .collect();
+    for path in &paths {
+        let _ = index.remove_path(Path::new(OsStr::from_bytes(path)));
+    }
+    paths
+}
+
+/// Add `dropped` and every currently ignored path to `info/kept`, writing
+/// the file only when the list changes.
+fn record_kept(
+    git_dir: &Path,
+    shadow: &Repository,
+    kept: &mut Vec<Vec<u8>>,
+    dropped: Vec<Vec<u8>>,
+) -> anyhow::Result<()> {
+    let mut next: Vec<Vec<u8>> = kept.clone();
+    next.extend(dropped);
+    let mut options = StatusOptions::new();
+    options
+        .include_untracked(true)
+        .recurse_untracked_dirs(true)
+        .include_ignored(true);
+    let statuses = shadow.statuses(Some(&mut options))?;
+    for entry in statuses.iter() {
+        if entry.status().contains(Status::IGNORED) {
+            if let Some(rel) = entry.path() {
+                next.push(normalized_rel(rel).as_os_str().as_bytes().to_vec());
+            }
+        }
+    }
+    next.sort();
+    next.dedup();
+    let mut current = kept.clone();
+    current.sort();
+    current.dedup();
+    if next != current {
+        write_kept(git_dir, &next)?;
+        *kept = next;
+    } else {
+        *kept = current;
+    }
+    Ok(())
+}
+
+fn tracked_paths_to_add(
+    codebase: &Path,
+    protection: &Protection,
+    shadow_index: &git2::Index,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    let Some(codebase_index) = protection.codebase_index.as_ref() else {
+        return paths;
+    };
+    for entry in codebase_index.iter() {
+        if entry.mode == 0o160000 {
+            continue;
+        }
+        let rel = Path::new(OsStr::from_bytes(&entry.path));
+        if is_in_nested_repo(codebase, rel) || shadow_index.get_path(rel, 0).is_some() {
+            continue;
+        }
+        match std::fs::symlink_metadata(codebase.join(rel)) {
+            Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => {
+                paths.push(rel.to_path_buf());
+            }
+            _ => {}
+        }
+    }
+    paths
+}
+
 impl CheckpointRepo for GitCheckpointRepo {
     fn init(&self, gait_dir: &Path, session_id: &str, codebase: &Path) -> anyhow::Result<()> {
         let cb = Repository::open(codebase).ok(); // None for non-git — shadow still created
@@ -122,9 +310,6 @@ impl CheckpointRepo for GitCheckpointRepo {
                 format!("{}\n", cb_objects.display()),
             )?;
         }
-        let exclude_dir = git_dir.join("info");
-        std::fs::create_dir_all(&exclude_dir)?;
-        std::fs::write(exclude_dir.join("exclude"), ".git\n")?;
         if let Some(ref cb) = cb {
             if let Ok(head) = cb.head() {
                 if let Ok(commit) = head.peel_to_commit() {
@@ -148,26 +333,42 @@ impl CheckpointRepo for GitCheckpointRepo {
             return Ok(String::new()); // no shadow (non-git codebase) — checkpoint unavailable
         }
 
+        let codebase_repo = Repository::open(codebase).ok();
+        write_exclude(codebase_repo.as_ref(), &git_dir)?;
         let shadow = Repository::open_bare(&git_dir)?;
         shadow.set_workdir(codebase, false)?;
 
+        let mut kept = read_kept(&git_dir)?;
+        let kept_snapshot = kept.clone();
         let mut index = shadow.index()?;
         // Equivalent of `git add -A`, but skip nested git repos (linked worktrees
         // and submodules). libgit2 validates directory paths as gitlink entries
         // before consulting gitignore rules, so a directory containing a `.git`
         // file would cause "invalid path" errors without this callback guard.
+        // Untracked paths remembered in `info/kept` are skipped too.
         index.add_all(
             ["."].iter(),
             IndexAddOption::DEFAULT,
             Some(&mut |path: &std::path::Path, _: &[u8]| -> i32 {
-                if is_nested_repo(codebase, path) {
+                if is_nested_repo(codebase, path) || kept_covers(&kept_snapshot, path) {
                     1
                 } else {
                     0
                 }
             }),
         )?;
+        {
+            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
+            for rel in tracked_paths_to_add(codebase, &protection, &index) {
+                let _ = index.add_path(&rel);
+            }
+        }
+        let dropped = {
+            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
+            drop_protected(&mut index, &protection)
+        };
         index.write()?;
+        record_kept(&git_dir, &shadow, &mut kept, dropped)?;
         let tree_id = index.write_tree()?;
 
         // Clean check: if the tree matches HEAD's tree, make no new commit.
@@ -193,11 +394,64 @@ impl CheckpointRepo for GitCheckpointRepo {
         sha: &str,
     ) -> anyhow::Result<()> {
         let git_dir = checkpoint_git_dir(gait_dir, session_id);
+        let codebase_repo = Repository::open(codebase).ok();
+        write_exclude(codebase_repo.as_ref(), &git_dir)?;
         let shadow = Repository::open_bare(&git_dir)?;
         shadow.set_workdir(codebase, false)?;
 
-        let oid = Oid::from_str(sha)?;
-        let obj = shadow.find_object(oid, None)?;
+        let mut kept = read_kept(&git_dir)?;
+        let target = shadow.find_commit(Oid::from_str(sha)?)?;
+        let sig = signature_or_default(&shadow)?;
+
+        // Empty the shadow index of protected entries first, so the working
+        // tree's protected files are no longer tracked and a hard reset leaves
+        // them alone.
+        let mut shadow_index = shadow.index()?;
+        let dropped = {
+            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
+            drop_protected(&mut shadow_index, &protection)
+        };
+        shadow_index.write()?;
+        record_kept(&git_dir, &shadow, &mut kept, dropped)?;
+
+        let tree_id = shadow_index.write_tree()?;
+        let parent = shadow.head().ok().and_then(|h| h.peel_to_commit().ok());
+        if parent.as_ref().map(|p| p.tree_id()) != Some(tree_id) {
+            let tree = shadow.find_tree(tree_id)?;
+            let msg = format!("checkpoint({session_id}): before undo to {sha}");
+            let parents: Vec<&git2::Commit> = parent.iter().collect();
+            shadow.commit(Some("HEAD"), &sig, &sig, &msg, &tree, &parents)?;
+        }
+
+        // The target commit's tree may itself hold protected entries; strip
+        // them and synthesize a commit for the reset when anything goes.
+        let mut target_index = git2::Index::new()?;
+        target_index.read_tree(&target.tree()?)?;
+        let mut strip = {
+            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
+            let mut paths = drop_protected(&mut target_index, &protection);
+            for entry in target_index.iter() {
+                let rel = Path::new(OsStr::from_bytes(&entry.path));
+                if !protection.is_tracked(rel) && kept_under(&kept, rel) {
+                    paths.push(entry.path.clone());
+                }
+            }
+            paths
+        };
+        strip.sort();
+        strip.dedup();
+        let target_oid = if strip.is_empty() {
+            target.id()
+        } else {
+            for path in &strip {
+                target_index.remove_path(Path::new(OsStr::from_bytes(path)))?;
+            }
+            let tree = shadow.find_tree(target_index.write_tree_to(&shadow)?)?;
+            let msg = format!("checkpoint({session_id}): undo to {sha}");
+            shadow.commit(None, &sig, &sig, &msg, &tree, &[&target])?
+        };
+
+        let obj = shadow.find_object(target_oid, None)?;
         shadow.reset(&obj, ResetType::Hard, None)?;
 
         // reset --hard does not remove untracked files. Delete anything the
@@ -213,6 +467,9 @@ impl CheckpointRepo for GitCheckpointRepo {
                 if let Some(rel) = e.path() {
                     let rel_path = normalized_rel(rel);
                     if is_nested_repo(codebase, rel_path) || is_in_nested_repo(codebase, rel_path) {
+                        continue;
+                    }
+                    if kept_covers(&kept, rel_path) {
                         continue;
                     }
                     let abs = codebase.join(rel);

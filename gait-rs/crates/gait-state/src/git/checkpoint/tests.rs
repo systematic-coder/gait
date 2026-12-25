@@ -6,6 +6,14 @@ fn checkpoint_boundary(run: u32) -> CheckpointBoundary {
     CheckpointBoundary::RunFinal { run }
 }
 
+/// True when the snapshot commit `sha` in the shadow repo holds `path`.
+fn shadow_has_path(ws: &Path, id: &str, sha: &str, path: &str) -> bool {
+    let shadow = Repository::open_bare(&checkpoint_git_dir(ws, id)).unwrap();
+    let commit = shadow.find_commit(Oid::from_str(sha).unwrap()).unwrap();
+    let tree = commit.tree().unwrap();
+    tree.get_path(Path::new(path)).is_ok()
+}
+
 /// A gait_dir with sessions/<id>/ present, plus a separate codebase repo
 /// with one commit. Returns (workspace_tmp, codebase_tmp, session_id).
 fn fixture() -> (TempDir, TempDir, String) {
@@ -389,6 +397,283 @@ fn remove_safe_when_absent() {
         .remove(ws.path(), "never-existed")
         .unwrap(); // must not error
 }
+
+/// Write `rules` into the codebase repo's `info/exclude`.
+fn set_exclude(cb: &Path, rules: &str) {
+    let repo = Repository::open(cb).unwrap();
+    let info = repo.commondir().join("info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("exclude"), rules).unwrap();
+}
+
+#[test]
+fn checkpoint_honours_the_codebase_exclude_file() {
+    let (ws, cb, id) = fixture();
+    set_exclude(cb.path(), ".lane-plan/\n");
+    std::fs::create_dir_all(cb.path().join(".lane-plan")).unwrap();
+    std::fs::write(cb.path().join(".lane-plan/log"), "x\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(
+        !shadow_has_path(ws.path(), &id, &sha, ".lane-plan"),
+        "a folder matched by the codebase exclude file must not be snapshotted"
+    );
+    assert!(!shadow_has_path(ws.path(), &id, &sha, ".lane-plan/log"));
+}
+
+#[test]
+fn checkpoint_honours_the_exclude_file_in_a_linked_worktree() {
+    use git2::WorktreeAddOptions;
+    let ws = TempDir::new().unwrap();
+    let id = "swt002".to_string();
+    std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), &id)).unwrap();
+
+    let main = TempDir::new().unwrap();
+    let repo = Repository::init(main.path()).unwrap();
+    {
+        let mut c = repo.config().unwrap();
+        c.set_str("user.email", "t@t.com").unwrap();
+        c.set_str("user.name", "T").unwrap();
+    }
+    std::fs::write(main.path().join("a.txt"), "one\n").unwrap();
+    let mut idx = repo.index().unwrap();
+    idx.add_path(Path::new("a.txt")).unwrap();
+    idx.write().unwrap();
+    let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+    let sig = repo.signature().unwrap();
+    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])
+        .unwrap();
+
+    let wt_dir = TempDir::new().unwrap();
+    let wt_path = wt_dir.path().join("wt");
+    repo.worktree("wt", &wt_path, Some(&WorktreeAddOptions::new()))
+        .unwrap();
+
+    let main_info = main.path().join(".git").join("info");
+    std::fs::create_dir_all(&main_info).unwrap();
+    std::fs::write(main_info.join("exclude"), ".lane-plan/\n").unwrap();
+
+    GitCheckpointRepo.init(ws.path(), &id, &wt_path).unwrap();
+    std::fs::create_dir_all(wt_path.join(".lane-plan")).unwrap();
+    std::fs::write(wt_path.join(".lane-plan/log"), "x\n").unwrap();
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, &wt_path, checkpoint_boundary(1))
+        .unwrap();
+    assert!(
+        !shadow_has_path(ws.path(), &id, &sha, ".lane-plan"),
+        "the shared exclude file must be honoured from a linked worktree"
+    );
+    assert!(!shadow_has_path(ws.path(), &id, &sha, ".lane-plan/log"));
+}
+
+#[test]
+fn undo_leaves_files_a_snapshot_held_before_they_were_excluded() {
+    let (ws, cb, id) = fixture();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+    std::fs::create_dir_all(cb.path().join(".lane-plan")).unwrap();
+    std::fs::write(cb.path().join(".lane-plan/log"), "old\n").unwrap();
+    let cp1 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(shadow_has_path(ws.path(), &id, &cp1, ".lane-plan/log"));
+
+    set_exclude(cb.path(), ".lane-plan/\n");
+    std::fs::write(cb.path().join(".lane-plan/log"), "new\n").unwrap();
+
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp1)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cb.path().join(".lane-plan/log")).unwrap(),
+        "new\n",
+        "undo must not overwrite an excluded file with the snapshot's content"
+    );
+
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp0)
+        .unwrap();
+    assert!(
+        cb.path().join(".lane-plan/log").exists(),
+        "undo must not delete an excluded file the snapshot held"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cb.path().join(".lane-plan/log")).unwrap(),
+        "new\n"
+    );
+
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(2))
+        .unwrap();
+    assert!(
+        !shadow_has_path(ws.path(), &id, &sha, ".lane-plan"),
+        "a checkpoint after the rule must not hold the excluded folder again"
+    );
+}
+
+#[test]
+fn checkpoint_keeps_a_tracked_file_that_matches_the_exclude_file() {
+    let (ws, cb, id) = fixture();
+    set_exclude(cb.path(), "a.txt\n");
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    std::fs::write(cb.path().join("a.txt"), "v1\n").unwrap();
+    let cp1 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    std::fs::write(cb.path().join("a.txt"), "v2\n").unwrap();
+    GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(2))
+        .unwrap();
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp1)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cb.path().join("a.txt")).unwrap(),
+        "v1\n",
+        "a codebase-tracked file is always snapshotted, even when the exclude file matches it"
+    );
+}
+
+#[test]
+fn undo_twice_keeps_a_file_ignored_only_until_the_first_undo() {
+    let (ws, cb, id) = fixture();
+    std::fs::write(cb.path().join(".gitignore"), "target/\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+    std::fs::write(cb.path().join(".gitignore"), "target/\n.env\nsecrets/\n").unwrap();
+    std::fs::write(cb.path().join(".env"), "E\n").unwrap();
+    std::fs::create_dir_all(cb.path().join("secrets")).unwrap();
+    std::fs::write(cb.path().join("secrets/k"), "K\n").unwrap();
+
+    for _ in 0..2 {
+        GitCheckpointRepo
+            .restore_to(ws.path(), &id, cb.path(), &cp0)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cb.path().join(".env")).unwrap(),
+            "E\n",
+            "an ignored file must keep its content"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cb.path().join("secrets/k")).unwrap(),
+            "K\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(cb.path().join(".gitignore")).unwrap(),
+            "target/\n"
+        );
+    }
+
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(!shadow_has_path(ws.path(), &id, &sha, ".env"));
+    assert!(!shadow_has_path(ws.path(), &id, &sha, "secrets"));
+
+    std::fs::write(cb.path().join("a.txt"), "changed\n").unwrap();
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp0)
+        .unwrap();
+    assert!(cb.path().join(".env").exists(), "remembered ignored file");
+    assert!(cb.path().join("secrets/k").exists());
+}
+
+#[test]
+fn undo_keeps_a_file_snapshotted_before_it_was_ignored() {
+    let (ws, cb, id) = fixture();
+    std::fs::write(cb.path().join(".gitignore"), "target/\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+    std::fs::write(cb.path().join(".env"), "E\n").unwrap();
+    let cp1 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(shadow_has_path(ws.path(), &id, &cp1, ".env"));
+
+    std::fs::write(cb.path().join(".gitignore"), "target/\n.env\n").unwrap();
+    for _ in 0..2 {
+        GitCheckpointRepo
+            .restore_to(ws.path(), &id, cb.path(), &cp0)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cb.path().join(".env")).unwrap(),
+            "E\n",
+            "an ignored file survives undo even when the snapshot holds it"
+        );
+    }
+}
+
+#[test]
+fn undo_keeps_a_file_a_checkpoint_saw_ignored() {
+    let (ws, cb, id) = fixture();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+    std::fs::write(cb.path().join(".gitignore"), ".env\n").unwrap();
+    std::fs::write(cb.path().join(".env"), "E\n").unwrap();
+    let cp1 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(!shadow_has_path(ws.path(), &id, &cp1, ".env"));
+
+    std::fs::remove_file(cb.path().join(".gitignore")).unwrap();
+    let cp2 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(2))
+        .unwrap();
+    assert!(
+        !shadow_has_path(ws.path(), &id, &cp2, ".env"),
+        "a file a checkpoint saw ignored stays unsnapshotted after the rule is gone"
+    );
+
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp0)
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(cb.path().join(".env")).unwrap(),
+        "E\n",
+        "undo must keep a file remembered as ignored"
+    );
+}
+
+#[test]
+fn undo_keeps_ignored_files_in_a_non_git_codebase() {
+    let ws = TempDir::new().unwrap();
+    let id = "snogit4".to_string();
+    std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), &id)).unwrap();
+    let cb = TempDir::new().unwrap(); // NOT a git repo
+    std::fs::write(cb.path().join("a.txt"), "one\n").unwrap();
+    std::fs::write(cb.path().join(".gitignore"), "target/\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let cp0 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(0))
+        .unwrap();
+    std::fs::write(cb.path().join(".env"), "E\n").unwrap();
+    GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+
+    std::fs::write(cb.path().join(".gitignore"), "target/\n.env\n").unwrap();
+    for _ in 0..2 {
+        GitCheckpointRepo
+            .restore_to(ws.path(), &id, cb.path(), &cp0)
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(cb.path().join(".env")).unwrap(),
+            "E\n",
+            "undo must keep an ignored file in a non-git codebase"
+        );
+    }
+}
+
 #[test]
 fn diff_reports_added_modified_deleted() {
     let (ws, cb, id) = fixture();
