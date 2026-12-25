@@ -128,6 +128,14 @@ fn output_path_has_content(output_path: &std::path::Path) -> bool {
     std::fs::metadata(output_path).is_ok_and(|m| m.len() > 0)
 }
 
+/// The one place that validates a grep pattern, with the one message both
+/// engines share: a bad pattern is rejected before any search runs.
+fn invalid_regex_error(pattern: &str) -> Option<anyhow::Error> {
+    regex::Regex::new(pattern)
+        .err()
+        .map(|error| anyhow::anyhow!("Invalid regex pattern: {error}"))
+}
+
 fn rg_exclusion_glob(
     search_path: &std::path::Path,
     excluded_root: &std::path::Path,
@@ -208,8 +216,9 @@ fn regex_search(
     output_path: &std::path::Path,
     excluded_root: &std::path::Path,
 ) -> anyhow::Result<(bool, usize)> {
-    let re =
-        regex::Regex::new(pattern).map_err(|e| anyhow::anyhow!("Invalid regex pattern: {e}"))?;
+    let re = regex::Regex::new(pattern).map_err(|_| {
+        invalid_regex_error(pattern).expect("an invalid pattern must produce an error")
+    })?;
     let include = compile_include(include)?;
     let mut output = std::io::BufWriter::new(std::fs::File::create(output_path)?);
     let mut found = false;
@@ -310,6 +319,36 @@ impl Tool for GrepTool {
     }
 
     async fn execute(&self, args: Value, _rec: &dyn crate::types::Rec) -> Result<Value, ToolError> {
+        self.search(std::path::Path::new("rg"), args).await
+    }
+
+    fn access(&self) -> crate::types::ToolAccess {
+        crate::types::ToolAccess {
+            reads: true,
+            ..Default::default()
+        }
+    }
+
+    fn output_capture_mode(&self) -> crate::types::OutputCaptureMode {
+        crate::types::OutputCaptureMode::Spool
+    }
+
+    fn scope_targets(&self, args: &serde_json::Value) -> Vec<(PathBuf, crate::types::Dimension)> {
+        // `path` constrains the search root. No explicit path = codebase root (in ceiling).
+        // `pattern` is a regex pattern, not a concrete path — not checked here.
+        let resolved = match args.get("path").and_then(|v| v.as_str()) {
+            Some(p) if std::path::Path::new(p).is_absolute() => PathBuf::from(p),
+            Some(p) => self.ctx.codebase_path.join(p),
+            None => return vec![],
+        };
+        vec![(resolved, crate::types::Dimension::Read)]
+    }
+}
+
+impl GrepTool {
+    /// The whole grep run, parameterized over which `rg` binary to start.
+    /// Tests pass a fake rg here; `execute` passes the real one.
+    async fn search(&self, rg_program: &std::path::Path, args: Value) -> Result<Value, ToolError> {
         let params: GrepParams = serde_json::from_value(args)
             .map_err(|e| crate::tools::ToolError::InvalidParams(e.to_string()))?;
 
@@ -331,8 +370,13 @@ impl Tool for GrepTool {
         };
         let excluded_root =
             crate::session::live::outputs_dir(&self.ctx.gait_dir, &self.ctx.session_id);
+        // The pattern is checked once, before either engine runs, so a bad
+        // pattern is reported the same whether rg or the fallback searches.
+        if let Some(error) = invalid_regex_error(&params.pattern) {
+            return grep_error_result(&output_path, &error);
+        }
         let rg_result = rg_search(
-            std::path::Path::new("rg"),
+            rg_program,
             &params.pattern,
             &resolved,
             params.include.as_deref(),
@@ -345,7 +389,18 @@ impl Tool for GrepTool {
         // could not read, so the skip trailer is fallback-only.
         let mut skipped = 0usize;
         let found = match rg_result {
-            Err(error) => return grep_error_result(&output_path, &error),
+            Err(error) => {
+                // rg accepts glob syntax the `glob` crate refuses. Only when
+                // rg itself rejected the include glob do we validate it with
+                // the stricter engine and, if that also fails, report the
+                // include error instead of rg's.
+                if params.include.is_some() && error.to_string().contains("error parsing glob") {
+                    if let Err(include_error) = compile_include(params.include.as_deref()) {
+                        return grep_error_result(&output_path, &include_error);
+                    }
+                }
+                return grep_error_result(&output_path, &error);
+            }
             Ok(result) => match result {
                 Some(found) => found, // rg ran — authoritative (even if empty)
                 None => match regex_search(
@@ -404,27 +459,6 @@ impl Tool for GrepTool {
         )))
     }
 
-    fn access(&self) -> crate::types::ToolAccess {
-        crate::types::ToolAccess {
-            reads: true,
-            ..Default::default()
-        }
-    }
-
-    fn output_capture_mode(&self) -> crate::types::OutputCaptureMode {
-        crate::types::OutputCaptureMode::Spool
-    }
-
-    fn scope_targets(&self, args: &serde_json::Value) -> Vec<(PathBuf, crate::types::Dimension)> {
-        // `path` constrains the search root. No explicit path = codebase root (in ceiling).
-        // `pattern` is a regex pattern, not a concrete path — not checked here.
-        let resolved = match args.get("path").and_then(|v| v.as_str()) {
-            Some(p) if std::path::Path::new(p).is_absolute() => PathBuf::from(p),
-            Some(p) => self.ctx.codebase_path.join(p),
-            None => return vec![],
-        };
-        vec![(resolved, crate::types::Dimension::Read)]
-    }
 }
 
 #[cfg(test)]
@@ -747,5 +781,82 @@ mod tests {
             error.to_string().contains("grep walk failed"),
             "error should explain the walk failure: {error}"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bad_input_is_reported_the_same_with_rg() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
+        let output_path = dir.path().join("grep.txt");
+        let capture = crate::tools::OutputCapture::create(output_path).unwrap();
+        let tool = GrepTool::new(make_ctx(&dir).with_output_spool(capture.path().to_path_buf()));
+
+        let make_fake_rg = |script: &str| {
+            let fake_rg = dir.path().join("fake-rg");
+            std::fs::write(&fake_rg, script).unwrap();
+            std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+            fake_rg
+        };
+        async fn run(
+            tool: &GrepTool,
+            rg: &std::path::Path,
+            args: serde_json::Value,
+        ) -> Result<serde_json::Value, ToolError> {
+            tool.search(rg, args).await
+        }
+
+        // A bad regex is rejected before rg runs, with the same message.
+        let rg = make_fake_rg("#!/bin/sh\necho boom >&2\nexit 2\n");
+        let err = run(&tool, &rg, serde_json::json!({ "pattern": "(" }))
+            .await
+            .expect_err("a bad pattern must be an error");
+        let msg = match err {
+            ToolError::Failed { model, .. } => model.as_str().unwrap().to_string(),
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert!(
+            msg.starts_with("[grep error: Invalid regex pattern: "),
+            "got: {msg}"
+        );
+
+        // A bad include is validated only when rg rejects it, so the message
+        // is the include one even though rg failed on the glob too.
+        let rg = make_fake_rg(
+            "#!/bin/sh\necho \"rg: error parsing glob '[': unclosed character class\" >&2\nexit 2\n",
+        );
+        let err = run(
+            &tool,
+            &rg,
+            serde_json::json!({ "pattern": "a", "include": "[" }),
+        )
+        .await
+        .expect_err("a bad include must be an error");
+        let msg = match err {
+            ToolError::Failed { model, .. } => model.as_str().unwrap().to_string(),
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert!(
+            msg.starts_with("[grep error: Invalid include glob: "),
+            "got: {msg}"
+        );
+
+        // An include rg accepts but the glob crate refuses is not rewritten:
+        // rg's own failure stands.
+        let rg = make_fake_rg("#!/bin/sh\necho boom >&2\nexit 2\n");
+        let err = run(
+            &tool,
+            &rg,
+            serde_json::json!({ "pattern": "a", "include": "**.rs" }),
+        )
+        .await
+        .expect_err("an rg failure must be an error");
+        let msg = match err {
+            ToolError::Failed { model, .. } => model.as_str().unwrap().to_string(),
+            other => panic!("unexpected error: {other:?}"),
+        };
+        assert!(msg.contains("ripgrep failed"), "got: {msg}");
+        assert!(msg.contains("boom"), "got: {msg}");
     }
 }
