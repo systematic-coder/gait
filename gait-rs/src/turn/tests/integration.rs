@@ -4296,3 +4296,83 @@ async fn hook_blocked_parallel_call_is_recorded_with_its_call() {
         "the ToolCall must precede its ToolResult: {seq:?}"
     );
 }
+
+/// Provider that records `max_tokens` and whether the request carried the
+/// compaction instruction, one entry per `stream` call.
+struct CompactionCapProvider {
+    calls: Arc<std::sync::Mutex<Vec<(Option<u32>, bool)>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for CompactionCapProvider {
+    fn model_id(&self) -> &str {
+        "compaction-cap"
+    }
+
+    fn base_url(&self) -> &str {
+        ""
+    }
+
+    async fn stream(
+        &self,
+        _system: &str,
+        messages: &[Message],
+        _tools: &[Arc<dyn Tool>],
+        params: &crate::config::LlmParamsConfig,
+        _tail_context: Option<&str>,
+    ) -> Result<
+        std::pin::Pin<
+            Box<dyn futures_util::Stream<Item = Result<StreamChunk, ProviderError>> + Send>,
+        >,
+        ProviderError,
+    > {
+        let is_compaction = messages
+            .last()
+            .is_some_and(|m| m.id() == "compaction-instruction");
+        self.calls
+            .lock()
+            .unwrap()
+            .push((params.max_tokens, is_compaction));
+        let chunks = vec![StreamChunk::Text("done".into()), StreamChunk::Done];
+        Ok(Box::pin(stream! {
+            for c in chunks {
+                yield Ok(c);
+            }
+        }))
+    }
+}
+
+/// The summary call is sent with the profile's own `max_tokens`, not capped
+/// below a normal turn: a reasoning model's thinking counts against the limit
+/// and would truncate the summary.
+#[tokio::test]
+async fn the_summary_call_is_not_capped_below_a_normal_turn() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "s-compaction-cap-01";
+
+    let calls = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let provider: Arc<dyn Provider> = Arc::new(CompactionCapProvider {
+        calls: calls.clone(),
+    });
+    let mut caps = crate::profile::ResolvedProfile::for_test(provider, vec![], vec![], vec![]);
+    caps.context_policy.compaction_threshold_tokens = 1;
+    caps.llm_params.max_tokens = Some(20_000);
+
+    let _ = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await;
+
+    let recorded = calls.lock().unwrap().clone();
+    let summary_call = recorded
+        .iter()
+        .find(|(_, is_compaction)| *is_compaction)
+        .unwrap_or_else(|| panic!("no compaction call recorded: {recorded:?}"));
+    assert_eq!(summary_call.0, Some(20_000), "recorded: {recorded:?}");
+}

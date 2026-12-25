@@ -14,20 +14,20 @@ use gait_provider::provider::{ProviderError, RequestKind, StreamChunk};
 /// Conservative replacement for a provider tokenizer.  Kept here so it can
 /// be replaced in one place when a provider-neutral tokenizer becomes viable.
 pub const ESTIMATED_CHARS_PER_TOKEN: u64 = 3;
-/// Total output budget for one compaction checkpoint. This deliberately leaves
-/// room for reasoning tokens on providers whose generation limit includes
-/// hidden reasoning as well as visible text.
+/// Budget for the returned summary text of one compaction checkpoint. It
+/// limits the size of that text only; the provider request itself is not
+/// limited by these budgets.
 pub const SUMMARY_OUTPUT_BUDGET_TOKENS: u64 = 8_192;
 /// Harness-owned full-output references are allocated independently so they
 /// can never make an otherwise valid model response fail validation.
 pub const FULL_OUTPUT_INDEX_BUDGET_TOKENS: u64 = 256;
-pub const SUMMARY_MODEL_OUTPUT_BUDGET_TOKENS: u64 =
+pub const SUMMARY_TEXT_BUDGET_TOKENS: u64 =
     SUMMARY_OUTPUT_BUDGET_TOKENS - FULL_OUTPUT_INDEX_BUDGET_TOKENS;
 /// Framing uncertainty which is not represented by Gait's serializable input.
 pub const PROVIDER_FRAMING_RESERVE_TOKENS: u64 = 512;
 pub const FULL_OUTPUT_INDEX_MAX_ENTRIES: usize = 32;
 
-const COMPACTION_INSTRUCTION: &str = "Summarize this session into compact continuation state. Preserve the user's goal and constraints, decisions and reasons, current plan and remaining work, files and symbols touched, test status, important tool findings, archived full-output references, and blockers. Be factual; do not claim completion that the history does not show.";
+const COMPACTION_INSTRUCTION: &str = "Summarize this session into compact continuation state. Preserve the user's goal and constraints, decisions and reasons, current plan and remaining work, files and symbols touched, test status, important tool findings, archived full-output references, and blockers. Be factual; do not claim completion that the history does not show. Keep the summary under 2,500 words.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextEstimate {
@@ -296,20 +296,13 @@ pub async fn summarize(
         attribution: Vec::new(),
     });
     let no_tools: &[Arc<dyn crate::types::Tool>] = &[];
-    let mut params = env.llm_params.clone();
-    params.max_tokens = Some(
-        params
-            .max_tokens
-            .unwrap_or(SUMMARY_MODEL_OUTPUT_BUDGET_TOKENS as u32)
-            .min(SUMMARY_MODEL_OUTPUT_BUDGET_TOKENS as u32),
-    );
     let stream = env
         .provider
         .stream_with_kind(
             env.system_prompt,
             &request,
             no_tools,
-            &params,
+            env.llm_params,
             None,
             RequestKind::Compaction,
         )
@@ -338,8 +331,7 @@ pub async fn summarize(
     if text.trim().is_empty() {
         return Err(Error::EmptyResponse);
     }
-    if (text.len() as u64).div_ceil(ESTIMATED_CHARS_PER_TOKEN) > SUMMARY_MODEL_OUTPUT_BUDGET_TOKENS
-    {
+    if (text.len() as u64).div_ceil(ESTIMATED_CHARS_PER_TOKEN) > SUMMARY_TEXT_BUDGET_TOKENS {
         return Err(Error::SummaryTooLarge);
     }
     let summary = format!(
