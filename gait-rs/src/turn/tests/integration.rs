@@ -4201,3 +4201,98 @@ async fn once_approved_verifier_is_not_allowed_to_the_model() {
         "the model's identical shell call must pause"
     );
 }
+
+/// A `pre_tool` hook that blocks every tool call.
+struct BlockingHook;
+
+#[async_trait::async_trait]
+impl crate::types::Hook for BlockingHook {
+    fn pre_tool(
+        &self,
+        _ctx: &crate::types::HookContext,
+        _rec: &dyn crate::types::Rec,
+    ) -> crate::types::HookAction {
+        crate::types::HookAction::Block {
+            reason: "blocked by test hook".into(),
+        }
+    }
+}
+
+/// A parallel-safe call blocked by a `pre_tool` hook records its `ToolCall`
+/// before the `[Blocked by hook]` `ToolResult`, both with the same id.
+#[tokio::test]
+async fn hook_blocked_parallel_call_is_recorded_with_its_call() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sc3-hook-block-01";
+    std::fs::write(ws.path().join("a.txt"), "hello\n").unwrap();
+
+    let provider = single_call_then_done(
+        "tc-hook-block-1",
+        "read",
+        serde_json::json!({ "file_path": "a.txt" }),
+        "done-hook-1",
+    );
+    let read = crate::tools::ReadTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let mut caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![read.arced(), StructuredDoneTool::new().arced()],
+        vec!["read".into()],
+        vec![],
+        None,
+        None,
+    );
+    caps.hooks = vec![Box::new(BlockingHook)];
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Done { .. }), "got {result:?}");
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let seq: Vec<(bool, String)> = events
+        .iter()
+        .filter_map(|e| match event_kind(e) {
+            Some(payload::Kind::ToolCall(tc)) => Some((true, tc.call_id.clone())),
+            Some(payload::Kind::ToolResult(tr)) => Some((false, tr.call_id.clone())),
+            _ => None,
+        })
+        .collect();
+    let calls: Vec<usize> = seq
+        .iter()
+        .enumerate()
+        .filter(|(_, (is_call, id))| *is_call && id == "tc-hook-block-1")
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(calls.len(), 1, "expected one ToolCall, got {seq:?}");
+    let results: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, _)| id == "tc-hook-block-1")
+        .map(|(_, out)| out)
+        .collect();
+    assert_eq!(results.len(), 1, "expected one ToolResult, got {seq:?}");
+    assert!(
+        results[0].contains("[Blocked by hook]"),
+        "got: {:?}",
+        results[0]
+    );
+    let result_pos = seq
+        .iter()
+        .position(|(is_call, id)| !*is_call && id == "tc-hook-block-1")
+        .expect("ToolResult must be in the log");
+    assert!(
+        calls[0] < result_pos,
+        "the ToolCall must precede its ToolResult: {seq:?}"
+    );
+}
