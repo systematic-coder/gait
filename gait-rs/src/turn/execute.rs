@@ -236,6 +236,26 @@ pub(crate) async fn run_tools(
             .iter()
             .find(|t| t.name() == tc.tool_name)
             .map(|t| t.as_ref());
+        // b3: the user's answer to the last Permissions pause overrides the
+        // classifier. A refused id is denied outright; an approved id is
+        // allowed with a `[User approved.]` prefix, before classify_gated_items
+        // can refuse it. A config Deny still wins: gate_classify runs first
+        // for approved ids too, and its Deny is never overridden.
+        if state.rejected_ids.contains(&tc.tool_call_id) {
+            denied_ids.insert(tc.tool_call_id.clone());
+            continue;
+        }
+        let user_approved = state.approved_ids.contains(&tc.tool_call_id);
+        // The gate must log the ToolCall even when the user's answer skips the
+        // classifier: a refused id is denied (and needs its tool_call event
+        // before the denied result below), and an approved id must leave a
+        // tool_call in the log for `answered_pause`'s already-ran check and for
+        // the transcript. The normal execution path logs it inside
+        // `execute_tool_call`; these override paths never get there.
+        if state.rejected_ids.contains(&tc.tool_call_id) || user_approved {
+            env.emitter
+                .record(events::tool_call(tc.tool_call_id.clone(), tc.tool_name.clone(), &tc.args))?;
+        }
         match gate_classify(tc, tool, env.effective_allow, env.deny, env.auto) {
             GateDecision::Deny => {
                 denied_ids.insert(tc.tool_call_id.clone());
@@ -245,11 +265,21 @@ pub(crate) async fn run_tools(
                 if persist.preview_allowed() {
                     stream_preview_if_always(env.preview_policy, tool, &tc.args, env.emitter);
                 }
-                if let Some(p) = approval_prefix {
+                let prefix = if user_approved {
+                    Some("[User approved.]".to_string())
+                } else {
+                    approval_prefix
+                };
+                if let Some(p) = prefix {
                     tool_approval_prefixes.insert(tc.tool_call_id.clone(), p);
                 }
             }
             GateDecision::Gate { items } => {
+                if user_approved {
+                    tool_approval_prefixes
+                        .insert(tc.tool_call_id.clone(), "[User approved.]".into());
+                    continue;
+                }
                 gated_ids.insert(tc.tool_call_id.clone());
                 match classify_gated_items(
                     &tc.tool_name,
@@ -279,6 +309,10 @@ pub(crate) async fn run_tools(
         }
     }
 
+    eprintln!(
+        "b3-debug: gated={:?} denied={:?} approved_prefix={:?}",
+        gated_ids, denied_ids, tool_approval_prefixes
+    );
     // Execute all allowed tool calls. Results are collected by original index
     // so the assistant_parts / tool_results vectors stay in call order.
     let mut tool_results: Vec<ToolResult> = vec![];
@@ -314,7 +348,11 @@ pub(crate) async fn run_tools(
         } else {
             tc.tool_name.clone()
         };
-        let output = "permission denied".to_string();
+        let output = if state.rejected_ids.contains(&tc.tool_call_id) {
+            "permission denied by user".to_string()
+        } else {
+            "permission denied".to_string()
+        };
         env.emitter.record(events::tool_call(
             tc.tool_call_id.clone(),
             tc.tool_name.clone(),
@@ -769,6 +807,10 @@ pub(crate) async fn run_tools(
     // Gated tools: emit Permissions and exit so the user can decide.
     // (In auto mode gated_ids is always empty — this block is never reached.)
     if !pending_permissions.is_empty() {
+        eprintln!(
+            "b3-debug: pausing with pending_permissions={:?}",
+            pending_permissions.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
+        );
         attach_near_miss_hints(&mut pending_permissions, env.effective_allow);
         let body = events::permissions(&pending_permissions);
         // A request whose items repeat an id is unanswerable: fail the turn (the
@@ -1413,6 +1455,8 @@ mod classify_gate_tests {
             entries: Vec::new(),
             verified_goal: None,
             verifier_attempt_counter: 0,
+            approved_ids: Default::default(),
+            rejected_ids: Default::default(),
         }
     }
 

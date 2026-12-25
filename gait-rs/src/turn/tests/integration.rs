@@ -3527,3 +3527,394 @@ async fn verified_goal_implicit_with_schema_and_verifier() {
         }
     }
 }
+
+// ── Task b3: the turn runs the approved calls itself, through the normal gate ──
+
+/// A scripted provider that emits a single tool call in its first step, then a
+/// structured done in its second — the standard shape for "one pause, then a
+/// re-run of the turn after the answer".
+fn single_call_then_done(
+    call_id: &str,
+    tool: &str,
+    args: serde_json::Value,
+    done_id: &str,
+) -> std::sync::Arc<dyn Provider> {
+    Arc::new(MockProvider {
+        responses: std::sync::Arc::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    tool_call_id: call_id.into(),
+                    tool_name: tool.into(),
+                    args,
+                },
+                StreamChunk::Done,
+            ],
+            vec![
+                StreamChunk::ToolCallComplete {
+                    tool_call_id: done_id.into(),
+                    tool_name: "structured_done".into(),
+                    args: serde_json::json!({ "message": "done" }),
+                },
+                StreamChunk::Done,
+            ],
+        ]),
+        call_idx: std::sync::Arc::new(AtomicUsize::new(0)),
+        captured_messages: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    })
+}
+
+/// Seeds a log that a re-run of the turn sees as an answered pause: the ask
+/// event with the given items, the user's reply, a fresh `turn_start` (as the
+/// spine writes before the resumed turn), and nothing else.
+fn seed_answered_pause(
+    ws: &TempDir,
+    session_id: &str,
+    items: &[pb::PermissionItem],
+    reply: &[pb::PermissionsReplyItem],
+) {
+    // Mirror run_turn_test_call_seeded: the session worktree must exist (as a
+    // real worktree, not a plain dir) before events are appended by hand.
+    crate::git::Repos::production()
+        .traces
+        .create_session_worktree(ws.path(), session_id)
+        .unwrap();
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    crate::proto::wire::append(&log, crate::proto::events::permissions(items)).unwrap();
+    crate::proto::wire::append(&log, crate::proto::events::permissions_reply(reply)).unwrap();
+    crate::proto::wire::append(&log, crate::proto::events::turn_start(Default::default())).unwrap();
+}
+
+fn ask_item_for(id: &str, tool: &str, args: serde_json::Value) -> pb::PermissionItem {
+    pb::PermissionItem {
+        id: id.into(),
+        cmd: format!("{tool} requires permission"),
+        reason: String::new(),
+        patterns: vec![format!("{tool}:*")],
+        tool_name: tool.into(),
+        tool_args: crate::proto::events::to_struct(&args),
+        preview: None,
+    }
+}
+
+fn reply_for(id: &str, decision: pb::Decision) -> pb::PermissionsReplyItem {
+    pb::PermissionsReplyItem {
+        id: id.into(),
+        decision: decision as i32,
+        text: None,
+        scope: pb::Scope::Unspecified as i32,
+    }
+}
+
+fn tool_results(events: &[Event]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|e| match event_kind(e) {
+            Some(payload::Kind::ToolResult(tr)) => Some((tr.call_id.clone(), tr.output.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn b3_input() -> TurnInput {
+    TurnInput {
+        auto: false,
+        max_iter: None,
+        preview_policy: crate::config::PreviewPolicy::default(),
+        cancel: None,
+        sandbox_on: true,
+        sandbox_cfg: crate::config::SandboxConfig::default(),
+        relay: None,
+        initial_git: None,
+        processes: vec![],
+    }
+}
+
+/// Approved call: the resumed turn runs it once through the gate (the shell
+/// really executes, with the `[User approved.]` prefix), then the model's done
+/// lands normally. An identical call re-issued with the same id on a later
+/// turn must be asked about again.
+#[tokio::test]
+async fn approved_call_runs_once_and_the_identical_next_call_asks() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb3-approved-01";
+
+    // Turn 1: shell touch, supervised, no allow → the gate asks.
+    let provider = single_call_then_done(
+        "tc-b3-1",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3.txt", "reason": "b3" }),
+        "done-1",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let result = run_turn_test_call(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec![],
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Permissions), "got {result:?}");
+
+    // The gate asked; the file must not exist yet.
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let asked: Vec<pb::PermissionItem> = events
+        .iter()
+        .filter_map(|e| match event_kind(e) {
+            Some(payload::Kind::Permissions(p)) => Some(p.items),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    assert_eq!(asked.len(), 1, "expected one ask, got {asked:?}");
+    assert_eq!(asked[0].id, "tc-b3-1");
+    assert!(!ws.path().join("b3.txt").exists());
+
+    // The user approves; the spine appends its turn_start; the turn re-runs.
+    seed_answered_pause(
+        &ws,
+        session_id,
+        &asked,
+        &[reply_for("tc-b3-1", pb::Decision::Allow)],
+    );
+    let provider = single_call_then_done(
+        "tc-b3-2",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3.txt", "reason": "b3" }),
+        "done-2",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let result = run_turn_test_call(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec![],
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, TurnResult::Done { .. }),
+        "the resumed turn must finish after running the approved call, got {result:?}"
+    );
+
+    let events = read_events(&log).unwrap();
+    // The approved call ran once (the shell actually touched the file).
+    assert!(ws.path().join("b3.txt").exists());
+    let approved_results: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, _)| id == "tc-b3-1")
+        .map(|(_, out)| out)
+        .collect();
+    assert_eq!(
+        approved_results.len(),
+        1,
+        "the approved call must run exactly once, got {approved_results:?}"
+    );
+    assert!(
+        approved_results[0].contains("[User approved.]"),
+        "the run must carry the [User approved.] prefix, got: {:?}",
+        approved_results[0]
+    );
+
+    // A later turn re-issuing the identical call with the same id must be
+    // asked again — the approval covered that one call only.
+    let asks_before: usize = events
+        .iter()
+        .filter(|e| matches!(event_kind(e), Some(payload::Kind::Permissions(_))))
+        .count();
+    let provider = single_call_then_done(
+        "tc-b3-1",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3.txt", "reason": "b3" }),
+        "done-3",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let result = run_turn_test_call(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec![],
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Permissions), "got {result:?}");
+    let events = read_events(&log).unwrap();
+    let asks_after: usize = events
+        .iter()
+        .filter(|e| matches!(event_kind(e), Some(payload::Kind::Permissions(_))))
+        .count();
+    assert_eq!(
+        asks_after,
+        asks_before + 1,
+        "an identical repeat must be asked about again"
+    );
+}
+
+/// Refused call: the resumed turn records it as denied without running the
+/// tool, and the model sees `permission denied by user`.
+#[tokio::test]
+async fn refused_call_is_recorded_as_denied_and_not_run() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb3-refused-01";
+
+    let item = ask_item_for(
+        "tc-b3-2",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3r.txt" }),
+    );
+    seed_answered_pause(
+        &ws,
+        session_id,
+        &[item],
+        &[reply_for("tc-b3-2", pb::Decision::Deny)],
+    );
+
+    let provider = single_call_then_done(
+        "tc-b3-1",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3r.txt" }),
+        "done-1",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let result = run_turn_test_call(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec![],
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(result, TurnResult::Done { .. }),
+        "the resumed turn must finish, got {result:?}"
+    );
+
+    // The tool never ran.
+    assert!(
+        !ws.path().join("b3r.txt").exists(),
+        "a refused call must not execute"
+    );
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let results: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, _)| id == "tc-b3-2")
+        .map(|(_, out)| out)
+        .collect();
+    assert_eq!(
+        results.len(),
+        1,
+        "the refused call must produce exactly one (blocked) result, got {results:?}"
+    );
+    assert!(
+        results[0].contains("permission denied by user"),
+        "the model must see 'permission denied by user', got: {:?}",
+        results[0]
+    );
+}
+
+/// Even a user-approved call still obeys the deny list: `shell:touch *` is
+/// denied in config, so the approved call comes back denied, not run.
+#[tokio::test]
+async fn approved_call_still_obeys_the_deny_list() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb3-deny-01";
+
+    let item = ask_item_for(
+        "tc-b3-3",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3d.txt" }),
+    );
+    seed_answered_pause(
+        &ws,
+        session_id,
+        &[item],
+        &[reply_for("tc-b3-3", pb::Decision::Allow)],
+    );
+
+    let provider = single_call_then_done(
+        "tc-b3-1",
+        "shell",
+        serde_json::json!({ "cmd": "touch b3d.txt" }),
+        "done-1",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let result = run_turn_test_call(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec!["shell:touch *".to_string()],
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Done { .. }), "got {result:?}");
+
+    assert!(
+        !ws.path().join("b3d.txt").exists(),
+        "deny is a hard floor even for an approved id"
+    );
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let results: Vec<String> = tool_results(&events)
+        .into_iter()
+        .filter(|(id, _)| id == "tc-b3-3")
+        .map(|(_, out)| out)
+        .collect();
+    assert_eq!(results.len(), 1, "got {results:?}");
+    assert!(
+        results[0].contains("permission denied"),
+        "a deny-listed approved call is denied, got: {:?}",
+        results[0]
+    );
+}

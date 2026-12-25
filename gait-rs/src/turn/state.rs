@@ -115,6 +115,20 @@ pub(crate) struct TurnState {
 
     /// Counter for generating unique attempt IDs for verified_goal events.
     pub verifier_attempt_counter: u32,
+
+    /// Tool-call ids the user approved in the last answered Permissions
+    /// pause (task b3). Set once before the step loop, consumed by the
+    /// gate in `run_tools` (approved calls run once with a
+    /// `[User approved.]` prefix), and cleared right after that first
+    /// `run_tools` — model call ids can repeat later, and a repeat must be
+    /// asked about again. Empty for every other turn.
+    pub approved_ids: std::collections::HashSet<String>,
+
+    /// Tool-call ids the user refused in the last answered Permissions
+    /// pause. Lives the same one `run_tools` as `approved_ids`: a refused
+    /// id is denied that once (`permission denied by user`), then the set
+    /// is cleared so a later identical call is asked about again.
+    pub rejected_ids: std::collections::HashSet<String>,
 }
 
 /// Read-only borrows into the `run_turn()` frame, used by future phase modules.
@@ -217,6 +231,8 @@ impl TurnState {
             entries: Vec::new(),
             verified_goal: caps.verified_goal.clone(),
             verifier_attempt_counter: 0,
+            approved_ids: Default::default(),
+            rejected_ids: Default::default(),
         }
     }
 }
