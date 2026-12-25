@@ -32,7 +32,7 @@ impl GrepTool {
     }
 }
 
-/// Returns None if rg is not installed (caller falls back to regex_search).
+/// Returns None if rg cannot be started (caller falls back to regex_search).
 /// Returns Some(matches) — possibly empty — when rg ran and produced an authoritative result.
 /// rg exit codes: 0 = matches found, 1 = no matches; any other code is an error
 /// carrying rg's stderr, never an empty result.
@@ -84,7 +84,14 @@ async fn rg_search(
     // written before a timeout would be lost; spawn and read stderr ourselves.
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // NotFound (rg not installed) and PermissionDenied (a blocked PATH
+        // folder) both mean rg could not be started at all — fall back.
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                || error.kind() == std::io::ErrorKind::PermissionDenied =>
+        {
+            return Ok(None)
+        }
         Err(error) => return Err(error.into()),
     };
     let mut stderr_pipe = child.stderr.take();
@@ -572,6 +579,33 @@ mod tests {
             result.unwrap_err().to_string().contains("timed out"),
             "error should mention timeout"
         );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_rg_that_may_not_be_started_falls_back() {
+        // A non-executable fake rg fails to start with PermissionDenied when a
+        // PATH folder is blocked; the caller must fall back to its own search.
+        use std::os::unix::fs::PermissionsExt;
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
+        let fake_rg = dir.path().join("fake-rg");
+        std::fs::write(&fake_rg, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let output_path = dir.path().join("grep-output.txt");
+        let excluded = dir.path().join("excluded");
+        let result = rg_search(
+            &fake_rg,
+            "needle",
+            dir.path(),
+            None,
+            30,
+            &output_path,
+            &excluded,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, None, "an unstartable rg must fall back, not error");
     }
 
     #[cfg(unix)]
