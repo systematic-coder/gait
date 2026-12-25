@@ -3563,6 +3563,24 @@ fn single_call_then_done(
     })
 }
 
+/// A scripted provider that answers its first (and only) step with a
+/// structured done — the shape for "the resumed turn, after the answered
+/// pause's calls have already been dispatched by the turn itself".
+fn done_only(done_id: &str) -> std::sync::Arc<dyn Provider> {
+    Arc::new(MockProvider {
+        responses: std::sync::Arc::new(vec![vec![
+            StreamChunk::ToolCallComplete {
+                tool_call_id: done_id.into(),
+                tool_name: "structured_done".into(),
+                args: serde_json::json!({ "message": "done" }),
+            },
+            StreamChunk::Done,
+        ]]),
+        call_idx: std::sync::Arc::new(AtomicUsize::new(0)),
+        captured_messages: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+    })
+}
+
 /// Seeds a log that a re-run of the turn sees as an answered pause: the ask
 /// event with the given items, the user's reply, a fresh `turn_start` (as the
 /// spine writes before the resumed turn), and nothing else.
@@ -3689,12 +3707,7 @@ async fn approved_call_runs_once_and_the_identical_next_call_asks() {
         &asked,
         &[reply_for("tc-b3-1", pb::Decision::Allow)],
     );
-    let provider = single_call_then_done(
-        "tc-b3-2",
-        "shell",
-        serde_json::json!({ "cmd": "touch b3.txt", "reason": "b3" }),
-        "done-2",
-    );
+    let provider = done_only("done-2");
     let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
         ws.path().to_path_buf(),
         ws.path().to_path_buf(),
@@ -3800,12 +3813,7 @@ async fn refused_call_is_recorded_as_denied_and_not_run() {
         &[reply_for("tc-b3-2", pb::Decision::Deny)],
     );
 
-    let provider = single_call_then_done(
-        "tc-b3-1",
-        "shell",
-        serde_json::json!({ "cmd": "touch b3r.txt" }),
-        "done-1",
-    );
+    let provider = done_only("done-1");
     let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
         ws.path().to_path_buf(),
         ws.path().to_path_buf(),

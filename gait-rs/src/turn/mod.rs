@@ -354,10 +354,6 @@ pub async fn run_turn(
         let mut muts = muts;
         apply_cascade(&mut muts, &evs);
         let a = gait_state::permissions::grants::answered_pause(&evs, &muts);
-        eprintln!(
-            "b3-debug: approved={:?} rejected={:?}",
-            a.approved, a.rejected
-        );
         a
     };
     // Any non-Continue outcome from these dispatches skips the step loop

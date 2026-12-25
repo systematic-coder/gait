@@ -253,8 +253,11 @@ pub(crate) async fn run_tools(
         // the transcript. The normal execution path logs it inside
         // `execute_tool_call`; these override paths never get there.
         if state.rejected_ids.contains(&tc.tool_call_id) || user_approved {
-            env.emitter
-                .record(events::tool_call(tc.tool_call_id.clone(), tc.tool_name.clone(), &tc.args))?;
+            env.emitter.record(events::tool_call(
+                tc.tool_call_id.clone(),
+                tc.tool_name.clone(),
+                &tc.args,
+            ))?;
         }
         match gate_classify(tc, tool, env.effective_allow, env.deny, env.auto) {
             GateDecision::Deny => {
@@ -309,10 +312,6 @@ pub(crate) async fn run_tools(
         }
     }
 
-    eprintln!(
-        "b3-debug: gated={:?} denied={:?} approved_prefix={:?}",
-        gated_ids, denied_ids, tool_approval_prefixes
-    );
     // Execute all allowed tool calls. Results are collected by original index
     // so the assistant_parts / tool_results vectors stay in call order.
     let mut tool_results: Vec<ToolResult> = vec![];
@@ -807,10 +806,6 @@ pub(crate) async fn run_tools(
     // Gated tools: emit Permissions and exit so the user can decide.
     // (In auto mode gated_ids is always empty — this block is never reached.)
     if !pending_permissions.is_empty() {
-        eprintln!(
-            "b3-debug: pausing with pending_permissions={:?}",
-            pending_permissions.iter().map(|i| i.id.clone()).collect::<Vec<_>>()
-        );
         attach_near_miss_hints(&mut pending_permissions, env.effective_allow);
         let body = events::permissions(&pending_permissions);
         // A request whose items repeat an id is unanswerable: fail the turn (the
