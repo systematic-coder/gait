@@ -67,10 +67,14 @@ impl Tool for CommandTool {
             .get("cmd")
             .and_then(|v| v.as_str())
             .ok_or_else(|| ToolError::Execute("missing `cmd`".into()))?;
-        let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
-            Some("codebase") => self.codebase.clone(),
-            Some("workspace") => self.gait_dir.clone(),
-            other => return Err(ToolError::Execute(invalid_cwd(other))),
+        let cwd = if self.name == HOOK_TOOL {
+            self.codebase.clone()
+        } else {
+            match args.get("cwd").and_then(|v| v.as_str()) {
+                Some("codebase") => self.codebase.clone(),
+                Some("workspace") => self.gait_dir.clone(),
+                other => return Err(ToolError::Execute(invalid_cwd(other))),
+            }
         };
         let mut env: HashMap<String, String> = match args.get("env") {
             None | Some(Value::Null) => HashMap::new(),

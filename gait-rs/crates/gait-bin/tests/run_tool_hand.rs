@@ -445,6 +445,86 @@ fn run_tool_hook_drops_env_that_is_not_listed() {
     );
 }
 
+/// b3: a hook always runs in the codebase, whatever `cwd` the brain sends —
+/// including `"workspace"` (the gait dir) and a missing `cwd`.
+#[test]
+fn run_tool_hook_ignores_a_cwd_that_is_not_the_codebase() {
+    let gait_dir = tempfile::tempdir().unwrap();
+    let codebase = tempfile::tempdir().unwrap();
+    std::fs::write(gait_dir.path().join("where"), "gait").unwrap();
+    std::fs::write(codebase.path().join("where"), "code").unwrap();
+
+    for cwd in [Some("workspace"), None] {
+        let mut args = serde_json::json!({ "cmd": "cat where" });
+        if let Some(cwd) = cwd {
+            args["cwd"] = serde_json::json!(cwd);
+        }
+        let impulse = Impulse {
+            tool: "__hook".into(),
+            args: Some(serde_json::from_value(args).unwrap()),
+            requested: Some(Scope {
+                read_all: true,
+                readable: vec![
+                    gait_dir.path().to_string_lossy().into_owned(),
+                    codebase.path().to_string_lossy().into_owned(),
+                ],
+                writable: vec![
+                    gait_dir.path().to_string_lossy().into_owned(),
+                    codebase.path().to_string_lossy().into_owned(),
+                ],
+                network: Some(NetworkScope {
+                    mode: Mode::Deny as i32,
+                    hosts: vec![],
+                }),
+                local_bind: false,
+                read_deny: None,
+                write_deny: None,
+            }),
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: OutputCaptureMode::Returned as i32,
+            output_presentation: OutputPresentation::Unspecified as i32,
+        };
+        let mut child = Command::new(env!("CARGO_BIN_EXE_gait"))
+            .args([
+                "__run-tool",
+                "--gait-dir",
+                gait_dir.path().to_str().unwrap(),
+                "--codebase",
+                codebase.path().to_str().unwrap(),
+                "--session",
+                "shookcwd",
+                "--tool",
+                "__hook",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(&impulse.encode_to_vec())
+            .unwrap();
+        let feedback = feedback_from_output(child.wait_with_output().unwrap());
+        let stdout = match feedback.result.as_ref().and_then(|v| v.kind.as_ref()) {
+            Some(pbjson_types::value::Kind::StructValue(s)) => match s.fields.get("stdout") {
+                Some(pbjson_types::Value {
+                    kind: Some(pbjson_types::value::Kind::StringValue(s)),
+                }) => s.clone(),
+                other => panic!("expected stdout, got {other:?}"),
+            },
+            other => panic!("expected structured result, got {other:?}"),
+        };
+        assert_eq!(
+            stdout, "code",
+            "a hook with cwd {cwd:?} must still run in the codebase"
+        );
+    }
+}
+
 #[test]
 fn shell_output_and_tmpdir_survive_the_hand_subprocess() {
     let dir = tempfile::tempdir().unwrap();
