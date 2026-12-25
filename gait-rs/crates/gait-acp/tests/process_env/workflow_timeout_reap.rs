@@ -7,6 +7,7 @@
 //! test's `GAIT_HOME`. Linux only: it reads /proc.
 #![cfg(target_os = "linux")]
 
+use serial_test::serial;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -79,6 +80,7 @@ fn brains_of(home: &Path) -> Vec<i32> {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_dropped_turn_takes_its_brain_with_it() {
     unsafe { std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_mock_brain_acp")) };
     let t = tempfile::TempDir::new().unwrap();

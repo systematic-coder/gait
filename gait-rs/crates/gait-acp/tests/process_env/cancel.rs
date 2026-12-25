@@ -11,6 +11,7 @@ use gait_acp::session_map::SessionMap;
 use gait_core::proto::gait::log::v1::PermissionItem;
 use gait_proto::gait::sandbox::v1::{Append, Signal, StreamForward, Terminated, signal};
 use prost::Message;
+use serial_test::serial;
 use std::path::Path;
 use std::time::Duration;
 use std::time::Instant;
@@ -74,6 +75,7 @@ async fn assert_exits_soon(pid: &str) {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_cancel_returns_before_the_stop_grace() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -121,6 +123,7 @@ async fn a_cancel_returns_before_the_stop_grace() {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_delete_during_a_turn_does_not_hold_the_dispatch_loop() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -190,6 +193,7 @@ async fn a_delete_during_a_turn_does_not_hold_the_dispatch_loop() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[serial]
 async fn a_session_being_deleted_rejects_other_requests() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -270,6 +274,7 @@ async fn a_session_being_deleted_rejects_other_requests() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[serial]
 async fn a_session_being_closed_rejects_a_load() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -319,6 +324,7 @@ async fn a_session_being_closed_rejects_a_load() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[serial]
 async fn drain_stops_all_sessions_together_and_kills_brains_that_ignore_sigterm() {
     let (_t, gait_dir, repo) = workspace();
     std::fs::write(gait_dir.join("mock_ignore_term"), b"").unwrap();
@@ -384,6 +390,7 @@ async fn drain_stops_all_sessions_together_and_kills_brains_that_ignore_sigterm(
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
+#[serial]
 async fn dropping_the_settle_guard_kills_a_cancelled_brain_that_ignores_sigterm() {
     let (_t, gait_dir, repo) = workspace();
     std::fs::write(gait_dir.join("mock_ignore_term"), b"").unwrap();
@@ -572,6 +579,7 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 }
 
 #[tokio::test]
+#[serial]
 async fn cancel_while_awaiting_permission_overrides_allow() {
     let (_t, gait_dir, repo) = workspace();
     // brain#0 -> AwaitingPermission (one item), then terminate Permissions.
@@ -650,6 +658,7 @@ async fn cancel_while_awaiting_permission_overrides_allow() {
 }
 
 #[tokio::test]
+#[serial]
 async fn cancel_running_brain_resolves_cancelled() {
     let (_t, gait_dir, repo) = workspace();
     // brain#0 sends one forwarded event, then hangs (no Terminated). The cascade
@@ -699,6 +708,7 @@ async fn cancel_running_brain_resolves_cancelled() {
 }
 
 #[tokio::test]
+#[serial]
 async fn cancel_unknown_session_is_noop() {
     let (_t, _gait_dir, repo) = workspace();
     let map = SessionMap::new();
@@ -737,6 +747,7 @@ async fn cancel_unknown_session_is_noop() {
 /// waits ~10s for the turn to wind down. Guards SessionMap::remove killing
 /// the cascade, as cancel does.
 #[tokio::test]
+#[serial]
 async fn delete_during_a_running_turn_kills_the_brain_cascade() {
     use agent_client_protocol::schema::v1::DeleteSessionRequest;
     use std::time::Instant;
@@ -884,6 +895,7 @@ async fn cancel_hanging_turn(
 }
 
 #[tokio::test]
+#[serial]
 async fn initialize_advertises_session_notices() {
     use agent_client_protocol::schema::ProtocolVersion;
     use agent_client_protocol::schema::v1::InitializeRequest;
@@ -907,6 +919,7 @@ async fn initialize_advertises_session_notices() {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_cancel_with_actor_meta_records_who_and_why() {
     let m = meta(serde_json::json!({"qtpi.app/actor":
         {"kind": "orchestrator", "id": "svc", "reason": "Action 7: x"}}));
@@ -924,6 +937,7 @@ async fn a_cancel_with_actor_meta_records_who_and_why() {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_cancel_without_meta_records_no_cause() {
     let (gait_dir, sid, _t) = cancel_hanging_turn(None).await;
     let (signals, text) = cancel_record(&gait_dir, &sid);
@@ -936,6 +950,7 @@ async fn a_cancel_without_meta_records_no_cause() {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_permission_cancelled_by_policy_records_the_policy_cause() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(

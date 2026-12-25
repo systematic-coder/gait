@@ -1,6 +1,7 @@
 use agent_client_protocol::schema::v1::{NewSessionRequest, PromptRequest};
 use agent_client_protocol::{Client, ConnectTo};
 use gait_events::gait::events::v1::{PromptAccepted, TurnCompleted};
+use serial_test::serial;
 use std::path::Path;
 
 fn git(dir: &Path, args: &[&str]) {
@@ -114,6 +115,7 @@ fn bake_say_hi(home: &Path) {
 }
 
 #[tokio::test]
+#[serial]
 async fn prompt_with_meta_traceparent_parents_its_events() {
     set_brain_exe();
     let capture = concord_telemetry::testing::capture_exclusive();

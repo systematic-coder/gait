@@ -33,7 +33,7 @@ test:
 
 # Regenerate docs/manual.md (the `committed_manual_is_current` test checks it).
 manual:
-	GAIT_UPDATE_MANUAL=1 cargo test -p gait-bin committed_manual_is_current
+	GAIT_UPDATE_MANUAL=1 cargo test -p gait-bin --lib committed_manual_is_current
 
 # Run the same checks the pre-commit hook enforces.
 check: lint test

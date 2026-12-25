@@ -63,48 +63,12 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "uses the process-global telemetry capture",
     ),
     (
-        "crates/gait-acp/tests/workflow_timeout_reap.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
+        "crates/gait-acp/tests/process_env/main.rs",
+        "sets process-global env vars and captures process-wide telemetry",
     ),
     (
         "crates/gait-workflow/tests/signal_stop.rs",
         "live_stop::kill_all is process-wide",
-    ),
-    (
-        "crates/gait-acp/tests/cancel.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/clarify_inform_unlock.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/fs_delegate.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/permission.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/prompt.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/prompt_idempotency.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/prompt_provenance.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/trace.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
-    ),
-    (
-        "crates/gait-acp/tests/trace_carrier.rs",
-        "sets process-global GAIT_HOME and GAIT_BRAIN_EXE via set_var",
     ),
     (
         "crates/gait-provider/tests/openai_call_span.rs",

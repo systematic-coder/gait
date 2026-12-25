@@ -11,6 +11,7 @@ use gait_acp::session_map::SessionMap;
 use gait_core::proto::gait::log::v1::PermissionItem;
 use gait_proto::gait::sandbox::v1::{Append, Signal, StreamForward, Terminated, signal};
 use prost::Message;
+use serial_test::serial;
 use std::path::Path;
 use std::time::Duration;
 
@@ -171,6 +172,7 @@ macro_rules! finished {
 }
 
 #[tokio::test]
+#[serial]
 async fn cancel_meta_parents_acp_cancel_and_links_from_acp_prompt() {
     let _captured = testing::capture_exclusive();
     let origin = tracing::info_span!("test-origin");
@@ -239,6 +241,7 @@ async fn cancel_meta_parents_acp_cancel_and_links_from_acp_prompt() {
 }
 
 #[tokio::test]
+#[serial]
 async fn permission_answer_links_not_parents() {
     let _captured = testing::capture_exclusive();
     let origin = tracing::info_span!("test-answerer");
@@ -329,6 +332,7 @@ macro_rules! attr {
 /// different values (a cancel's own labels must not leak onto the prompt it
 /// stops), and gait's own session id never sits under the `session_id` label.
 #[tokio::test]
+#[serial]
 async fn no_span_repeats_a_key_or_conflicts_with_a_label() {
     let _captured = testing::capture_exclusive();
     let origin = tracing::info_span!("test-origin");
@@ -434,6 +438,7 @@ async fn no_span_repeats_a_key_or_conflicts_with_a_label() {
 /// under prompt 1 lands in the brain env of turn 1, prompt 2's in turn 2, and
 /// neither prompt's labels go stale into the other turn.
 #[tokio::test]
+#[serial]
 async fn per_turn_causes_reach_each_turns_brain_env_and_never_go_stale() {
     let _captured = testing::capture_exclusive();
     let origin = tracing::info_span!("test-env-origin");
@@ -535,6 +540,7 @@ async fn per_turn_causes_reach_each_turns_brain_env_and_never_go_stale() {
 /// own inherited BAGGAGE leak into the brain's environment as a stale cause
 /// list: the brain env must hold an emptied BAGGAGE line instead.
 #[tokio::test]
+#[serial]
 async fn a_prompt_without_causes_leaves_no_inherited_baggage_in_the_brain_env() {
     let _captured = testing::capture_exclusive();
     let origin = tracing::info_span!("test-env-origin-empty");

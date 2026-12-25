@@ -29,7 +29,7 @@
 
 Not written yet (covered only by the concordium batch stack run):
 
-- Unit tests for `attestation.rs` itself (its verify paths are exercised by `crates/gait-acp/tests/prompt_provenance.rs`).
+- Unit tests for `attestation.rs` itself (its verify paths are exercised by `crates/gait-acp/tests/process_env/prompt_provenance.rs`).
 - Two gait-acp starts racing on one state dir mint a single identity.
 - An event signed by a device renewed after start verifies after `DirectVerifier::refresh`.
 - Integration tests for the self-identity block (once per session; absent without identity). Only the block builder is unit-tested.
