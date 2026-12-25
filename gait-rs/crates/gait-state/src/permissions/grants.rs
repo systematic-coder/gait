@@ -103,8 +103,10 @@ pub fn overlay_mode_permissions(
 /// Takes the LAST `Permissions` event and the `PermissionsReply` after it
 /// (no reply: everything empty). Items are grouped by id: an id is approved
 /// only if a reply for it says Allow and none says Deny; any Deny makes it
-/// rejected; no reply leaves it in neither list. An id that already has a
-/// `ToolCall` after that `Permissions` is left out (the call already ran).
+/// rejected; no reply leaves it in neither list. If ANY item id of that
+/// `Permissions` (other than `verified_goal`) has a `ToolCall` after it, the
+/// answer is used up: `approved` and `rejected` are both empty. `verifier`
+/// is not affected.
 /// Everything is empty if a `RunComplete`, `RunCancelled` or `RunFailed`
 /// follows the reply. `TurnStart` and user text after the reply change
 /// nothing. The `verified_goal` id never appears in the lists; `verifier`
@@ -192,8 +194,8 @@ pub fn answered_pause(
         }
     }
 
-    // The ask items, in pause order. Skip ids that already have a ToolCall
-    // after the Permissions (the call was already run from an earlier resume).
+    // Item ids that already have a ToolCall after the Permissions (the call
+    // already ran from an earlier resume). Any one of them uses up the answer.
     let mut ran: HashSet<String> = HashSet::new();
     for ev in &evs[ask_idx + 1..] {
         let Some((_, kind)) =
@@ -247,12 +249,17 @@ pub fn answered_pause(
     let Kind::Permissions(ask) = ask_kind else {
         return out;
     };
+    // The answer is used up once ANY item (other than verified_goal) has run.
+    if ask
+        .items
+        .iter()
+        .any(|item| item.id != "verified_goal" && ran.contains(&item.id))
+    {
+        return out;
+    }
     for item in &ask.items {
         if item.id == "verified_goal" {
             continue; // never in the lists
-        }
-        if ran.contains(&item.id) {
-            continue; // the call already ran
         }
         if denied.contains(&item.id) {
             push(&mut out.rejected, item);
@@ -401,7 +408,7 @@ mod answered_pause_tests {
     }
 
     #[test]
-    fn answered_pause_skips_calls_already_run() {
+    fn answered_pause_is_used_up_once_one_of_its_calls_ran() {
         let mut bodies = base_log();
         bodies.push(events::tool_call(
             "tc1".into(),
@@ -410,9 +417,8 @@ mod answered_pause_tests {
         ));
         let evs = mint_events(bodies);
         let a = answered(&evs);
-        assert!(a.approved.is_empty(), "tc1 already ran");
-        assert_eq!(a.rejected.len(), 1);
-        assert_eq!(a.rejected[0].0, "tc2");
+        assert!(a.approved.is_empty(), "answer used up once one call ran");
+        assert!(a.rejected.is_empty(), "answer used up once one call ran");
     }
 
     #[test]
