@@ -147,6 +147,11 @@ pub(crate) fn body_stream(
                     if let Some(reason) = delta.stop_reason.as_deref() {
                         call.finish_reason(reason);
                         call.answered();
+                        if reason == "max_tokens" {
+                            // A reply cut at the token limit is not complete;
+                            // mark it before the usage arm may `continue`.
+                            yield StreamChunk::CutOff;
+                        }
                     }
                     let Some(u) = usage else { continue };
                     span_usage.cached = span_usage.cached.max(u.cache_read_input_tokens.unwrap_or(0));
@@ -241,6 +246,42 @@ mod tests {
             ),
             (10, 7, 900, 50)
         );
+    }
+
+    #[tokio::test]
+    async fn a_message_stopped_at_max_tokens_is_marked_cut_off() {
+        for reason in ["max_tokens", "end_turn"] {
+            let events = futures_util::stream::iter(vec![
+                ev(
+                    "message_start",
+                    serde_json::json!({"type":"message_start","message":{"usage":{"input_tokens": 10}}}),
+                ),
+                ev(
+                    "message_delta",
+                    serde_json::json!({"type":"message_delta","delta":{"stop_reason": reason},"usage":{"output_tokens": 7}}),
+                ),
+                ev("message_stop", serde_json::json!({"type":"message_stop"})),
+            ]);
+            let stream = body_stream(
+                events,
+                crate::telemetry::ModelCall::begin(&Default::default()),
+            );
+            tokio::pin!(stream);
+            let mut order = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                match chunk.expect("chunk") {
+                    StreamChunk::CutOff => order.push("cut"),
+                    StreamChunk::Done => order.push("done"),
+                    _ => {}
+                }
+            }
+            let expected: &[&str] = if reason == "max_tokens" {
+                &["cut", "done"]
+            } else {
+                &["done"]
+            };
+            assert_eq!(order, expected, "stop_reason {reason}");
+        }
     }
 
     /// The text of the error that ends a stream of these events.
