@@ -3175,13 +3175,31 @@ mod tests {
         )
         .unwrap();
         let scope = hand.requested.unwrap();
-        let granted_str = granted.to_string_lossy().into_owned();
+        // The unlock is seeded for the directory `outside.path()`; assert on
+        // that seeded path (and its canonical form), plus a prefix match so a
+        // scope entry anywhere under it also fails the test. Asserting only on
+        // `granted` would pass even without the HOOK_TOOL exclusion, since the
+        // grant would then hold the directory path, not the file path.
+        let granted_str = outside.path().to_string_lossy().into_owned();
+        let canonical_str = granted
+            .canonicalize()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         assert!(
-            !scope.writable.contains(&granted_str),
+            !scope
+                .writable
+                .iter()
+                .any(|p| p == &granted_str || p == &canonical_str || p.starts_with(&granted_str)),
             "the hook scope must not carry the unlock grant: {scope:?}"
         );
         assert!(
-            !scope.readable.contains(&granted_str),
+            !scope
+                .readable
+                .iter()
+                .any(|p| p == &granted_str || p == &canonical_str || p.starts_with(&granted_str)),
             "the hook scope must not carry the unlock grant: {scope:?}"
         );
     }
