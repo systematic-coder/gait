@@ -606,6 +606,7 @@ fn build_config_tool(
                     .run(CommandRequest {
                         cmd,
                         dir,
+                        kind: gait_state::command_runner::CommandKind::ConfigTool,
                         env: std::collections::HashMap::new(),
                     })
                     .await

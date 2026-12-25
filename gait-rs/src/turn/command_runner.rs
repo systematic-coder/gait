@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 
+use gait_state::command_runner::CommandKind;
 use gait_state::command_runner::{CommandDir, CommandOutput, CommandRequest, CommandRunner};
 
 pub(crate) struct LocalCommandRunner {
@@ -58,7 +59,10 @@ impl CommandRunner for RelayCommandRunner {
         let signal = gait_proto::gait::sandbox::v1::Signal {
             corr_id: self.writer.alloc_corr_id(),
             body: Some(signal::Body::Impulse(Impulse {
-                tool: crate::tools::command::COMMAND_TOOL.to_string(),
+                tool: match request.kind {
+                    CommandKind::Hook => crate::tools::command::HOOK_TOOL.to_string(),
+                    CommandKind::ConfigTool => crate::tools::command::COMMAND_TOOL.to_string(),
+                },
                 args: Some(args),
                 requested: None,
                 prefetch: None,
@@ -230,6 +234,7 @@ mod tests {
             .run(CommandRequest {
                 cmd: "echo hi".into(),
                 dir: CommandDir::Codebase,
+                kind: CommandKind::ConfigTool,
                 env: HashMap::new(),
             })
             .await
@@ -237,6 +242,88 @@ mod tests {
         assert_eq!(output.exit_code, 0);
         assert_eq!(output.stdout, "hi");
         assert_eq!(output.stderr, "");
+    }
+
+    #[tokio::test]
+    async fn relay_runner_sends_a_hook_under_the_hook_name() {
+        use crate::turn::nerve;
+        use gait_proto::gait::sandbox::v1::signal;
+
+        let (brain_read, spine_write_half) = tokio::io::duplex(4096);
+        let (spine_read_half, brain_write) = tokio::io::duplex(4096);
+        let (writer, _handle) = nerve::start_nerve(brain_read, brain_write);
+
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let sig = nerve::read_signal(&mut r).await.unwrap();
+            let Some(signal::Body::Impulse(impulse)) = sig.body.as_ref() else {
+                panic!("expected Impulse request");
+            };
+            assert_eq!(impulse.tool, crate::tools::command::HOOK_TOOL);
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(
+                    gait_proto::gait::sandbox::v1::Feedback {
+                        result: Some(pbjson_types::Value {
+                            kind: Some(pbjson_types::value::Kind::StructValue(
+                                pbjson_types::Struct {
+                                    fields: [
+                                        (
+                                            "exit_code".to_string(),
+                                            pbjson_types::Value {
+                                                kind: Some(pbjson_types::value::Kind::NumberValue(
+                                                    0.0,
+                                                )),
+                                            },
+                                        ),
+                                        (
+                                            "stdout".to_string(),
+                                            pbjson_types::Value {
+                                                kind: Some(pbjson_types::value::Kind::StringValue(
+                                                    String::new(),
+                                                )),
+                                            },
+                                        ),
+                                        (
+                                            "stderr".to_string(),
+                                            pbjson_types::Value {
+                                                kind: Some(pbjson_types::value::Kind::StringValue(
+                                                    String::new(),
+                                                )),
+                                            },
+                                        ),
+                                    ]
+                                    .into_iter()
+                                    .collect(),
+                                },
+                            )),
+                        }),
+                        events: vec![],
+                        denied: None,
+                        final_content: None,
+                        whitelist_match_items: vec![],
+                        sandbox_denied: None,
+                        is_error: None,
+                    },
+                )),
+            };
+            nerve::write_signal(&mut w, &canned).await.unwrap();
+        });
+
+        let runner = RelayCommandRunner { writer };
+        let mut env = HashMap::new();
+        env.insert("GAIT_EVENT".to_string(), "pre_turn".to_string());
+        let output = runner
+            .run(CommandRequest {
+                cmd: "echo hi".into(),
+                dir: CommandDir::Codebase,
+                kind: CommandKind::Hook,
+                env,
+            })
+            .await
+            .unwrap();
+        assert_eq!(output.exit_code, 0);
     }
 
     #[tokio::test]
@@ -276,6 +363,7 @@ mod tests {
             .run(CommandRequest {
                 cmd: "echo hi".into(),
                 dir: CommandDir::Codebase,
+                kind: CommandKind::ConfigTool,
                 env: HashMap::new(),
             })
             .await
@@ -305,6 +393,7 @@ mod tests {
             .run(CommandRequest {
                 cmd: "env".into(),
                 dir: CommandDir::Workspace,
+                kind: CommandKind::ConfigTool,
                 env: HashMap::new(),
             })
             .await

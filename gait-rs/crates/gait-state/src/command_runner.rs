@@ -9,11 +9,20 @@ pub enum CommandDir {
     Workspace,
 }
 
+/// Whether the request is a config tool or a hook (which travels under the
+/// reserved `__hook` name and keeps only allowlisted `GAIT_*` variables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandKind {
+    ConfigTool,
+    Hook,
+}
+
 /// One configured command to run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandRequest {
     pub cmd: String,
     pub dir: CommandDir,
+    pub kind: CommandKind,
     pub env: HashMap<String, String>,
 }
 

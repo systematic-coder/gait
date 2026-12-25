@@ -10,7 +10,7 @@ use crate::proto::gait::sandbox::v1::{
     OutputCaptureMode as ProtoOutputCaptureMode, Scope,
 };
 use crate::sandbox::{NetworkPolicy, SandboxScope};
-use crate::tools::command::COMMAND_TOOL;
+use crate::tools::command::{COMMAND_TOOL, HOOK_TOOL};
 use crate::types::OutputCaptureMode;
 
 use super::{detached, error_feedback};
@@ -407,7 +407,8 @@ pub async fn run_tool_as_spine(
     let jail = jail_raw.canonicalize().unwrap_or_else(|_| jail_raw.clone());
 
     let mut whitelist_hit = None;
-    let shell_like = impulse.tool == "shell" || impulse.tool == COMMAND_TOOL;
+    let shell_like =
+        impulse.tool == "shell" || impulse.tool == COMMAND_TOOL || impulse.tool == HOOK_TOOL;
     let scope_result = if shell_like {
         let cmd = impulse
             .args
@@ -832,7 +833,7 @@ pub async fn run_tool_as_spine(
     let mut feedback = match HandResponse::decode(out.stdout.as_slice()) {
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Feedback(f)),
-        }) if impulse.tool == COMMAND_TOOL => {
+        }) if impulse.tool == COMMAND_TOOL || impulse.tool == HOOK_TOOL => {
             if let Err(e) = std::fs::remove_file(capture.path()) {
                 crate::err_line!(
                     "failed to remove command capture {}: {e}",
@@ -2937,5 +2938,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A hook impulse is scoped like `shell`: it gets the whitelist patterns
+    /// and a wide scope, exactly like a config command does.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn hook_impulse_gets_the_shell_scope_and_whitelist() {
+        let cfg: crate::config::SandboxConfig = serde_json::from_value(serde_json::json!({
+            "shell_whitelist": [{"pattern": "echo *", "grants": ["unsandbox"]}]
+        }))
+        .unwrap();
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let canonical = ws.path().canonicalize().unwrap();
+
+        let impulse = Impulse {
+            tool: crate::tools::command::HOOK_TOOL.into(),
+            args: Some(
+                serde_json::from_value(serde_json::json!({
+                    "cmd": "echo a", "cwd": "codebase", "env": {}
+                }))
+                .unwrap(),
+            ),
+            requested: None,
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+            output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                as i32,
+        };
+        // The fake exe sends no reply: the Feedback is an error, ignored here.
+        let _ = run_tool_as_spine(
+            impulse,
+            &cfg,
+            ws.path(),
+            ws.path(),
+            session,
+            true,
+            &exe,
+            crate::process::establish(None),
+            None,
+        )
+        .await;
+
+        let argv = std::fs::read_to_string(bin.path().join("hand.argv")).unwrap();
+        let sealed = argv.lines().skip_while(|l| *l != "--seal").nth(1) == Some("true");
+        assert!(!sealed, "{argv}");
+        let hand = Impulse::decode(
+            std::fs::read(bin.path().join("hand.impulse"))
+                .unwrap()
+                .as_slice(),
+        )
+        .unwrap();
+        assert_eq!(hand.shell_whitelist_patterns, ["echo *"]);
+        let scope = hand.requested.unwrap();
+        assert!(
+            scope
+                .writable
+                .contains(&canonical.to_string_lossy().into_owned()),
+            "{scope:?}"
+        );
     }
 }

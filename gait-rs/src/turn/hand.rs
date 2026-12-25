@@ -329,11 +329,19 @@ async fn hand_body(config: HandConfig) -> HandEnd {
     let fs_handle = std::sync::Arc::clone(&ctx.fs);
     let supplied_output_mode = ctx.output_capture.mode();
     let mut tools = builtin_tools(ctx, vec![], vec![], vec![], Repos::production());
-    if config.tool == crate::tools::command::COMMAND_TOOL {
+    if config.tool == crate::tools::command::COMMAND_TOOL
+        || config.tool == crate::tools::command::HOOK_TOOL
+    {
         tools.push(std::sync::Arc::new(crate::tools::command::CommandTool {
             codebase: config.codebase.clone(),
             gait_dir: config.gait_dir.clone(),
+            session_id: config.session.clone(),
             command_telemetry: local_config.command_telemetry,
+            name: if config.tool == crate::tools::command::HOOK_TOOL {
+                crate::tools::command::HOOK_TOOL
+            } else {
+                crate::tools::command::COMMAND_TOOL
+            },
         }));
     }
     let tool = match tools.iter().find(|t| t.name() == config.tool) {

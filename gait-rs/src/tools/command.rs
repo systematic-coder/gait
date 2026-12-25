@@ -15,6 +15,10 @@ use crate::types::Tool;
 /// to the model.
 pub(crate) const COMMAND_TOOL: &str = "__command";
 
+/// Reserved: the hand runs a shell hook under this name, with only the
+/// allowlisted `GAIT_*` variables. Never offered to the model.
+pub(crate) const HOOK_TOOL: &str = "__hook";
+
 /// The one builder of a configured command: `crate::tools::shell::model_command(cmd, cwd,
 /// command_telemetry)`, then `.envs(env)`, stdin null, stdout and stderr piped.
 pub(crate) fn configured_command(
@@ -34,7 +38,9 @@ pub(crate) fn configured_command(
 pub(crate) struct CommandTool {
     pub codebase: PathBuf,
     pub gait_dir: PathBuf,
+    pub session_id: String,
     pub command_telemetry: bool,
+    pub name: &'static str,
 }
 
 fn invalid_cwd(other: Option<&str>) -> String {
@@ -44,7 +50,7 @@ fn invalid_cwd(other: Option<&str>) -> String {
 #[async_trait::async_trait]
 impl Tool for CommandTool {
     fn name(&self) -> &str {
-        COMMAND_TOOL
+        self.name
     }
 
     fn description(&self) -> &str {
@@ -66,18 +72,23 @@ impl Tool for CommandTool {
             Some("workspace") => self.gait_dir.clone(),
             other => return Err(ToolError::Execute(invalid_cwd(other))),
         };
-        let env: HashMap<String, String> = match args.get("env") {
+        let mut env: HashMap<String, String> = match args.get("env") {
             None | Some(Value::Null) => HashMap::new(),
             Some(v) => serde_json::from_value(v.clone())
                 .map_err(|err| ToolError::Execute(format!("invalid `env`: {err}")))?,
         };
-        if !env.is_empty() {
+        if self.name == HOOK_TOOL {
+            env.retain(|key, _| gait_state::hook_runner::is_hook_env_key(key));
+            env.insert("GAIT_DIR".into(), self.gait_dir.display().to_string());
+            env.insert("GAIT_CODEBASE".into(), self.codebase.display().to_string());
+            env.insert("GAIT_SESSION_ID".into(), self.session_id.clone());
+        } else if !env.is_empty() {
             return Err(ToolError::Execute(
                 "invalid `env`: a configured command takes no variables".into(),
             ));
         }
 
-        let mut c = configured_command(cmd, &cwd, &HashMap::new(), self.command_telemetry);
+        let mut c = configured_command(cmd, &cwd, &env, self.command_telemetry);
         crate::process::scope::configure_own_group(&mut c);
         let child = c
             .spawn()

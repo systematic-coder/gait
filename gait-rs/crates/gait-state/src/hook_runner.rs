@@ -69,6 +69,32 @@ pub fn build_env(ctx: &HookContext) -> HashMap<String, String> {
     env
 }
 
+/// True only for a key on the exact hook allowlist. A `GAIT_` prefix alone is
+/// not enough: `GAIT_BRAIN_EXE` names the binary run as the brain.
+pub fn is_hook_env_key(key: &str) -> bool {
+    key.starts_with("GAIT_ARG_")
+        || matches!(
+            key,
+            "GAIT_EVENT"
+                | "GAIT_SESSION_ID"
+                | "GAIT_DIR"
+                | "GAIT_CODEBASE"
+                | "GAIT_SYSTEM_PROMPT"
+                | "GAIT_STEP_INDEX"
+                | "GAIT_STEP_COUNT"
+                | "GAIT_MESSAGE_COUNT"
+                | "GAIT_LAST_ROLE"
+                | "GAIT_RESPONSE_TEXT"
+                | "GAIT_TOOL_COUNT"
+                | "GAIT_TOOL_NAMES"
+                | "GAIT_TOOL_NAME"
+                | "GAIT_TOOL_CALL_ID"
+                | "GAIT_TOOL_RESULT"
+                | "GAIT_TURN_OUTCOME"
+                | "GAIT_FINAL_RESPONSE"
+        )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,5 +180,21 @@ mod tests {
             env.get("GAIT_TOOL_NAMES").map(String::as_str),
             Some("bash,read")
         );
+    }
+
+    #[test]
+    fn every_built_env_key_is_a_hook_env_key() {
+        let mut ctx = ctx("pre_tool");
+        ctx.tool_args = serde_json::json!({"file_path": "src/main.rs", "count": 5});
+        let env = build_env(&ctx);
+        assert!(!env.is_empty());
+        for key in env.keys() {
+            assert!(
+                is_hook_env_key(key),
+                "{key} built by build_env is not accepted"
+            );
+        }
+        assert!(!is_hook_env_key("GAIT_BRAIN_EXE"));
+        assert!(!is_hook_env_key("PATH"));
     }
 }
