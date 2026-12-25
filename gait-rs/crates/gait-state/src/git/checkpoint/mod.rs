@@ -212,10 +212,19 @@ fn drop_protected(index: &mut git2::Index, protection: &Protection) -> Vec<Vec<u
         .filter(|entry| protection.is_protected(Path::new(OsStr::from_bytes(&entry.path))))
         .map(|entry| entry.path.clone())
         .collect();
-    for path in &paths {
-        let _ = index.remove_path(Path::new(OsStr::from_bytes(path)));
+    let mut removed = Vec::with_capacity(paths.len());
+    for path in paths {
+        let rel = Path::new(OsStr::from_bytes(&path));
+        if let Err(err) = index.remove_path(rel) {
+            crate::err_line!(
+                "[gait] warning: could not drop protected path {} from the shadow index: {err}",
+                rel.display()
+            );
+        } else {
+            removed.push(path);
+        }
     }
-    paths
+    removed
 }
 
 /// Add `dropped` and every currently ignored path to `info/kept`, writing
@@ -361,7 +370,12 @@ impl CheckpointRepo for GitCheckpointRepo {
             }),
         )?;
         for rel in tracked_paths_to_add(codebase, &protection, &index) {
-            let _ = index.add_path(&rel);
+            if let Err(err) = index.add_path(&rel) {
+                crate::err_line!(
+                    "[gait] warning: could not add tracked path {} to the shadow index: {err}",
+                    rel.display()
+                );
+            }
         }
         let dropped = drop_protected(&mut index, &protection);
         index.write()?;
@@ -470,10 +484,18 @@ impl CheckpointRepo for GitCheckpointRepo {
                         continue;
                     }
                     let abs = codebase.join(rel);
-                    if abs.is_dir() {
-                        let _ = std::fs::remove_dir_all(&abs);
+                    let removed = if abs.is_dir() {
+                        std::fs::remove_dir_all(&abs)
                     } else {
-                        let _ = std::fs::remove_file(&abs);
+                        std::fs::remove_file(&abs)
+                    };
+                    if let Err(err) = removed {
+                        if err.kind() != std::io::ErrorKind::NotFound {
+                            crate::err_line!(
+                                "[gait] warning: could not remove {}: {err}",
+                                abs.display()
+                            );
+                        }
                     }
                 }
             }

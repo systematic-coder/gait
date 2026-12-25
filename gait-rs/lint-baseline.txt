@@ -72,7 +72,6 @@
 2	crates/gait-state/src/auth_store.rs: ratchet.error_to_string: error converted to string
 1	crates/gait-state/src/config_hook.rs: ratchet.dropped_result: result is discarded
 2	crates/gait-state/src/gait_dir.rs: ratchet.error_to_string: error converted to string
-2	crates/gait-state/src/git/checkpoint/mod.rs: ratchet.dropped_result: result is discarded
 1	crates/gait-state/src/git/codebase.rs: ratchet.error_to_string: error converted to string
 5	crates/gait-state/src/git/trace.rs: ratchet.dropped_result: result is discarded
 2	crates/gait-state/src/models.rs: ratchet.dropped_result: result is discarded
