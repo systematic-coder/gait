@@ -71,8 +71,13 @@ impl Tool for CommandTool {
             Some(v) => serde_json::from_value(v.clone())
                 .map_err(|err| ToolError::Execute(format!("invalid `env`: {err}")))?,
         };
+        if !env.is_empty() {
+            return Err(ToolError::Execute(
+                "invalid `env`: a configured command takes no variables".into(),
+            ));
+        }
 
-        let mut c = configured_command(cmd, &cwd, &env, self.command_telemetry);
+        let mut c = configured_command(cmd, &cwd, &HashMap::new(), self.command_telemetry);
         crate::process::scope::configure_own_group(&mut c);
         let child = c
             .spawn()

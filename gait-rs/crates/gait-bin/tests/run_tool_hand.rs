@@ -190,9 +190,9 @@ fn run_tool_command_returns_exit_code_and_output() {
     let dir = tempfile::tempdir().unwrap();
 
     let args_struct: pbjson_types::Struct = serde_json::from_value(serde_json::json!({
-        "cmd": "echo out; printf %s \"$GAIT_EVENT\"; echo err >&2; exit 3",
+        "cmd": "echo out; echo err >&2; exit 3",
         "cwd": "codebase",
-        "env": {"GAIT_EVENT": "pre_tool"}
+        "env": {}
     }))
     .unwrap();
     let dir_str = dir.path().to_string_lossy().into_owned();
@@ -250,13 +250,83 @@ fn run_tool_command_returns_exit_code_and_output() {
         other => panic!("expected exit_code 3, got {other:?}"),
     }
     match object.fields.get("stdout").and_then(|v| v.kind.as_ref()) {
-        Some(pbjson_types::value::Kind::StringValue(s)) => assert_eq!(s, "out\npre_tool"),
-        other => panic!("expected stdout \"out\\npre_tool\", got {other:?}"),
+        Some(pbjson_types::value::Kind::StringValue(s)) => assert_eq!(s, "out\n"),
+        other => panic!("expected stdout \"out\\n\", got {other:?}"),
     }
     match object.fields.get("stderr").and_then(|v| v.kind.as_ref()) {
         Some(pbjson_types::value::Kind::StringValue(s)) => assert_eq!(s, "err\n"),
         other => panic!("expected stderr \"err\\n\", got {other:?}"),
     }
+}
+
+#[test]
+fn run_tool_command_refuses_variables() {
+    let dir = tempfile::tempdir().unwrap();
+
+    let args_struct: pbjson_types::Struct = serde_json::from_value(serde_json::json!({
+        "cmd": "echo ran > marker",
+        "cwd": "codebase",
+        "env": {"LD_PRELOAD": "/x.so"}
+    }))
+    .unwrap();
+    let dir_str = dir.path().to_string_lossy().into_owned();
+    let impulse = Impulse {
+        tool: "__command".into(),
+        args: Some(args_struct),
+        requested: Some(Scope {
+            read_all: true,
+            readable: vec![dir_str.clone()],
+            writable: vec![dir_str.clone()],
+            network: Some(NetworkScope {
+                mode: Mode::Deny as i32,
+                hosts: vec![],
+            }),
+            local_bind: false,
+            read_deny: None,
+            write_deny: None,
+        }),
+        prefetch: None,
+        shell_whitelist_patterns: vec![],
+        output_capture_mode: OutputCaptureMode::Returned as i32,
+        output_presentation: OutputPresentation::Unspecified as i32,
+    };
+
+    let exe = env!("CARGO_BIN_EXE_gait");
+    let mut child = Command::new(exe)
+        .args([
+            "__run-tool",
+            "--gait-dir",
+            dir.path().to_str().unwrap(),
+            "--codebase",
+            dir.path().to_str().unwrap(),
+            "--session",
+            "stest123",
+            "--tool",
+            "__command",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(&impulse.encode_to_vec()).unwrap();
+    drop(stdin);
+
+    let feedback = feedback_from_output(child.wait_with_output().unwrap());
+    let result = feedback.result.expect("Feedback.result must be set");
+    let text = match result.kind {
+        Some(pbjson_types::value::Kind::StringValue(s)) => s,
+        other => panic!("expected StringValue, got {other:?}"),
+    };
+    assert!(
+        text.contains("takes no variables"),
+        "expected env refusal, got: {text:?}"
+    );
+    assert!(
+        !dir.path().join("marker").exists(),
+        "a refused configured command must not run"
+    );
 }
 
 #[test]
