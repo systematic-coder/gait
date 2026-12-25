@@ -384,11 +384,8 @@ impl GrepTool {
             )
             .map_err(|error| crate::tools::ToolError::Internal(error.into()))?,
         };
-        // Start every run from an empty output file: without this, an early
-        // error path (checked below) would append to the capture placeholder.
-        // Later engines truncate again themselves; a timed-out rg's partial
-        // matches are appended to by `grep_error_result` after the truncation
-        // it performs, so they survive.
+        // The capture file starts out holding a placeholder line, and
+        // `grep_error_result` appends, so empty it before any path writes.
         std::fs::File::create(&output_path)
             .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
         let excluded_root =
