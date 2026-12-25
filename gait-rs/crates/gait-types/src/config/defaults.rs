@@ -62,6 +62,7 @@ pub fn default_sandbox() -> SandboxConfig {
         tools: std::collections::HashMap::new(),
         deny: DenyConfig::default(),
         require: false,
+        hooks: Default::default(),
     }
 }
 

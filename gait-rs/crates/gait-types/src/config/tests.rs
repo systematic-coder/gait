@@ -43,6 +43,23 @@ fn sandbox_config_shell_whitelist_defaults_to_empty() {
 }
 
 #[test]
+fn sandbox_hooks_section_parses() {
+    let c: GaitConfig = serde_json::from_str(r#"{"sandbox":{}}"#).unwrap();
+    assert!(!c.sandbox.hooks.unsandboxed);
+    assert_eq!(c.sandbox.hooks.access.reads, None);
+    assert_eq!(c.sandbox.hooks.access.writes, None);
+    assert_eq!(c.sandbox.hooks.access.network, None);
+    assert_eq!(c.sandbox.hooks.access.local_bind, None);
+
+    let c: GaitConfig =
+        serde_json::from_str(r#"{"sandbox":{"hooks":{"unsandboxed":true,"network":true}}}"#)
+            .unwrap();
+    assert!(c.sandbox.hooks.unsandboxed);
+    assert_eq!(c.sandbox.hooks.access.network, Some(true));
+    assert_eq!(c.sandbox.hooks.access.reads, None);
+}
+
+#[test]
 fn sandbox_config_shell_whitelist_deserializes_and_round_trips() {
     let json = r#"{
         "on": true,

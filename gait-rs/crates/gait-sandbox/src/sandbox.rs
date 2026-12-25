@@ -1346,6 +1346,47 @@ mod tests {
     }
 
     #[test]
+    fn hook_access_follows_the_hooks_section() {
+        use gait_types::config::{SandboxConfig, ToolAccessOverride};
+        use gait_types::types::ToolAccess;
+
+        let default_access = ToolAccess {
+            reads: true,
+            writes: true,
+            spawns: true,
+            ..Default::default()
+        };
+        let access = super::ceiling::hook_access(&SandboxConfig::default());
+        assert_eq!(access, default_access);
+
+        let mut cfg = SandboxConfig::default();
+        cfg.hooks.access = ToolAccessOverride {
+            network: Some(true),
+            writes: Some(false),
+            ..Default::default()
+        };
+        let access = super::ceiling::hook_access(&cfg);
+        assert!(access.network);
+        assert!(!access.writes);
+        assert!(access.reads);
+        assert!(access.spawns);
+
+        // The `tools` map is not consulted for hooks.
+        let mut cfg = SandboxConfig::default();
+        cfg.tools.insert(
+            "shell".to_string(),
+            ToolAccessOverride {
+                reads: Some(false),
+                writes: Some(false),
+                network: Some(true),
+                local_bind: Some(true),
+            },
+        );
+        let access = super::ceiling::hook_access(&cfg);
+        assert_eq!(access, default_access);
+    }
+
+    #[test]
     fn bound_request_applies_per_tool_override() {
         use gait_types::config::{NetworkConfig, SandboxConfig, ToolAccessOverride};
         use std::path::Path;
@@ -1976,7 +2017,7 @@ pub mod ceiling {
 
     use super::{DenyPaths, NetworkPolicy, SandboxScope};
     use gait_platform::{NativePlatform, Platform};
-    use gait_types::config::{NetworkConfig, SandboxConfig};
+    use gait_types::config::{NetworkConfig, SandboxConfig, ToolAccessOverride};
     use gait_types::types::ToolAccess;
     use std::path::{Path, PathBuf};
 
@@ -2091,32 +2132,60 @@ pub mod ceiling {
     pub fn apply_tool_override(
         tool_name: &str,
         cfg: &SandboxConfig,
-        mut access: ToolAccess,
+        access: ToolAccess,
         narrow_only: bool,
     ) -> ToolAccess {
         if let Some(o) = cfg.tools.get(tool_name) {
-            if let Some(reads) = o.reads {
-                if !narrow_only || !reads {
-                    access.reads = reads;
-                }
+            return apply_override(o, access, narrow_only);
+        }
+        access
+    }
+
+    /// Apply the four `Option<bool>` override fields of `o` (`reads`, `writes`,
+    /// `network`, `local_bind`; `spawns` has no override and is always
+    /// preserved) on top of `access`. In replace mode (`narrow_only == false`),
+    /// each `Some(v)` sets the field to `v`. In narrow-only mode
+    /// (`narrow_only == true`), only `Some(false)` clears a field; `Some(true)`
+    /// and `None` leave it unchanged, so a tool can never be widened.
+    fn apply_override(
+        o: &ToolAccessOverride,
+        mut access: ToolAccess,
+        narrow_only: bool,
+    ) -> ToolAccess {
+        if let Some(reads) = o.reads {
+            if !narrow_only || !reads {
+                access.reads = reads;
             }
-            if let Some(writes) = o.writes {
-                if !narrow_only || !writes {
-                    access.writes = writes;
-                }
+        }
+        if let Some(writes) = o.writes {
+            if !narrow_only || !writes {
+                access.writes = writes;
             }
-            if let Some(network) = o.network {
-                if !narrow_only || !network {
-                    access.network = network;
-                }
+        }
+        if let Some(network) = o.network {
+            if !narrow_only || !network {
+                access.network = network;
             }
-            if let Some(local_bind) = o.local_bind {
-                if !narrow_only || !local_bind {
-                    access.local_bind = local_bind;
-                }
+        }
+        if let Some(local_bind) = o.local_bind {
+            if !narrow_only || !local_bind {
+                access.local_bind = local_bind;
             }
         }
         access
+    }
+
+    /// The `ToolAccess` hooks run with: reads, writes and spawns, no network,
+    /// then the `sandbox.hooks` access overrides applied in replace mode. The
+    /// `sandbox.tools` map is not consulted — only this section scopes hooks.
+    pub fn hook_access(cfg: &SandboxConfig) -> ToolAccess {
+        let access = ToolAccess {
+            reads: true,
+            writes: true,
+            spawns: true,
+            ..Default::default()
+        };
+        apply_override(&cfg.hooks.access, access, false)
     }
 
     /// Compute the authoritative per-call scope for `tool_name` without trusting

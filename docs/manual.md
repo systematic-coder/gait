@@ -482,6 +482,12 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `sandbox.deny.connect` — Exact socket paths a sealed process may not `connect()` to. Unlike `read`/`write` this list has NO built-in default: absent or empty means nothing is denied, so no existing config changes behaviour. Same path forms as the other deny lists (literal absolute / `~` / `$CODEBASE` paths; no wildcards, no relative entries).
 - `sandbox.deny.read` — Exact files/directories denied within the read scope. This list IS the effective list — no hidden merge with built-in defaults once present in a user's config.
 - `sandbox.deny.write` — Exact files/directories denied within the write scope.
+- `sandbox.hooks` — Sandbox for hooks. Only this section scopes them. Default: codebase read and write, no network.
+- `sandbox.hooks.local_bind` — Override whether this tool may use local bind when set.
+- `sandbox.hooks.network` — Override whether this tool may use the network when set.
+- `sandbox.hooks.reads` — Override whether this tool may read when set.
+- `sandbox.hooks.unsandboxed` — Run hooks without the sandbox. Default: false.
+- `sandbox.hooks.writes` — Override whether this tool may write when set.
 - `sandbox.network` — Network policy applied to sandboxed processes: `false`/`off` disables, `*` allows all, or an array of hostnames.
 - `sandbox.on` — Whether the sandbox is engaged. Default: true (strict).
 - `sandbox.readable` — Paths the sandbox allows reading from.

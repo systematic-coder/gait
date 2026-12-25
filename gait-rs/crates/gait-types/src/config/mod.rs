@@ -214,6 +214,9 @@ pub struct SandboxConfig {
     /// brain's request.
     #[serde(default)]
     pub require: bool,
+    /// Sandbox for hooks. Only this section scopes them. Default: codebase read and write, no network.
+    #[serde(default)]
+    pub hooks: HookSandbox,
 }
 
 /// Enforcement: each entry is an exact file or directory carved out of the
@@ -278,6 +281,17 @@ pub struct ToolAccessOverride {
     pub local_bind: Option<bool>,
 }
 
+/// Sandbox access for hooks.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct HookSandbox {
+    // reads, writes, network, local_bind
+    #[serde(flatten)]
+    pub access: ToolAccessOverride,
+    /// Run hooks without the sandbox. Default: false.
+    #[serde(default)]
+    pub unsandboxed: bool,
+}
+
 fn default_true() -> bool {
     true
 }
@@ -293,6 +307,7 @@ impl Default for SandboxConfig {
             tools: std::collections::HashMap::new(),
             deny: DenyConfig::default(),
             require: false,
+            hooks: Default::default(),
         }
     }
 }
