@@ -10,6 +10,7 @@ mod bad_config;
 mod closed_pipe;
 mod code_mode_failures;
 mod config;
+mod config_command;
 mod config_strict_hand;
 mod detached_hand;
 mod detached_run;
