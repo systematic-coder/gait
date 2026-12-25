@@ -151,7 +151,7 @@ pub fn build_agent_with_slow_handler(
 /// Test-only probe: drives `AcpFsDelegate` from inside a real agent→client
 /// connection. `write: None` performs a delegated read; `write: Some(body)`
 /// performs a delegated write. Mirrors `SlowRequest` (see above): `#[doc(hidden)]
-/// pub` so `tests/fs_delegate.rs` (a separate crate) can construct it.
+/// pub` so `tests/process_env/fs_delegate.rs` (a separate crate) can construct it.
 #[doc(hidden)]
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct FsProbeRequest {
@@ -214,7 +214,7 @@ impl agent_client_protocol::JsonRpcResponse for FsProbeResponse {
 /// `AcpFsDelegate` from the live `cx` and runs one read or write. It spawns (via
 /// `ConnectionTo::spawn`) and responds from the spawned task — a handler that
 /// awaited the client inline would deadlock the dispatch loop (see the finding
-/// documented atop `handlers.rs`). Used only by `tests/fs_delegate.rs`.
+/// documented atop `handlers.rs`). Used only by `tests/process_env/fs_delegate.rs`.
 #[doc(hidden)]
 pub fn build_agent_with_fs_probe(
     map: SessionMap,

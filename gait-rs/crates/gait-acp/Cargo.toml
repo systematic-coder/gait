@@ -60,62 +60,8 @@ tokio = { version = "1", features = ["full"] }
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
+# Separate: these tests set env vars the code only reads from the environment, or capture
+# process-wide telemetry.
 [[test]]
-name = "cancel"
-path = "tests/cancel.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
-[[test]]
-name = "clarify_inform_unlock"
-path = "tests/clarify_inform_unlock.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
-[[test]]
-name = "fs_delegate"
-path = "tests/fs_delegate.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
-[[test]]
-name = "permission"
-path = "tests/permission.rs"
-
-# Separate: sets the process-global env vars GAIT_HOME and GAIT_BRAIN_EXE
-# via set_var.
-[[test]]
-name = "prompt"
-path = "tests/prompt.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
-[[test]]
-name = "prompt_idempotency"
-path = "tests/prompt_idempotency.rs"
-
-# Separate: sets the process-global env vars GAIT_HOME and GAIT_BRAIN_EXE
-# via set_var.
-[[test]]
-name = "prompt_provenance"
-path = "tests/prompt_provenance.rs"
-
-# Separate: sets the process-global env vars GAIT_HOME and GAIT_BRAIN_EXE
-# via set_var.
-[[test]]
-name = "trace"
-path = "tests/trace.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# and sets/removes BAGGAGE via set_var.
-[[test]]
-name = "trace_carrier"
-path = "tests/trace_carrier.rs"
-
-# Separate: sets the process-global env vars GAIT_BRAIN_EXE and GAIT_HOME
-# via set_var.
-[[test]]
-name = "workflow_timeout_reap"
-path = "tests/workflow_timeout_reap.rs"
+name = "process_env"
+path = "tests/process_env/main.rs"

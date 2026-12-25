@@ -5,10 +5,12 @@
 use agent_client_protocol::schema::v1::{NewSessionRequest, PromptRequest};
 use agent_client_protocol::{Client, ConnectTo};
 use gait_acp::session_map::SessionMap;
+use serial_test::serial;
 use std::path::Path;
 
 /// `[1u8][len u32 BE][encoded Signal]` — the Nerve frame the spine reads
-/// (mirrors gait-core's tests/common::frame and gait-acp/tests/prompt.rs's
+/// (mirrors gait-core's tests/common::frame and
+/// gait-acp/tests/process_env/prompt.rs's
 /// copy of the same helper).
 fn frame(sig: &gait_proto::gait::sandbox::v1::Signal) -> Vec<u8> {
     use prost::Message;
@@ -176,6 +178,7 @@ fn make_workspace(root: &Path, name: &str) -> (std::path::PathBuf, std::path::Pa
 }
 
 #[tokio::test]
+#[serial]
 async fn repeated_idempotency_key_is_rejected_not_rerun() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
@@ -238,6 +241,7 @@ async fn repeated_idempotency_key_is_rejected_not_rerun() {
 }
 
 #[tokio::test]
+#[serial]
 async fn distinct_idempotency_keys_both_succeed() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
@@ -295,6 +299,7 @@ async fn distinct_idempotency_keys_both_succeed() {
 /// so the `map` handle kept here observes the exact same state the running
 /// server mutated.
 #[tokio::test]
+#[serial]
 async fn key_rejected_by_a_concurrent_turn_is_not_recorded() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
