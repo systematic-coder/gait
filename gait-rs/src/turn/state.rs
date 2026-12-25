@@ -116,6 +116,11 @@ pub(crate) struct TurnState {
     /// Counter for generating unique attempt IDs for verified_goal events.
     pub verifier_attempt_counter: u32,
 
+    /// The verifier command's pause was approved by the user in the last
+    /// answered Permissions pause. Set in setup; `verify_completion` takes it
+    /// (`std::mem::take`) so the approval covers exactly one verification.
+    pub verifier_approved: bool,
+
     /// Tool-call ids the user approved in the last answered Permissions
     /// pause (task b3). Set once before the step loop, consumed by the
     /// gate in `run_tools` (approved calls run once with a
@@ -231,6 +236,7 @@ impl TurnState {
             entries: Vec::new(),
             verified_goal: caps.verified_goal.clone(),
             verifier_attempt_counter: 0,
+            verifier_approved: false,
             approved_ids: Default::default(),
             rejected_ids: Default::default(),
         }

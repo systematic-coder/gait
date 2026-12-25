@@ -34,7 +34,7 @@
 //! | `Global` | config (`gait.jsonc` `allow[]`)                         | the `seed` passed to [`grants::effective_allow`]              | until removed from config                                      |
 //! | `Mode`   | `modes/<name>/MODE.md` `allow[]`                      | [`grants::overlay_mode_permissions`], applied after `effective_allow` is resolved | while the mode is active / until changed                       |
 //! | `Session`| log (`PermissionsReply` events)                         | `retrace::ActivePermissions` fold (session bucket)            | the current session                                            |
-//! | `Once`   | log (`PermissionsReply` events)                         | the resume path runs the approved call directly from the reply; the `verified_goal` verifier consults the reply items at its dispatch site (`grants::verifier_once_allow`) | the single call it was asked about |
+//! | `Once`   | log (`PermissionsReply` events)                         | the resume path runs the approved call once, directly from the reply; an approved `verified_goal` verifier command runs once (`verifier_approved` in turn state) | the single call it was asked about; it grants nothing else |
 //!
 //! Session-scoped `Deny` forward-revokes a prior session-granted allow via the
 //! `retrace::ActivePermissions` fold, AND adds the pattern to the fold's

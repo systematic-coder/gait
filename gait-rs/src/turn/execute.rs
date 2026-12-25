@@ -880,7 +880,9 @@ pub(crate) async fn verify_completion(
         }
     }
 
-    // Step 3: Run verifier if configured
+    // Step 3: Run verifier if configured. A once approval of the verifier
+    // pause covers exactly this verification.
+    let verifier_approved = std::mem::take(&mut state.verifier_approved);
     if let Some(ref verified_goal) = state.verified_goal {
         // Increment attempt counter and generate attempt ID
         state.verifier_attempt_counter += 1;
@@ -922,6 +924,7 @@ pub(crate) async fn verify_completion(
                 env.classifier,
                 env.classify_policy,
                 &mut state.classify_denial_streak,
+                verifier_approved,
             )
             .await
             {
@@ -1450,6 +1453,7 @@ mod classify_gate_tests {
             entries: Vec::new(),
             verified_goal: None,
             verifier_attempt_counter: 0,
+            verifier_approved: false,
             approved_ids: Default::default(),
             rejected_ids: Default::default(),
         }

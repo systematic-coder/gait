@@ -3926,3 +3926,209 @@ async fn approved_call_still_obeys_the_deny_list() {
         results[0]
     );
 }
+
+/// Reply item for a once-scope Allow (the user approved this one pause only).
+fn once_allow_for(id: &str) -> pb::PermissionsReplyItem {
+    pb::PermissionsReplyItem {
+        id: id.into(),
+        decision: pb::Decision::Allow as i32,
+        text: None,
+        scope: pb::Scope::Once as i32,
+    }
+}
+
+/// The `verified_goal` ask the verifier pause writes for `cmd`.
+fn verifier_ask_for(cmd: &str) -> pb::PermissionItem {
+    ask_item_for(
+        "verified_goal",
+        "shell",
+        serde_json::json!({ "cmd": cmd, "reason": "[verified_goal verifier]" }),
+    )
+}
+
+/// Status strings of the `verified_goal` events, in log order.
+fn verifier_statuses(events: &[Event]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| match event_kind(e) {
+            Some(payload::Kind::Raw(raw)) if raw.r#type == "verified_goal" => raw
+                .payload
+                .as_ref()
+                .and_then(|p| p.fields.get("status"))
+                .and_then(|v| match &v.kind {
+                    Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.clone()),
+                    _ => None,
+                }),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A once-approved verifier command runs for the verification it was approved
+/// for: the completion passes and the turn is Done.
+#[tokio::test]
+async fn once_approved_verifier_runs() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb4-verifier-01";
+    let cmd = "touch verified-b4.txt".to_string();
+
+    let item = verifier_ask_for(&cmd);
+    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+
+    let (provider, _captured) = make_mock_provider(vec![vec![
+        StreamChunk::Text("Task done".into()),
+        StreamChunk::Done,
+    ]]);
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![shell.arced()],
+        vec![],
+        vec![],
+        Some(cmd),
+        None,
+    );
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Done { .. }), "got {result:?}");
+    assert!(ws.path().join("verified-b4.txt").exists());
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    assert_eq!(
+        verifier_statuses(&events).last().map(String::as_str),
+        Some("passed")
+    );
+}
+
+/// The once approval covers one verification only: when the approved command
+/// fails, the model's next completion asks again instead of running it.
+#[tokio::test]
+async fn once_approval_does_not_cover_the_next_verification() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb4-verifier-02";
+    // One simple command (a `;` list would split into two gate items with the
+    // same id): the script records each run and fails.
+    let script = ws.path().join("verifier-b4.sh");
+    std::fs::write(
+        &script,
+        "#!/bin/bash\necho ran >> verifier-runs-b4.txt\nexit 1\n",
+    )
+    .unwrap();
+    let cmd = format!("bash {}", script.display());
+
+    let item = verifier_ask_for(&cmd);
+    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+
+    // Two completions: the first is verified (and fails), the second must pause.
+    let (provider, _captured) = make_mock_provider(vec![
+        vec![StreamChunk::Text("Task done".into()), StreamChunk::Done],
+        vec![
+            StreamChunk::Text("Task done again".into()),
+            StreamChunk::Done,
+        ],
+    ]);
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![shell.arced()],
+        vec![],
+        vec![],
+        Some(cmd),
+        None,
+    );
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Permissions), "got {result:?}");
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    // Ran exactly once: the approved verification.
+    let runs = std::fs::read_to_string(ws.path().join("verifier-runs-b4.txt")).unwrap();
+    assert_eq!(runs.lines().count(), 1, "got {runs:?}");
+    let statuses = verifier_statuses(&events);
+    assert_eq!(statuses.first().map(String::as_str), Some("failed"));
+    assert_eq!(statuses.last().map(String::as_str), Some("pending"));
+}
+
+/// The approved verifier command is not granted to the model: a model shell
+/// call with exactly that command still pauses for approval.
+#[tokio::test]
+async fn once_approved_verifier_is_not_allowed_to_the_model() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "sb4-verifier-03";
+    let cmd = "touch verified-model-b4.txt".to_string();
+
+    let item = verifier_ask_for(&cmd);
+    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+
+    let provider = single_call_then_done(
+        "tc-b4-1",
+        "shell",
+        serde_json::json!({ "cmd": cmd, "reason": "b4" }),
+        "done-1",
+    );
+    let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+    ));
+    let caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![shell.arced(), StructuredDoneTool::new().arced()],
+        vec![],
+        vec![],
+        Some(cmd),
+        None,
+    );
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Permissions), "got {result:?}");
+    assert!(!ws.path().join("verified-model-b4.txt").exists());
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    let asked_model_call = events.iter().any(|e| match event_kind(e) {
+        Some(payload::Kind::Permissions(p)) => p.items.iter().any(|i| i.id == "tc-b4-1"),
+        _ => false,
+    });
+    assert!(
+        asked_model_call,
+        "the model's identical shell call must pause"
+    );
+}

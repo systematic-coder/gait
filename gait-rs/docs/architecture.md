@@ -442,7 +442,7 @@ to that baseline **positionally** (where the event sits in the stream — `throu
 | **ActiveMessages** | `Vec<Message>` (the transcript) | UserTurn, AssistantText, ToolCall, ToolResult, Clarify/Inform, Error | Consecutive ToolCalls coalesce into one assistant msg; Permissions excluded (audit only) |
 | **ActiveAgent** | instructions, tools/skills/mcp/plugins sets, deny | Toggle (OR-Set) | Seeded from config; `Agent` event is its checkpoint |
 | **ActiveInference** | named inference selection | Inference (LWW) | Seeded from config; independent of agent checkpoints |
-| **ActivePermissions** | `{ session: Set }` | PermissionsReply (session allow inserts, session deny removes) | Effective allow = session; a `Once`-scope Allow approves only the call it was asked about (resume runs it directly; the `verified_goal` verifier consults the reply items at its dispatch site) |
+| **ActivePermissions** | `{ session: Set }` | PermissionsReply (session allow inserts, session deny removes) | Effective allow = session; a `Once`-scope Allow runs the approved call once and grants nothing else (resume runs it directly; an approved `verified_goal` verifier command runs once) |
 | **ActiveCwd** | `PathBuf` | Cwd (LWW) | Seeded to codebase root |
 | **LwwAgent** | `Option<Agent>` | Agent (LWW) | Internal drift-guard for run_turn |
 

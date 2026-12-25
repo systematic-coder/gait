@@ -259,8 +259,8 @@ pub(crate) fn init(
     // session grants, folded mutation-aware from the full session via the
     // ActivePermissions projection. Approvals live in the Log as
     // PermissionsReply events; a Once-scope Allow approves only the call it was
-    // asked about (resume runs it directly; see grants::verifier_once_allow for
-    // the verifier exception), so it grants nothing here.
+    // asked about (resume runs it directly; a once-approved verifier command is
+    // run once via `state.verifier_approved`), so it grants nothing here.
     let (effective_allow, deny, classify_policy): (
         Vec<String>,
         Vec<String>,
@@ -270,14 +270,10 @@ pub(crate) fn init(
         let mut muts = retrace::active_mutations(&evs);
         retrace::apply_cascade(&mut muts, &evs);
         let seed: std::collections::HashSet<String> = allow.iter().cloned().collect();
-        let mut ea = crate::permissions::grants::effective_allow(seed, &evs, &muts);
-        // The pending verifier attempt's own Once-scope approval covers the
-        // next verify_completion dispatch (and only that one).
-        for pat in crate::permissions::grants::verifier_once_allow(&evs, &muts) {
-            if !ea.contains(&pat) {
-                ea.push(pat);
-            }
-        }
+        let ea = crate::permissions::grants::effective_allow(seed, &evs, &muts);
+        // The verifier's once approval covers one verify_completion dispatch;
+        // the flag is consumed there (see `verify_completion`).
+        state.verifier_approved = crate::permissions::grants::answered_pause(&evs, &muts).verifier;
         // Session-scoped Rejects (mirrors session-scoped Allows above): union
         // them into `deny` so a repeat of an identical, already-rejected
         // request short-circuits at the gate's deny tier instead of asking

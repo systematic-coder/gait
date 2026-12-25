@@ -564,6 +564,7 @@ pub(super) async fn dispatch_verifier(
     classifier: &dyn super::execute::Classifier,
     classify_policy: Option<&pb::ClassifyPolicy>,
     classify_denial_streak: &mut u32,
+    verifier_approved: bool,
 ) -> anyhow::Result<VerifierDispatchOutcome> {
     use crate::permissions::gate::{classify as gate_classify, GateDecision};
 
@@ -605,6 +606,9 @@ pub(super) async fn dispatch_verifier(
         }
         GateDecision::Allow { .. } => {
             // Allowed to proceed; execute through Synapse
+        }
+        GateDecision::Gate { .. } if verifier_approved => {
+            // The user approved this verifier pause: run it once.
         }
         GateDecision::Gate { items } => {
             // Consult the risk classifier; approve, deny, or leave pending.
@@ -1763,6 +1767,7 @@ mod synapse_routing_tests {
             &super::super::execute::DisabledClassifier,
             None,
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
@@ -1807,6 +1812,7 @@ mod synapse_routing_tests {
             &super::super::execute::DisabledClassifier,
             None,
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
@@ -1907,6 +1913,7 @@ mod synapse_routing_tests {
             &classifier,
             Some(&policy),
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
@@ -1958,6 +1965,7 @@ mod synapse_routing_tests {
             &classifier,
             Some(&policy),
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
@@ -2033,6 +2041,7 @@ mod synapse_routing_tests {
             &super::super::execute::DisabledClassifier,
             None,
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
@@ -2095,6 +2104,7 @@ mod synapse_routing_tests {
             &super::super::execute::DisabledClassifier,
             None,
             &mut 0u32,
+            false,
         )
         .await
         .unwrap();
