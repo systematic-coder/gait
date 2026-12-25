@@ -2681,6 +2681,7 @@ async fn session_shell_output_is_readable_after_the_hand_exits() {
                 as i32,
         },
         &crate::config::SandboxConfig::default(),
+        &[],
         gait_dir.path(),
         codebase.path(),
         session_id,
@@ -2752,6 +2753,7 @@ async fn session_shell_output_is_readable_after_the_hand_exits() {
                 as i32,
         },
         &crate::config::SandboxConfig::default(),
+        &[],
         gait_dir.path(),
         codebase.path(),
         session_id,
@@ -2842,6 +2844,7 @@ async fn delegated_read_serves_buffer_not_disk() {
     let feedback = crate::turn::spine::run_tool_as_spine(
         impulse,
         &crate::config::SandboxConfig::default(),
+        &[],
         ws.path(),
         ws.path(),
         "sess-deleg-01",
@@ -2929,6 +2932,7 @@ async fn shell_command_matching_whitelist_carries_match_items_in_feedback() {
     let feedback = crate::turn::spine::run_tool_as_spine(
         impulse,
         &sandbox_cfg,
+        &[],
         ws.path(),
         ws.path(),
         "sess-whitelist-01",
@@ -3010,6 +3014,7 @@ async fn shell_command_not_matching_whitelist_carries_no_match_items() {
     let feedback = crate::turn::spine::run_tool_as_spine(
         impulse,
         &sandbox_cfg,
+        &[],
         ws.path(),
         ws.path(),
         "sess-whitelist-02",

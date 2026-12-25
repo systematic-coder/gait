@@ -79,6 +79,7 @@ async fn setup(
             let feedback = crate::turn::spine::run_tool_as_spine(
                 impulse,
                 &crate::config::SandboxConfig::default(),
+                &[],
                 &gait_dir,
                 &codebase,
                 SESSION,

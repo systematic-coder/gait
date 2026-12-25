@@ -350,6 +350,7 @@ fn failed_hand_feedback(
 pub async fn run_tool_as_spine(
     impulse: Impulse,
     sandbox_cfg: &SandboxConfig,
+    hooks: &[crate::config::HookDef],
     gait_dir: &Path,
     codebase: &Path,
     session_id: &str,
@@ -409,7 +410,28 @@ pub async fn run_tool_as_spine(
     let mut whitelist_hit = None;
     let shell_like =
         impulse.tool == "shell" || impulse.tool == COMMAND_TOOL || impulse.tool == HOOK_TOOL;
-    let scope_result = if shell_like {
+    let scope_result = if impulse.tool == HOOK_TOOL {
+        // A hook is scoped by `sandbox.hooks` alone — never by the shell
+        // whitelist (no whitelist hit, no unix connect). It runs unsealed only
+        // when the user opted in and the command is one of the configured
+        // hooks verbatim; any other command stays sealed.
+        let cmd = impulse
+            .args
+            .as_ref()
+            .and_then(|s| s.fields.get("cmd"))
+            .and_then(|v| match &v.kind {
+                Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+                _ => None,
+            })
+            .unwrap_or("");
+        sandbox_free = sandbox_cfg.hooks.unsandboxed && hooks.iter().any(|h| h.run == cmd);
+        crate::sandbox::ceiling::compute_scope(
+            crate::sandbox::ceiling::hook_access(sandbox_cfg),
+            sandbox_cfg,
+            codebase,
+            &jail,
+        )
+    } else if shell_like {
         let cmd = impulse
             .args
             .as_ref()
@@ -504,7 +526,7 @@ pub async fn run_tool_as_spine(
     // Existing semantics: once grants are cleared at `RunComplete`, which is
     // written only when the run is Done, so a once grant survives a pause and
     // lasts for all retries in the run; session grants persist.
-    if shell_like && sandbox_on {
+    if shell_like && sandbox_on && impulse.tool != HOOK_TOOL {
         let events =
             crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))
                 .unwrap_or_default();
@@ -611,7 +633,7 @@ pub async fn run_tool_as_spine(
         None
     };
 
-    let shell_whitelist_patterns = if shell_like {
+    let shell_whitelist_patterns = if shell_like && impulse.tool != HOOK_TOOL {
         sandbox_cfg
             .shell_whitelist
             .iter()
@@ -1585,6 +1607,7 @@ mod tests {
         run_tool_as_spine(
             impulse,
             sandbox_cfg,
+            &[],
             ws,
             ws,
             session,
@@ -1809,6 +1832,7 @@ mod tests {
         let feedback = run_tool_as_spine(
             impulse,
             &crate::config::SandboxConfig::default(),
+            &[],
             ws.path(),
             ws.path(),
             "sess-escape-01",
@@ -1908,6 +1932,7 @@ mod tests {
             let feedback = run_tool_as_spine(
                 impulse,
                 &crate::config::SandboxConfig::default(),
+                &[],
                 ws,
                 ws,
                 session,
@@ -2132,6 +2157,7 @@ mod tests {
         let feedback = run_tool_as_spine(
             impulse,
             &crate::config::SandboxConfig::default(),
+            &[],
             ws,
             ws,
             session,
@@ -2190,6 +2216,7 @@ mod tests {
         let feedback = run_tool_as_spine(
             impulse,
             &SandboxConfig::default(),
+            &[],
             ws.path(),
             ws.path(),
             "s",
@@ -2262,6 +2289,7 @@ mod tests {
             let feedback = run_tool_as_spine(
                 impulse,
                 &crate::config::SandboxConfig::default(),
+                &[],
                 ws,
                 ws,
                 session,
@@ -2390,6 +2418,7 @@ mod tests {
             let feedback = run_tool_as_spine(
                 impulse,
                 &crate::config::SandboxConfig::default(),
+                &[],
                 ws,
                 ws,
                 session,
@@ -2681,6 +2710,7 @@ mod tests {
         run_tool_as_spine(
             impulse,
             cfg,
+            &[],
             ws,
             ws,
             session,
@@ -2908,6 +2938,7 @@ mod tests {
             let _ = run_tool_as_spine(
                 impulse,
                 &cfg,
+                &[],
                 ws.path(),
                 ws.path(),
                 session,
@@ -2940,13 +2971,12 @@ mod tests {
         }
     }
 
-    /// A hook impulse is scoped like `shell`: it gets the whitelist patterns
-    /// and a wide scope, exactly like a config command does.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn hook_impulse_gets_the_shell_scope_and_whitelist() {
+    async fn hook_impulse_is_scoped_by_the_hooks_section_not_the_whitelist() {
         let cfg: crate::config::SandboxConfig = serde_json::from_value(serde_json::json!({
-            "shell_whitelist": [{"pattern": "echo *", "grants": ["unsandbox"]}]
+            "shell_whitelist": [{"pattern": "echo *", "grants": ["unsandbox"]}],
+            "hooks": {"writes": false}
         }))
         .unwrap();
         let ws = tempfile::TempDir::new().unwrap();
@@ -2975,6 +3005,7 @@ mod tests {
         let _ = run_tool_as_spine(
             impulse,
             &cfg,
+            &[],
             ws.path(),
             ws.path(),
             session,
@@ -2987,20 +3018,79 @@ mod tests {
 
         let argv = std::fs::read_to_string(bin.path().join("hand.argv")).unwrap();
         let sealed = argv.lines().skip_while(|l| *l != "--seal").nth(1) == Some("true");
-        assert!(!sealed, "{argv}");
+        assert!(sealed, "{argv}");
         let hand = Impulse::decode(
             std::fs::read(bin.path().join("hand.impulse"))
                 .unwrap()
                 .as_slice(),
         )
         .unwrap();
-        assert_eq!(hand.shell_whitelist_patterns, ["echo *"]);
+        assert!(hand.shell_whitelist_patterns.is_empty(), "{hand:?}");
         let scope = hand.requested.unwrap();
         assert!(
-            scope
+            !scope
                 .writable
                 .contains(&canonical.to_string_lossy().into_owned()),
             "{scope:?}"
         );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn unsandboxed_hooks_run_unsealed() {
+        let cfg: crate::config::SandboxConfig =
+            serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
+        let hooks = [crate::config::HookDef {
+            event: "pre_tool".into(),
+            tool: None,
+            run: "echo a".into(),
+        }];
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+
+        let cases = [
+            (crate::tools::command::HOOK_TOOL, "echo a", false),
+            (crate::tools::command::HOOK_TOOL, "echo b", true),
+            (crate::tools::command::HOOK_TOOL, "echo a; echo b", true),
+            (crate::tools::command::COMMAND_TOOL, "echo a", true),
+        ];
+        for (tool, cmd, seal) in cases {
+            let impulse = Impulse {
+                tool: tool.into(),
+                args: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "cmd": cmd, "cwd": "codebase", "env": {}
+                    }))
+                    .unwrap(),
+                ),
+                requested: None,
+                prefetch: None,
+                shell_whitelist_patterns: vec![],
+                output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+                output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                    as i32,
+            };
+            // The fake exe sends no reply: the Feedback is an error, ignored here.
+            let _ = run_tool_as_spine(
+                impulse,
+                &cfg,
+                &hooks,
+                ws.path(),
+                ws.path(),
+                session,
+                true,
+                &exe,
+                crate::process::establish(None),
+                None,
+            )
+            .await;
+
+            let argv = std::fs::read_to_string(bin.path().join("hand.argv")).unwrap();
+            let sealed = argv.lines().skip_while(|l| *l != "--seal").nth(1) == Some("true");
+            assert_eq!(sealed, seal, "{tool} {cmd}: {argv}");
+        }
     }
 }

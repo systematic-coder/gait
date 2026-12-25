@@ -966,6 +966,7 @@ async fn relay_brain_turn_inner(
                         }));
                 } else {
                     let cfg = sandbox_cfg.clone();
+                    let hooks_c = config.hooks.clone();
                     let gd = gait_dir.to_path_buf();
                     let cb = codebase.to_path_buf();
                     let sid = session_id.to_string();
@@ -975,7 +976,7 @@ async fn relay_brain_turn_inner(
                     let span = crate::trace::tool_span(&impulse.tool, session_id, &turn_id);
                     state.inflight.spawn(crate::trace::within(span, async move {
                         let feedback = run_tool_as_spine(
-                            impulse, &cfg, &gd, &cb, &sid, sandbox_on, &exe_c, grp, del,
+                            impulse, &cfg, &hooks_c, &gd, &cb, &sid, sandbox_on, &exe_c, grp, del,
                         )
                         .await;
                         crate::trace::note_tool_outcome(crate::trace::tool_outcome_code(&feedback));
