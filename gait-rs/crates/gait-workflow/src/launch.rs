@@ -275,8 +275,11 @@ pub async fn continue_run(
     force_rerun: Vec<String>,
     env: LaunchEnv<'_, '_>,
 ) -> Result<WorkflowOutcome, LaunchError> {
-    let run_log = crate::run_log::WorkflowRunLog::open(&env.gait_dir.join("workflow-runs"), run_id)
-        .map_err(LaunchError::Failed)?;
+    let run_log = crate::run_log::WorkflowRunLog::open(
+        &env.gait_dir.join(gait_core::workflow_runs::RUNS_DIR),
+        run_id,
+    )
+    .map_err(LaunchError::Failed)?;
     let events = run_log.read_events().map_err(LaunchError::Failed)?;
 
     let start = events.iter().find_map(|e| match &e.kind {

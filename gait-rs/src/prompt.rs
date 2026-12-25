@@ -64,7 +64,12 @@ pub fn compose_system_prompt(
 pub(crate) fn append_workflows_layer(instructions: &mut String, status_block: Option<&str>) {
     if let Some(body) = status_block.map(str::trim).filter(|b| !b.is_empty()) {
         let hash = content_hash_short(body);
-        instructions.push_str(&wrap_layer("workflows", "workflow-runs", &hash, body));
+        instructions.push_str(&wrap_layer(
+            "workflows",
+            crate::workflow_runs::RUNS_DIR,
+            &hash,
+            body,
+        ));
     }
 }
 

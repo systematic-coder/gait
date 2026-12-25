@@ -303,7 +303,7 @@ pub(crate) fn setup_fresh_gait_dir(mock_brain_exe: &Path) -> anyhow::Result<temp
     }
 
     std::fs::create_dir_all(gait_dir.join(".active"))?;
-    std::fs::create_dir_all(gait_dir.join("workflow-runs"))?;
+    std::fs::create_dir_all(gait_dir.join(gait_core::workflow_runs::RUNS_DIR))?;
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#)?;
 
     // Keep credential discovery hermetic. The mock still follows the normal
@@ -355,7 +355,7 @@ pub(crate) fn setup_fresh_gait_dir_and_codebase(
     // `Repos::production().traces.init_workspace()` performs.
     git2::Repository::init(&gait_dir)?;
     std::fs::create_dir_all(gait_dir.join(".active"))?;
-    std::fs::create_dir_all(gait_dir.join("workflow-runs"))?;
+    std::fs::create_dir_all(gait_dir.join(gait_core::workflow_runs::RUNS_DIR))?;
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#)?;
 
     // Keep credential discovery hermetic — same rationale as

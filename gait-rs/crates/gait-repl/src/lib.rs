@@ -45,7 +45,7 @@ pub(crate) fn workflow_status(gait_dir: &Path) -> Option<String> {
     #[cfg(feature = "workflow")]
     {
         Some(gait_workflow::workflow_status_block(
-            &gait_dir.join("workflow-runs"),
+            &gait_dir.join(gait_core::workflow_runs::RUNS_DIR),
         ))
     }
     #[cfg(not(feature = "workflow"))]
