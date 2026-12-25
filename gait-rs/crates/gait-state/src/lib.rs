@@ -20,6 +20,7 @@ pub mod auth_file;
 pub mod auth_store;
 #[cfg(test)]
 mod auth_test_support;
+pub mod command_runner;
 pub mod config_hook;
 pub mod gait_dir;
 pub mod gait_home;

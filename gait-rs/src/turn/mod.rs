@@ -50,6 +50,7 @@ pub(crate) mod block_path;
 pub(crate) mod block_text;
 pub(crate) mod brain;
 pub(crate) mod capabilities;
+pub(crate) mod command_runner;
 mod compaction;
 mod completion_poll;
 mod curate;

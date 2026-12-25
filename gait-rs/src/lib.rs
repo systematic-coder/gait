@@ -27,18 +27,6 @@ pub(crate) const GAIT_TELEMETRY_ENV: [&str; 3] = [
     "OTEL_RESOURCE_ATTRIBUTES",
 ];
 
-/// For a command that inherits the whole environment (a config-defined tool):
-/// whether this variable is taken out. Headers always are, per-signal ones
-/// included.
-pub(crate) fn is_kept_from_commands(key: &str, command_telemetry: bool) -> bool {
-    let exporter = key.starts_with("OTEL_EXPORTER_OTLP_");
-    if command_telemetry {
-        exporter && key.ends_with("_HEADERS")
-    } else {
-        exporter || GAIT_TELEMETRY_ENV.contains(&key)
-    }
-}
-
 /// The environment a command the model starts inherits.
 pub(crate) fn env_passes_to_model_commands(key: &str, command_telemetry: bool) -> bool {
     env_passes_to_children(key) && (command_telemetry || !GAIT_TELEMETRY_ENV.contains(&key))
@@ -79,8 +67,8 @@ pub mod telemetry;
 // path keeps resolving unchanged (the strangler shimper task 6).
 pub use gait_state::inferences;
 pub use gait_state::{
-    agent_frontmatter, auth, config_hook, gait_dir, git, hook_runner, models, models_meta,
-    permissions, proto, registry, session, skills,
+    agent_frontmatter, auth, command_runner, config_hook, gait_dir, git, hook_runner, models,
+    models_meta, permissions, proto, registry, session, skills,
 };
 
 // Shared CLI/REPL input machinery (item 12). The four submodules were

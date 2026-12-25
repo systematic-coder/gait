@@ -410,6 +410,11 @@ pub async fn resolve_profile(
         inference_override,
     );
     let identity = gait_identity::IdentityContext::from_env()?.map(std::sync::Arc::new);
+    let commands = std::sync::Arc::new(crate::turn::command_runner::LocalCommandRunner {
+        codebase: codebase.to_path_buf(),
+        gait_dir: gait_dir.to_path_buf(),
+        command_telemetry: profile.command_telemetry,
+    });
     profile
         .resolve(
             codebase.to_path_buf(),
@@ -418,6 +423,7 @@ pub async fn resolve_profile(
             repos.clone(),
             credential,
             identity,
+            commands,
         )
         .await
 }

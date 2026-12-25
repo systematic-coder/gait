@@ -391,6 +391,7 @@ impl Profile {
         repos: crate::git::Repos,
         credential: Option<gait_auth::ResolvedCredential>,
         identity: Option<std::sync::Arc<gait_identity::IdentityContext>>,
+        commands: std::sync::Arc<dyn gait_state::command_runner::CommandRunner>,
     ) -> anyhow::Result<ResolvedProfile> {
         self.context_policy.validate()?;
         // Told once per session, in the system prompt; absent without identity.
@@ -468,12 +469,7 @@ impl Profile {
                 repos,
             );
             for ct in &self.config_tools {
-                tools.push(build_config_tool(
-                    ct,
-                    &gait_dir,
-                    &codebase_path,
-                    self.command_telemetry,
-                ));
+                tools.push(build_config_tool(ct, commands.clone()));
             }
             if crate::send::offered() {
                 tools.push(std::sync::Arc::new(crate::send::SendMessageTool::new()));
@@ -577,21 +573,18 @@ impl ResolvedProfile {
 }
 
 /// Build an `Arc<dyn Tool>` from a `ConfigTool` (a `gait.jsonc` tool descriptor).
-/// This is the body of the `for ct in &config.tools { ... }` loop formerly in
-/// `bin/gait.rs`, moved verbatim: it constructs a `ToolDef` whose `execute`
-/// shells out the configured command. `gait_dir` / `codebase_path` are the
-/// two possible cwd values for the spawned command.
+/// The command is run through `runner`; the tool itself spawns nothing.
 fn build_config_tool(
     ct: &crate::config::ConfigTool,
-    gait_dir: &std::path::Path,
-    codebase_path: &std::path::Path,
-    command_telemetry: bool,
+    runner: Arc<dyn gait_state::command_runner::CommandRunner>,
 ) -> Arc<dyn crate::types::Tool> {
+    use gait_state::command_runner::{CommandDir, CommandRequest};
+
     let cmd = ct.cmd.clone();
-    let cwd = if ct.cwd == "workspace" {
-        gait_dir.to_path_buf()
+    let dir = if ct.cwd == "workspace" {
+        CommandDir::Workspace
     } else {
-        codebase_path.to_path_buf()
+        CommandDir::Codebase
     };
     let name = ct.name.clone();
     let description = ct.description.clone();
@@ -607,28 +600,20 @@ fn build_config_tool(
         }),
         execute: Box::new(move |_args| {
             let cmd = cmd.clone();
-            let cwd = cwd.clone();
+            let runner = runner.clone();
             Box::pin(async move {
-                let mut command = tokio::process::Command::new("sh");
-                command.arg("-c").arg(&cmd).current_dir(&cwd);
-                for (key, _) in std::env::vars_os() {
-                    if key
-                        .to_str()
-                        .is_some_and(|k| crate::is_kept_from_commands(k, command_telemetry))
-                    {
-                        command.env_remove(&key);
-                    }
-                }
-                let output = command
-                    .output()
+                let output = runner
+                    .run(CommandRequest {
+                        cmd,
+                        dir,
+                        env: std::collections::HashMap::new(),
+                    })
                     .await
-                    .map_err(|e| crate::tools::ToolError::Internal(anyhow::anyhow!("{e}")))?;
-                let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-                let stderr = String::from_utf8_lossy(&output.stderr).to_string();
-                let combined = if stderr.is_empty() {
-                    stdout
+                    .map_err(crate::tools::ToolError::Execute)?;
+                let combined = if output.stderr.is_empty() {
+                    output.stdout
                 } else {
-                    format!("{}\nstderr:\n{}", stdout, stderr)
+                    format!("{}\nstderr:\n{}", output.stdout, output.stderr)
                 };
                 Ok(serde_json::Value::String(combined))
             })
@@ -641,62 +626,59 @@ fn build_config_tool(
 mod tests {
     use super::*;
 
-    /// What a config-defined tool sees of the telemetry variables.
-    async fn config_tool_env(command_telemetry: bool) -> Vec<String> {
-        let keys = [
-            "OTEL_EXPORTER_OTLP_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-            "OTEL_EXPORTER_OTLP_HEADERS",
-            "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
-            "OTEL_RESOURCE_ATTRIBUTES",
-            "CONFIG_TOOL_KEPT",
-        ];
-        for key in keys {
-            std::env::set_var(key, "set");
+    /// A local runner rooted at `dir` for tests that resolve a profile.
+    fn test_runner(dir: &std::path::Path) -> Arc<dyn gait_state::command_runner::CommandRunner> {
+        Arc::new(crate::turn::command_runner::LocalCommandRunner {
+            codebase: dir.to_path_buf(),
+            gait_dir: dir.to_path_buf(),
+            command_telemetry: true,
+        })
+    }
+
+    /// Records the request it is given and answers with a fixed output.
+    struct RecordingRunner {
+        seen: std::sync::Mutex<Vec<gait_state::command_runner::CommandRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl gait_state::command_runner::CommandRunner for RecordingRunner {
+        async fn run(
+            &self,
+            request: gait_state::command_runner::CommandRequest,
+        ) -> Result<gait_state::command_runner::CommandOutput, String> {
+            self.seen.lock().unwrap().push(request);
+            Ok(gait_state::command_runner::CommandOutput {
+                exit_code: 0,
+                stdout: "o".into(),
+                stderr: "e".into(),
+            })
         }
+    }
+
+    #[tokio::test]
+    async fn config_tool_runs_through_the_command_runner() {
+        use gait_state::command_runner::{CommandDir, CommandRunner};
+        let runner = Arc::new(RecordingRunner {
+            seen: std::sync::Mutex::new(vec![]),
+        });
         let ct = crate::config::ConfigTool {
             name: "check".into(),
             description: String::new(),
             cmd: "env".into(),
             cwd: "workspace".into(),
         };
-        let dir = tempfile::TempDir::new().unwrap();
-        let tool = build_config_tool(&ct, dir.path(), dir.path(), command_telemetry);
+        let tool = build_config_tool(&ct, runner.clone());
         let result = tool
             .execute(serde_json::json!({}), &crate::Recorder::detached())
-            .await;
-        for key in keys {
-            std::env::remove_var(key);
-        }
-        let output = result.unwrap().as_str().expect("text").to_string();
-        let mut seen: Vec<String> = output
-            .lines()
-            .filter_map(|line| line.strip_suffix("=set"))
-            .filter(|key| keys.contains(key))
-            .map(str::to_string)
-            .collect();
-        seen.sort();
-        seen
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn config_tool_gets_telemetry_settings_but_never_headers() {
-        assert_eq!(
-            config_tool_env(true).await,
-            [
-                "CONFIG_TOOL_KEPT",
-                "OTEL_EXPORTER_OTLP_ENDPOINT",
-                "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
-                "OTEL_RESOURCE_ATTRIBUTES",
-            ]
-        );
-    }
-
-    #[tokio::test]
-    #[serial_test::serial]
-    async fn config_tool_gets_no_telemetry_settings_when_switched_off() {
-        assert_eq!(config_tool_env(false).await, ["CONFIG_TOOL_KEPT"]);
+            .await
+            .unwrap();
+        assert_eq!(result.as_str(), Some("o\nstderr:\ne"));
+        let seen = runner.seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].cmd, "env");
+        assert_eq!(seen[0].dir, CommandDir::Workspace);
+        assert!(seen[0].env.is_empty());
+        let _: &dyn CommandRunner = runner.as_ref();
     }
 
     #[test]
@@ -775,6 +757,7 @@ mod tests {
                 crate::git::Repos::production(),
                 Some(gait_auth::ResolvedCredential::ApiKey("test-key".into())),
                 None,
+                test_runner(std::path::Path::new(".")),
             )
             .await
             .unwrap();
@@ -909,6 +892,7 @@ mod tests {
                 crate::git::Repos::production(),
                 Some(gait_auth::ResolvedCredential::ApiKey("test-key".into())),
                 None,
+                test_runner(dir.path()),
             )
             .await
             .unwrap();
@@ -1020,6 +1004,7 @@ mod tests {
                 crate::git::Repos::production(),
                 Some(gait_auth::ResolvedCredential::ApiKey("test-key".into())),
                 None,
+                test_runner(std::path::Path::new("/tmp/cb")),
             )
             .await
             .unwrap();

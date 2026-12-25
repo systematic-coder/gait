@@ -626,6 +626,11 @@ impl BrainDriver {
         let profile = self.profile.take().ok_or_else(|| {
             anyhow::anyhow!("BrainDriver::resolve_profile called more than once (single-shot)")
         })?;
+        let commands = std::sync::Arc::new(crate::turn::command_runner::LocalCommandRunner {
+            codebase: self.codebase.clone(),
+            gait_dir: self.gait_dir.clone(),
+            command_telemetry: profile.command_telemetry,
+        });
         // The sealed brain must not touch the identity dir: it is outside the seal's
         // read scope. Verification uses the public-only DirectVerifier snapshot the
         // process entry built before sealing, and sealed spawns/notifies sign in
@@ -638,6 +643,7 @@ impl BrainDriver {
                 self.repos.clone(),
                 self.credential.clone(),
                 None,
+                commands,
             )
             .await
     }
