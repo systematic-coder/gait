@@ -157,8 +157,9 @@ Give exactly one of `argv` (run directly) or `script` (run with `sh -c`). Other 
 must be JSON matching it), `retry`, `onFail`, `hooks`.
 
 The working directory is a private worktree belonging to the run,
-`workflow-runs/<run-id>/worktree`, **not** your codebase. Use `"$CODEBASE"` to work on
-the code.
+`workflow-runs/<run-id>/worktree`, **not** your codebase. It is the gait directory's
+`main` with the files under `sessions/` not written; read session logs through
+`$WORKSPACE/sessions`. Use `"$CODEBASE"` to work on the code.
 
 A non-zero exit status is a result, not a failure: check `exit` yourself.
 

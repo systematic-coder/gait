@@ -324,15 +324,80 @@ impl TraceRepo for GitTraceRepo {
         new_branch: &str,
         worktree_path: &Path,
     ) -> anyhow::Result<()> {
+        // A run worktree is the base branch's tree with the files under
+        // `sessions/` not written: the branch still points at the base commit
+        // and its index holds all of it, with the `sessions/` entries marked
+        // skip-worktree. So a commit made there keeps `sessions/` and merging
+        // it back cannot remove session logs. `git2` has no checkout option
+        // for adding a worktree, so the branch starts at a temporary
+        // parentless commit without `sessions/` (never left on the branch: if
+        // the process dies before the branch is moved, `git merge` refuses
+        // this unrelated history), and is moved back to the base commit once
+        // the index is in place.
         let repo = Repository::open(gait_dir)?;
         let base = repo.find_branch(base_branch, BranchType::Local)?;
         let base_commit = base.into_reference().peel_to_commit()?;
-        let branch = repo.branch(new_branch, &base_commit, false)?;
+        let base_tree = base_commit.tree()?;
+        let wt_name = new_branch.replace('/', "-");
+
+        if base_tree.get_name("sessions").is_none() {
+            let branch = repo.branch(new_branch, &base_commit, false)?;
+            let reference = branch.into_reference();
+            let mut opts = git2::WorktreeAddOptions::new();
+            opts.reference(Some(&reference));
+            repo.worktree(&wt_name, worktree_path, Some(&opts))?;
+            return Ok(());
+        }
+
+        // 1. Same tree without `sessions/`, committed with no parents and no ref.
+        let mut builder = repo.treebuilder(Some(&base_tree))?;
+        builder.remove("sessions")?;
+        let tree_id = builder.write()?;
+        let tree = repo.find_tree(tree_id)?;
+        let sig = repo
+            .signature()
+            .or_else(|_| Signature::now("gait", "gait@localhost"))?;
+        let temp_commit_oid = repo.commit(
+            None,
+            &sig,
+            &sig,
+            &format!("run({}): start without sessions/", new_branch),
+            &tree,
+            &[],
+        )?;
+        drop(tree);
+        let temp_commit = repo.find_commit(temp_commit_oid)?;
+
+        // 2. Branch at the temporary commit, worktree on it: nothing under
+        // `sessions/` is written.
+        let branch = repo.branch(new_branch, &temp_commit, false)?;
         let reference = branch.into_reference();
         let mut opts = git2::WorktreeAddOptions::new();
         opts.reference(Some(&reference));
-        let wt_name = new_branch.replace('/', "-");
         repo.worktree(&wt_name, worktree_path, Some(&opts))?;
+
+        // 3. Index holds all of the base tree; `sessions/` entries are
+        // skip-worktree (bit 14) so git does not report them as deleted.
+        let wt_repo = Repository::open(worktree_path)?;
+        let mut index = wt_repo.index()?;
+        index.read_tree(&base_tree)?;
+        for entry in index.iter().collect::<Vec<_>>() {
+            if entry.path.starts_with(b"sessions/") {
+                let mut entry = entry;
+                entry.flags_extended |= 1 << 14;
+                index.add(&entry)?;
+            }
+        }
+        index.write()?;
+
+        // 4. Move the branch to the base commit — after the index, so the
+        // worktree never looks like it lacks `sessions/`.
+        repo.reference(
+            &format!("refs/heads/{}", new_branch),
+            base_commit.id(),
+            true,
+            "run: sessions/ not checked out",
+        )?;
         Ok(())
     }
 
@@ -830,5 +895,92 @@ mod tests {
 
         git_ws.remove_branch_worktree(ws.path(), &wt_path).unwrap();
         assert!(!wt_path.join(".git").exists());
+    }
+
+    #[test]
+    fn run_worktree_leaves_out_sessions() {
+        fn git(dir: &Path, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(dir)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "git {:?} failed: {}",
+                args,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            String::from_utf8_lossy(&out.stdout).to_string()
+        }
+
+        let ws = TempDir::new().unwrap();
+        let repo = init_repo(ws.path());
+        std::fs::create_dir_all(ws.path().join("sessions/s1")).unwrap();
+        std::fs::write(ws.path().join("sessions/s1/log.jsonl"), "{}\n").unwrap();
+        std::fs::write(ws.path().join("keep.txt"), "keep\n").unwrap();
+        let sig = git2::Signature::now("test", "test@test.com").unwrap();
+        let mut index = repo.index().unwrap();
+        index.add_path(Path::new("sessions/s1/log.jsonl")).unwrap();
+        index.add_path(Path::new("keep.txt")).unwrap();
+        index.write().unwrap();
+        let tree_id = index.write_tree().unwrap();
+        let tree = repo.find_tree(tree_id).unwrap();
+        let parent = repo.head().unwrap().peel_to_commit().unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            "add sessions and keep",
+            &tree,
+            &[&parent],
+        )
+        .unwrap();
+        drop(tree);
+        drop(parent);
+        drop(index);
+
+        let wiki = ws.path().join("branches").join("r1");
+        std::fs::create_dir_all(wiki.parent().unwrap()).unwrap();
+        let git_ws = GitTraceRepo;
+        git_ws
+            .create_branch_worktree(ws.path(), "main", "run/r1", &wiki)
+            .unwrap();
+
+        // run/r1 and main are the same commit
+        let branch_commit = git(&wiki, &["rev-parse", "run/r1"]).trim().to_string();
+        let main_commit = git(&wiki, &["rev-parse", "main"]).trim().to_string();
+        assert_eq!(branch_commit, main_commit);
+
+        // keep.txt written, sessions/ not
+        assert!(wiki.join("keep.txt").exists());
+        assert!(!wiki.join("sessions").exists());
+
+        // clean status
+        assert_eq!(git(&wiki, &["status", "--porcelain"]), "");
+
+        // a commit in the run worktree keeps sessions/
+        std::fs::write(wiki.join("new"), "x\n").unwrap();
+        git(&wiki, &["add", "-A"]);
+        git(
+            &wiki,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@t",
+                "commit",
+                "-m",
+                "c",
+            ],
+        );
+        let listed = git(&wiki, &["ls-tree", "-r", "--name-only", "HEAD"]);
+        assert!(
+            listed.lines().any(|l| l == "sessions/s1/log.jsonl"),
+            "ls-tree: {listed}"
+        );
+        assert_eq!(git(&wiki, &["rev-parse", "main"]).trim(), main_commit);
     }
 }
