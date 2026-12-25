@@ -832,7 +832,15 @@ pub async fn run_tool_as_spine(
     let mut feedback = match HandResponse::decode(out.stdout.as_slice()) {
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Feedback(f)),
-        }) if impulse.tool == COMMAND_TOOL => f,
+        }) if impulse.tool == COMMAND_TOOL => {
+            if let Err(e) = std::fs::remove_file(capture.path()) {
+                crate::err_line!(
+                    "failed to remove command capture {}: {e}",
+                    capture.path().display()
+                );
+            }
+            f
+        }
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Feedback(f)),
         }) => super::output::finalize_feedback(

@@ -1,5 +1,6 @@
-//! The in-process command runner: runs a configured command in this process.
-//! Embedders and tests use it when there is no spine.
+//! The two command runners. `LocalCommandRunner` runs a configured command in
+//! this process (embedders, tests); `RelayCommandRunner` sends it to the spine
+//! (the brain).
 
 use std::path::PathBuf;
 

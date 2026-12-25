@@ -657,7 +657,7 @@ mod tests {
 
     #[tokio::test]
     async fn config_tool_runs_through_the_command_runner() {
-        use gait_state::command_runner::{CommandDir, CommandRunner};
+        use gait_state::command_runner::CommandDir;
         let runner = Arc::new(RecordingRunner {
             seen: std::sync::Mutex::new(vec![]),
         });
@@ -678,7 +678,6 @@ mod tests {
         assert_eq!(seen[0].cmd, "env");
         assert_eq!(seen[0].dir, CommandDir::Workspace);
         assert!(seen[0].env.is_empty());
-        let _: &dyn CommandRunner = runner.as_ref();
     }
 
     #[test]
