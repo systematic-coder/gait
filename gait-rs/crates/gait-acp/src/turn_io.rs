@@ -203,12 +203,17 @@ pub fn tool_call_update(item: &PermissionItem) -> ToolCallUpdate {
 /// Bridge one tool call's segments to a flat ACP option list plus an in-scope
 /// decode map (design §4.2/§4.3). `segs` all share one `tool_call_id`.
 ///
+/// `PermissionItem.patterns` is ordered broadest first, exact last. Every
+/// canonical allow/deny option therefore takes the exact pattern
+/// (`patterns.last()`, falling back to `cmd`), matching the REPL defaults.
+///
 /// Options (per design):
-///   - Allow once      -> each seg { Allow, Once, patterns[0] }        (kind AllowOnce)
-///   - Allow session   -> each seg { Allow, Session, patterns.last() } (kind AllowAlways)
-///   - Reject          -> each seg { Deny }                            (kind RejectOnce)
-///   - Reject session  -> each seg { Deny, Session, patterns.last() }  (kind RejectAlways)
-///   - (single-segment only) one Allow-session per *middle* rung        (kind AllowAlways)
+///   - Allow once      -> each seg { Allow, Once, exact }     (kind AllowOnce)
+///   - Allow session   -> each seg { Allow, Session, exact }  (kind AllowAlways)
+///   - Reject          -> each seg { Deny }                   (kind RejectOnce)
+///   - Reject session  -> each seg { Deny, Session, exact }   (kind RejectAlways)
+///   - (single-segment only) one Allow-session per *middle* rung, never the
+///     broadest rung (that would be a new grant)            (kind AllowAlways)
 ///
 /// "Reject session" mirrors "Allow session" on the deny side: the client
 /// picks it to mean "no, and stop asking me about this exact command" —
@@ -259,27 +264,26 @@ pub fn build_permission_options(
     };
 
     // A segment always has at least one rung; guard defensively.
-    let narrow = |s: &PermissionItem| s.patterns.first().cloned().unwrap_or_else(|| s.cmd.clone());
-    let broad = |s: &PermissionItem| s.patterns.last().cloned().unwrap_or_else(|| s.cmd.clone());
+    let exact = |s: &PermissionItem| s.patterns.last().cloned().unwrap_or_else(|| s.cmd.clone());
 
-    // Canonical: allow once (narrowest per seg).
+    // Canonical: allow once (exact per seg).
     push(
         &mut options,
         &mut map,
         "Allow once".to_string(),
         PermissionOptionKind::AllowOnce,
         segs.iter()
-            .map(|s| allow(&s.id, GrantScope::Once, &narrow(s)))
+            .map(|s| allow(&s.id, GrantScope::Once, &exact(s)))
             .collect(),
     );
-    // Canonical: allow this session (broadest per seg).
+    // Canonical: allow this session (exact per seg).
     push(
         &mut options,
         &mut map,
         "Allow this session".to_string(),
         PermissionOptionKind::AllowAlways,
         segs.iter()
-            .map(|s| allow(&s.id, GrantScope::Session, &broad(s)))
+            .map(|s| allow(&s.id, GrantScope::Session, &exact(s)))
             .collect(),
     );
     // Canonical: reject.
@@ -290,23 +294,23 @@ pub fn build_permission_options(
         PermissionOptionKind::RejectOnce,
         segs.iter().map(|s| deny(&s.id)).collect(),
     );
-    // Canonical: reject this session (broadest per seg) — the deny-side
-    // mirror of "Allow this session" below.
+    // Canonical: reject this session (exact per seg) — the deny-side
+    // mirror of "Allow this session" above.
     push(
         &mut options,
         &mut map,
         "Reject this session".to_string(),
         PermissionOptionKind::RejectAlways,
         segs.iter()
-            .map(|s| deny_session(&s.id, &broad(s)))
+            .map(|s| deny_session(&s.id, &exact(s)))
             .collect(),
     );
 
     // Session-granular: single-segment only (per-rung is ambiguous for compounds).
     if let [seg] = segs {
         let n = seg.patterns.len();
-        // Middle rungs: indices 1..n-1 (narrowest is the Once option, broadest the
-        // Session option already offered above).
+        // Middle rungs: indices 1..n-1. Index 0 (broadest) is never offered for a
+        // session; the exact rung (n-1) is already the canonical session option.
         for rung in seg.patterns.iter().take(n.saturating_sub(1)).skip(1) {
             push(
                 &mut options,
@@ -1350,8 +1354,12 @@ mod tests {
 
     #[test]
     fn single_segment_request_offers_canonical_plus_ladder() {
-        // A 3-rung ladder: narrowest "cargo build", mid "cargo *", broadest "*".
-        let segs = vec![item("tc1", "cargo build", &["cargo build", "cargo *", "*"])];
+        // A 3-rung ladder, broadest first: "rm *", mid "rm -rf *", exact "rm -rf build".
+        let segs = vec![item(
+            "tc1",
+            "rm -rf build",
+            &["rm *", "rm -rf *", "rm -rf build"],
+        )];
         let (options, map) = build_permission_options(&segs);
 
         // Canonical four (allow-once, allow-session, reject, reject-session)
@@ -1367,7 +1375,7 @@ mod tests {
             );
         }
 
-        // Allow-once (kind AllowOnce) -> Once scope, narrowest pattern.
+        // Allow-once (kind AllowOnce) -> Once scope, exact pattern.
         let once = options
             .iter()
             .find(|o| o.kind == PermissionOptionKind::AllowOnce)
@@ -1376,7 +1384,7 @@ mod tests {
         assert_eq!(once_choices.len(), 1);
         assert_eq!(once_choices[0].decision, Decision::Allow);
         assert_eq!(once_choices[0].scope, GrantScope::Once);
-        assert_eq!(once_choices[0].pattern.as_deref(), Some("cargo build"));
+        assert_eq!(once_choices[0].pattern.as_deref(), Some("rm -rf build"));
 
         // Reject (kind RejectOnce) -> Deny.
         let reject = options
@@ -1385,8 +1393,17 @@ mod tests {
             .unwrap();
         assert_eq!(map[&reject.option_id][0].decision, Decision::Deny);
 
-        // The Session options (kind AllowAlways) carry Session scope; the broadest
-        // one grants "*", and the ladder as a whole covers the mid rung "cargo *".
+        // The canonical "Allow this session" grants the exact pattern; the single
+        // middle rung is "rm -rf *". The broadest rung "rm *" is never offered
+        // for a session.
+        let allow_session = options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowAlways && o.name == "Allow this session")
+            .unwrap();
+        assert_eq!(
+            map[&allow_session.option_id][0].pattern.as_deref(),
+            Some("rm -rf build")
+        );
         let session_patterns: std::collections::HashSet<String> = options
             .iter()
             .filter(|o| o.kind == PermissionOptionKind::AllowAlways)
@@ -1395,12 +1412,46 @@ mod tests {
             .filter_map(|c| c.pattern.clone())
             .collect();
         assert!(
-            session_patterns.contains("*"),
-            "broadest session grant present"
+            session_patterns.contains("rm -rf *"),
+            "mid-rung session grant present"
         );
         assert!(
-            session_patterns.contains("cargo *"),
-            "mid-rung session grant present"
+            !session_patterns.contains("rm *"),
+            "broadest rung never offered for a session"
+        );
+    }
+
+    #[test]
+    fn allow_once_grants_only_the_exact_request() {
+        // Patterns are ordered broadest first, exact last.
+        let segs = vec![item(
+            "tc1",
+            "rm -rf build",
+            &["rm *", "rm -rf *", "rm -rf build"],
+        )];
+        let (options, map) = build_permission_options(&segs);
+        let once = options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+            .unwrap();
+        let choices = &map[&once.option_id];
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0].scope, GrantScope::Once);
+        assert_eq!(choices[0].pattern.as_deref(), Some("rm -rf build"));
+
+        let segs = vec![item(
+            "tc2",
+            "read",
+            &["read", "read:src/*", "read:src/a.rs"],
+        )];
+        let (options, map) = build_permission_options(&segs);
+        let once = options
+            .iter()
+            .find(|o| o.kind == PermissionOptionKind::AllowOnce)
+            .unwrap();
+        assert_eq!(
+            map[&once.option_id][0].pattern.as_deref(),
+            Some("read:src/a.rs")
         );
     }
 
@@ -1408,15 +1459,15 @@ mod tests {
     fn compound_segments_offer_canonical_only() {
         // Two segments sharing one tool_call_id -> compound command, all-or-nothing.
         let segs = vec![
-            item("tc9", "cargo build", &["cargo build", "cargo *"]),
-            item("tc9", "git push", &["git push", "git *"]),
+            item("tc9", "cargo build", &["cargo *", "cargo build"]),
+            item("tc9", "git push", &["git *", "git push"]),
         ];
         let (options, map) = build_permission_options(&segs);
 
         // Exactly the canonical four — no per-rung explosion for multi-segment.
         assert_eq!(options.len(), 4, "compound requests get canonical-only");
 
-        // "Allow this session" expands to ONE choice per segment (both broadest),
+        // "Allow this session" expands to ONE choice per segment (both exact),
         // proving all-or-nothing coverage of the shared id.
         let session = options
             .iter()
@@ -1434,8 +1485,8 @@ mod tests {
             .filter_map(|c| c.pattern.as_deref())
             .collect();
         assert!(
-            pats.contains("cargo *") && pats.contains("git *"),
-            "each seg broadest"
+            pats.contains("cargo build") && pats.contains("git push"),
+            "each seg exact"
         );
     }
 
@@ -1456,12 +1507,12 @@ mod tests {
     }
 
     #[test]
-    fn reject_session_decodes_to_session_scoped_deny_broadest_pattern() {
+    fn reject_session_decodes_to_session_scoped_deny_exact_pattern() {
         // The deny-side mirror of "Allow this session": kind RejectAlways,
-        // Decision::Deny, GrantScope::Session, broadest pattern per segment.
+        // Decision::Deny, GrantScope::Session, exact pattern per segment.
         let segs = vec![
-            item("tc9", "cargo build", &["cargo build", "cargo *"]),
-            item("tc9", "git push", &["git push", "git *"]),
+            item("tc9", "cargo build", &["cargo *", "cargo build"]),
+            item("tc9", "git push", &["git *", "git push"]),
         ];
         let (options, map) = build_permission_options(&segs);
         let reject_session = options
@@ -1478,8 +1529,8 @@ mod tests {
             .filter_map(|c| c.pattern.as_deref())
             .collect();
         assert!(
-            pats.contains("cargo *") && pats.contains("git *"),
-            "each seg's broadest pattern"
+            pats.contains("cargo build") && pats.contains("git push"),
+            "each seg's exact pattern"
         );
     }
 
