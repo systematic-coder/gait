@@ -7,6 +7,7 @@ pub use tiers::{EnabledTools, PermissionedTools, RegisteredTools};
 pub mod annotate;
 pub mod apply_patch;
 pub mod clarify;
+pub(crate) mod command;
 // `code`'s own `#![cfg(feature = "code-mode")]` (first line of code.rs) cfg's
 // out the whole module, declaration included — a bare `pub use code::CodeTool;`
 // with no matching `#[cfg]` here fails to resolve when `code-mode` is off, so
