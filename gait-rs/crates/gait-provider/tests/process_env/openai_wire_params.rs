@@ -54,8 +54,7 @@ async fn request_with_tools(
     params: LlmParamsConfig,
     tools: &[Arc<dyn Tool>],
 ) -> (String, serde_json::Value) {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let fake = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let fake = crate::fake_id::next_fake_id();
     let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -88,6 +87,7 @@ async fn request_body(params: LlmParamsConfig) -> serde_json::Value {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_chat_request_carries_openai_params_and_omits_them_when_unset() {
     let set = LlmParamsConfig {
         max_tokens: Some(512),
@@ -149,6 +149,7 @@ fn open_tool(name: &str) -> ToolDef {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_tool_that_opts_out_is_sent_without_strict_and_with_its_own_schema() {
     let params = LlmParamsConfig {
         openai: Some(OpenAILlmParamsConfig {

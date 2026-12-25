@@ -39,6 +39,7 @@ gait-llama-cpp    = { path = "../gait-llama-cpp", optional = true }
 [dev-dependencies]
 concord-telemetry = { workspace = true, features = ["testing"] }
 gait-events = { path = "../gait-events" }
+serial_test = "3"
 tokio             = { version = "1", features = ["test-util"] }
 
 # All gait-provider integration tests that share no process-global state are
@@ -48,30 +49,8 @@ tokio             = { version = "1", features = ["test-util"] }
 name = "tests"
 path = "tests/main.rs"
 
-# Separate: installs process-wide user providers, is
-# #![cfg(feature = "telemetry")] and uses the process-global
-# concord_telemetry capture.
+# Separate: installs process-wide user providers and captures process-wide
+# telemetry.
 [[test]]
-name = "openai_call_span"
-path = "tests/openai_call_span.rs"
-
-# Separate: installs process-wide user providers (unique fake-<n> ids).
-[[test]]
-name = "openai_stream_usage"
-path = "tests/openai_stream_usage.rs"
-
-# Separate: installs process-wide user providers (unique fake-<n> ids).
-[[test]]
-name = "openai_wire_params"
-path = "tests/openai_wire_params.rs"
-
-# Separate: installs the process-wide user provider `studio`.
-[[test]]
-name = "user_provider_end_to_end"
-path = "tests/user_provider_end_to_end.rs"
-
-# Separate: #![cfg(feature = "telemetry")] and uses the process-global
-# concord_telemetry capture.
-[[test]]
-name = "wire_call_spans"
-path = "tests/wire_call_spans.rs"
+name = "process_env"
+path = "tests/process_env/main.rs"

@@ -15,8 +15,7 @@
 //!   `GAIT_TEST_WATCHDOG_MS`      — stall_cap_ms  (default 90 000)
 //!   `GAIT_TEST_WATCHDOG_PING_MS` — ping_ms       (default 15 000)
 
-mod common;
-use common::*;
+use crate::common::*;
 use gait_proto::gait::sandbox::v1::{signal, Diagnostic, Signal};
 
 fn one_diagnostic_ping() -> Signal {
@@ -35,6 +34,7 @@ fn one_diagnostic_ping() -> Signal {
 /// returns only after the mock process exits (the 500 ms sleep below).
 /// If future code removes cold-start grace this test will timeout → deliberate.
 #[tokio::test]
+#[serial_test::serial]
 async fn silent_brain_runs_to_process_exit_not_watchdog_kill() {
     let tmp = tempfile::tempdir().unwrap();
     // Short delay so the test completes quickly (mock exits after 500 ms).
@@ -64,6 +64,7 @@ async fn silent_brain_runs_to_process_exit_not_watchdog_kill() {
 /// Timing: stall_cap=2 s, ping_ms=1 s → watchdog fires ~1 s after the single
 /// ping, test completes in ~1–2 s.
 #[tokio::test]
+#[serial_test::serial]
 async fn pinging_then_silent_brain_is_killed_by_watchdog() {
     std::env::set_var("GAIT_TEST_WATCHDOG_MS", "2000");
     std::env::set_var("GAIT_TEST_WATCHDOG_PING_MS", "1000");

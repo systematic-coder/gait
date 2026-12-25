@@ -42,6 +42,7 @@ async fn capture_one_request(listener: TcpListener) -> (String, String) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_user_provider_model_reaches_the_configured_url_with_no_environment_variable() {
     assert!(
         !std::env::vars().any(|(name, _)| name.ends_with("_BASE_URL")),

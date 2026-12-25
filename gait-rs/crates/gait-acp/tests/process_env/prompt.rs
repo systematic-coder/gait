@@ -156,7 +156,7 @@ fn session_is_locked(gait_dir: &Path, session_id: &str) -> bool {
     gait_state::session::SessionLock::is_running(&gait_dir.join(".active").join(session_id))
 }
 
-/// git init + an initial empty-tree commit. Replaces tests/repl_live_render.rs's
+/// git init + an initial empty-tree commit. Replaces tests/process_env/repl_live_render.rs's
 /// git2-based helper because gait-acp's tests don't depend on git2 directly; we
 /// shell out to the system `git` instead. Same observable effect: a repo with a
 /// single commit on the default branch, ready for gait-state's git checks.
@@ -210,7 +210,7 @@ async fn prompt_streams_agent_message_and_ends_turn() {
     init_git_repo(&gait_dir);
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
-    init_git_repo(&repo); // helper copied from tests/repl_live_render.rs (git2 init + empty commit)
+    init_git_repo(&repo); // helper copied from tests/process_env/repl_live_render.rs (git2 init + empty commit)
     std::fs::write(
         repo.join(".gaitref"),
         format!("gaitdir: {}\n", gait_dir.display()),

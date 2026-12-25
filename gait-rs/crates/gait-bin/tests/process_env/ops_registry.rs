@@ -68,6 +68,7 @@ fn globals_from(args: &[&str]) -> Globals {
 }
 
 #[test]
+#[serial_test::serial]
 fn globals_have_no_machine_paths_in_help() {
     let (code, stdout, _) = run(&["gait", "--help"]);
     assert_eq!(code, 0);
@@ -91,6 +92,7 @@ fn help_never_prints_the_env_value_of_gait_dir() {
 }
 
 #[test]
+#[serial_test::serial]
 fn exit_code_is_2_for_a_usage_error() {
     // `--no-such-flag-xyz` is the turn's now (see turn_fallback.rs); two
     // contradicting globals are the runner's own usage error.
@@ -142,6 +144,7 @@ fn gait_dir_resolves_from_flag_env_and_gaitref() {
 }
 
 #[test]
+#[serial_test::serial]
 fn from_globals_does_no_io_even_for_a_missing_gait_dir() {
     let globals = Globals {
         gait_dir: Some(PathBuf::from("/nonexistent/x")),
@@ -155,6 +158,7 @@ fn not_found_code(err: &anyhow::Error) -> &'static str {
 }
 
 #[test]
+#[serial_test::serial]
 fn resolver_gives_the_apps_not_found_for_missing_objects() {
     let dir = tempfile::tempdir().unwrap();
     let globals = Globals {
@@ -201,6 +205,7 @@ mod session_ops {
     }
 
     #[test]
+    #[serial_test::serial]
     fn sessions_is_a_bare_array_of_camel_case_rows() {
         let dir = gait_dir();
         let rows = futures_executor_block(registry().call_typed::<ops::Sessions>(
@@ -213,6 +218,7 @@ mod session_ops {
     }
 
     #[test]
+    #[serial_test::serial]
     fn stats_of_an_unknown_session_is_not_found() {
         let dir = gait_dir();
         let err = futures_executor_block(registry().call_typed::<ops::Stats>(
@@ -227,6 +233,7 @@ mod session_ops {
     }
 
     #[test]
+    #[serial_test::serial]
     fn deny_of_an_unknown_session_is_not_found() {
         let dir = gait_dir();
         let err = futures_executor_block(registry().call_typed::<ops::Deny>(
@@ -241,6 +248,7 @@ mod session_ops {
     }
 
     #[test]
+    #[serial_test::serial]
     fn the_session_ops_are_in_the_registry_and_stop_is_not() {
         let registry = registry();
         for name in [
@@ -261,6 +269,7 @@ mod session_ops {
     /// (`deny` is used as the representative because it is the one session op
     /// with a `typed` call path; the others are `cli`-only.)
     #[test]
+    #[serial_test::serial]
     fn deny_blocked_on_a_busy_lock_does_not_stall_the_runtime() {
         let dir = gait_dir();
         let id = "sdenybusy1";
@@ -351,9 +360,9 @@ mod kit {
 
     /// The op names of this build: the `local` feature adds the three `local` ops.
     #[cfg(not(feature = "local"))]
-    const CANONICAL: &str = include_str!("canonical_ops.txt");
+    const CANONICAL: &str = include_str!("../canonical_ops.txt");
     #[cfg(feature = "local")]
-    const CANONICAL: &str = include_str!("canonical_ops_local.txt");
+    const CANONICAL: &str = include_str!("../canonical_ops_local.txt");
     #[cfg(not(feature = "local"))]
     const CANONICAL_FILE: &str = "tests/canonical_ops.txt";
     #[cfg(feature = "local")]
@@ -396,12 +405,14 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_parity() {
         let no_mounts: [Mount<'_>; 0] = [];
         testing::assert_parity(&registry(), &no_mounts);
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_help_complete() {
         let rules = HelpRules {
             // `process` is not banned: gait's `processes` command is real.
@@ -418,6 +429,7 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_manual_snapshot() {
         let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
             .join(MANUAL_SNAPSHOT_FILE);
@@ -425,11 +437,13 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_exit_table() {
         testing::assert_exit_table(&registry(), &full_manual());
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_error_codes() {
         let (_dir, ctx) = gait_dir();
         let fixtures = [
@@ -470,6 +484,7 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     #[serial]
     fn absent_ok_subjects_accept_new_ids() {
         let (dir, _ctx) = gait_dir();
@@ -551,7 +566,7 @@ mod kit {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--exact",
-                &format!("kit::{name}"),
+                &format!("ops_registry::kit::{name}"),
                 "--ignored",
                 "--nocapture",
                 "--test-threads=1",
@@ -568,11 +583,13 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_secrets_not_echoed() {
         in_child("child_secrets_not_echoed");
     }
 
     #[test]
+    #[serial_test::serial]
     #[ignore = "run by assert_secrets_not_echoed in a child process"]
     fn child_secrets_not_echoed() {
         let dir = tempfile::tempdir().unwrap();
@@ -588,6 +605,7 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_canonical() {
         let path = std::path::PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").unwrap())
             .join(CANONICAL_FILE);
@@ -606,11 +624,13 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_unknown_ref_not_found() {
         in_child("child_unknown_ref_not_found");
     }
 
     #[test]
+    #[serial_test::serial]
     #[ignore = "run by assert_unknown_ref_not_found in a child process"]
     fn child_unknown_ref_not_found() {
         let (_dir, ctx) = gait_dir();
@@ -622,6 +642,7 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     #[serial]
     fn assert_local_ops_offline_kit() {
         let (_dir, ctx) = gait_dir();
@@ -648,6 +669,7 @@ mod kit {
     }
 
     #[test]
+    #[serial_test::serial]
     fn assert_casing() {
         testing::assert_casing(&registry(), Casing::Camel);
     }

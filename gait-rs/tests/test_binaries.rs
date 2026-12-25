@@ -15,20 +15,8 @@ use std::path::Path;
 /// path exactly aligned with this list.
 const SEPARATE_TARGETS: &[(&str, &str)] = &[
     (
-        "tests/run_close_guard.rs",
-        "a structural guard over the workspace's sources (no harness state)",
-    ),
-    (
-        "tests/repl_live_render.rs",
-        "sets process-global env via set_var",
-    ),
-    (
-        "tests/integration_workflow.rs",
-        "sets process-global env via set_var",
-    ),
-    (
-        "tests/spine_watchdog.rs",
-        "sets process-global env via set_var",
+        "tests/process_env/main.rs",
+        "these tests set env vars the code only reads from the environment",
     ),
     (
         "tests/telemetry_flush.rs",
@@ -51,16 +39,8 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "seals the whole process (ignored tests, run alone)",
     ),
     (
-        "crates/gait-bin/tests/error_record.rs",
-        "sets process-global env via set_var",
-    ),
-    (
-        "crates/gait-bin/tests/ops_registry.rs",
-        "sets process-global env and changes the cwd",
-    ),
-    (
-        "crates/gait-bin/tests/trace_join.rs",
-        "uses the process-global telemetry capture",
+        "crates/gait-bin/tests/process_env/main.rs",
+        "these tests set process env vars, change the cwd and capture telemetry",
     ),
     (
         "crates/gait-acp/tests/process_env/main.rs",
@@ -71,24 +51,8 @@ const SEPARATE_TARGETS: &[(&str, &str)] = &[
         "live_stop::kill_all is process-wide",
     ),
     (
-        "crates/gait-provider/tests/openai_call_span.rs",
-        "installs process-wide user providers and captures telemetry",
-    ),
-    (
-        "crates/gait-provider/tests/openai_stream_usage.rs",
-        "installs process-wide user providers (unique fake-<n> ids)",
-    ),
-    (
-        "crates/gait-provider/tests/openai_wire_params.rs",
-        "installs process-wide user providers (unique fake-<n> ids)",
-    ),
-    (
-        "crates/gait-provider/tests/user_provider_end_to_end.rs",
-        "installs the process-wide user provider `studio`",
-    ),
-    (
-        "crates/gait-provider/tests/wire_call_spans.rs",
-        "uses the process-global concord_telemetry capture",
+        "crates/gait-provider/tests/process_env/main.rs",
+        "installs process-wide user providers and captures process-wide telemetry",
     ),
     (
         "crates/gait-repl/tests/repl_drive_e2e.rs",

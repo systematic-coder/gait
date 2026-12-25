@@ -253,6 +253,7 @@ fn check_common(a: &dyn Fn(&str) -> Option<String>, provider: &str, model: &str,
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn an_anthropic_call_emits_one_span_with_usage_and_timing() {
     let _capture = capture_exclusive();
     call(Wire::Anthropic, anthropic_ok()).await.unwrap();
@@ -284,6 +285,7 @@ async fn an_anthropic_call_emits_one_span_with_usage_and_timing() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_responses_call_emits_one_span_with_usage_and_timing() {
     let _capture = capture_exclusive();
     call(Wire::Codex, responses_ok()).await.unwrap();
@@ -325,11 +327,13 @@ async fn assert_429(wire: Wire) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn an_anthropic_429_carries_error_class_and_status() {
     assert_429(Wire::Anthropic).await;
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_responses_429_carries_error_class_and_status() {
     assert_429(Wire::Codex).await;
 }
