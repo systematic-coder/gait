@@ -37,6 +37,10 @@ pub(crate) struct CommandTool {
     pub command_telemetry: bool,
 }
 
+fn invalid_cwd(other: Option<&str>) -> String {
+    format!("invalid `cwd`: {other:?} (expected \"codebase\" or \"workspace\")")
+}
+
 #[async_trait::async_trait]
 impl Tool for CommandTool {
     fn name(&self) -> &str {
@@ -60,29 +64,25 @@ impl Tool for CommandTool {
         let cwd = match args.get("cwd").and_then(|v| v.as_str()) {
             Some("codebase") => self.codebase.clone(),
             Some("workspace") => self.gait_dir.clone(),
-            other => {
-                return Err(ToolError::Execute(format!(
-                    "invalid `cwd`: {other:?} (expected \"codebase\" or \"workspace\")"
-                )))
-            }
+            other => return Err(ToolError::Execute(invalid_cwd(other))),
         };
         let env: HashMap<String, String> = match args.get("env") {
             None | Some(Value::Null) => HashMap::new(),
             Some(v) => serde_json::from_value(v.clone())
-                .map_err(|e| ToolError::Execute(format!("invalid `env`: {e}")))?,
+                .map_err(|err| ToolError::Execute(format!("invalid `env`: {err}")))?,
         };
 
         let mut c = configured_command(cmd, &cwd, &env, self.command_telemetry);
         crate::process::scope::configure_own_group(&mut c);
         let child = c
             .spawn()
-            .map_err(|e| ToolError::Execute(format!("could not run command: {e}")))?;
+            .map_err(|err| ToolError::Execute(format!("could not run command: {err}")))?;
         let pid = child.id().map(|p| p as i32).unwrap_or(0);
         crate::process::scope::set_active(pid);
         let output = child
             .wait_with_output()
             .await
-            .map_err(|e| ToolError::Execute(format!("command wait failed: {e}")));
+            .map_err(|err| ToolError::Execute(format!("command wait failed: {err}")));
         crate::process::scope::clear_active();
         let output = output?;
 

@@ -70,7 +70,7 @@ impl CommandRunner for RelayCommandRunner {
             .writer
             .send_and_register(&signal)
             .await
-            .map_err(|e| format!("nerve send: {e}"))?;
+            .map_err(|err| format!("nerve send: {err}"))?;
         let response = rx
             .await
             .map_err(|_| "nerve: spine dropped reply".to_string())?;
@@ -128,7 +128,7 @@ impl CommandRunner for LocalCommandRunner {
         )
         .output()
         .await
-        .map_err(|e| format!("{e}"))?;
+        .map_err(|err| format!("{err}"))?;
         Ok(CommandOutput {
             exit_code: output.status.code().unwrap_or(-1),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
