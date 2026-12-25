@@ -119,6 +119,10 @@ gait deny  <id> --gait-dir <path> [--json]
 
 `gait ps --gait-dir <path> --json` gives you the session id and live state of every mounted session, so a script can poll, see which are `awaiting-permission`, and reply to them.
 
+## Config-defined tools
+
+Config-defined tools (`tools` in `gait.jsonc`) run in a sealed per-call process with `shell`'s scope and `shellWhitelist`; network only as for `shell`; only the variables a shell command gets; and `cwd: "workspace"` cannot write the gait dir. An embedder using `embed::resolve_profile` runs them in its own process.
+
 ## Extending gait
 
 Four ways to add capability without changing gait's source:
