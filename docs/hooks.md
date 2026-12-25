@@ -20,7 +20,17 @@ If the same `event`/`tool` combination appears in both `gait.jsonc` and the agen
 
 ## How the command runs
 
-The hook command does not run as a bare `sh -c` inside the agent process: it goes through the same `CommandRunner` door that config tools use (`gait-rs/crates/gait-state/src/command_runner.rs`). Each hook invocation runs in a **sealed per-call process** with `shell`'s scope — the same deny lists, network policy, and `shellWhitelist` as the `shell` tool — in the codebase directory, with only the variables a shell command normally gets plus the hook's `GAIT_*` variables below. Like config tools, hooks have no timeout.
+The hook command does not run as a bare `sh -c` inside the agent process: it goes through the same `CommandRunner` door that config tools use (`gait-rs/crates/gait-state/src/command_runner.rs`). Each hook invocation runs in a **sealed per-call process** in the codebase directory, with only the variables a shell command normally gets plus the hook's `GAIT_*` variables below. Like config tools, hooks have no timeout.
+
+Hooks are sandboxed by `sandbox.hooks` only — not by `shell`'s scope. The section takes `reads`, `writes`, `network`, `local_bind` and `unsandboxed`; the default is codebase read and write, no network. `network: true` still needs `sandbox.network` to be open. There is no `shellWhitelist` for hooks and no unlock grants, and the deny lists apply unless `unsandboxed` is set. `unsandboxed` covers only the commands listed in `hooks`.
+
+To allow hooks fully:
+
+```jsonc
+"sandbox": { "hooks": { "unsandboxed": true } }
+```
+
+**Warning:** a fully allowed hook that runs a script from the codebase runs whatever the agent last wrote there, unsandboxed, with access to everything the user has — `gait.jsonc` included.
 
 ## Events
 

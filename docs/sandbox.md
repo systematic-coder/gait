@@ -123,6 +123,8 @@ gait deny  <id> --gait-dir <path> [--json]
 
 Config-defined tools (`tools` in `gait.jsonc`) run in a sealed per-call process with `shell`'s scope and `shellWhitelist`; network only as for `shell`; only the variables a shell command gets; and `cwd: "workspace"` cannot write the gait dir. An embedder using `embed::resolve_profile` runs them in its own process.
 
+Hooks have their own `sandbox.hooks` section — see [docs/hooks.md](hooks.md).
+
 ## Extending gait
 
 Four ways to add capability without changing gait's source:
