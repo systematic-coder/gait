@@ -337,6 +337,8 @@ message IncomingMessage {
   // The recipient's owner principal (canonical p256:...), a local fact handed
   // over beside the Delivery and not part of it. Absent when there is none.
   optional string                owner_id       = 13;
+  // identitycrypto.v1.ReplyExpected; 0 (old events) means needed
+  int32                          reply          = 14;
 }
 
 message Inject {

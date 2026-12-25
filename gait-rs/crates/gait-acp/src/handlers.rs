@@ -84,6 +84,7 @@ fn incoming_body(
                 message_id: message.message_id,
                 to: message.to,
                 reply_to: message.reply_to,
+                reply: message.reply,
                 references: message.references,
                 mentions: message.mentions,
                 via,

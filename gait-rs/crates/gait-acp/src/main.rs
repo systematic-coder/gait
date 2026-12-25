@@ -274,9 +274,6 @@ fn main() -> std::process::ExitCode {
             ConfigError::AttestationNeedsIdentity,
         ));
     }
-    if let Some(ctx) = identity.as_ref() {
-        gait_state::session::retrace::install_process_self_id(ctx.agent_id().to_string());
-    }
     let attestor = match (identity.as_ref(), state_dir.as_deref()) {
         (Some(ctx), Some(state_dir)) => {
             match Attestor::open(

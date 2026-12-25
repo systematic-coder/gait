@@ -122,6 +122,7 @@ impl Fixture {
             to: vec![pb::Target {
                 target: Some(pb::target::Target::RoomId("room-general".into())),
             }],
+            reply: pb::ReplyExpected::NotNeeded as i32,
             authored_at: Some(Timestamp {
                 seconds: now,
                 nanos: 0,
