@@ -513,6 +513,30 @@ fn undo_leaves_files_a_snapshot_held_before_they_were_excluded() {
         !shadow_has_path(ws.path(), &id, &sha, ".lane-plan"),
         "a checkpoint after the rule must not hold the excluded folder again"
     );
+
+    // A snapshot's file `d` must not be written over the folder `d/` holding
+    // a remembered ignored file.
+    std::fs::write(cb.path().join("d"), "file\n").unwrap();
+    let cp_file = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(3))
+        .unwrap();
+    assert!(shadow_has_path(ws.path(), &id, &cp_file, "d"));
+    std::fs::remove_file(cb.path().join("d")).unwrap();
+    std::fs::create_dir_all(cb.path().join("d")).unwrap();
+    std::fs::write(cb.path().join("d/.env"), "E\n").unwrap();
+    std::fs::write(cb.path().join(".gitignore"), ".env\n").unwrap();
+
+    GitCheckpointRepo
+        .restore_to(ws.path(), &id, cb.path(), &cp_file)
+        .unwrap();
+    assert!(
+        cb.path().join("d").is_dir(),
+        "a snapshot's file must not replace a folder holding an ignored file"
+    );
+    assert_eq!(
+        std::fs::read_to_string(cb.path().join("d/.env")).unwrap(),
+        "E\n"
+    );
 }
 
 #[test]
