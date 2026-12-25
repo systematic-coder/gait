@@ -47,8 +47,11 @@ pub fn belongs_to_a_step(gait_dir: &Path, session_id: &str) -> Result<bool, Step
             Ok(entry) => entry.path(),
             Err(e) => return Err(unreadable(&runs, e.into())),
         };
-        if !dir.is_dir() {
-            continue;
+        match std::fs::metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(unreadable(&dir, e.into())),
         }
         let log = dir.join(LOG_FILE);
         let (events, _) = read_log(&log).map_err(|cause| unreadable(&log, cause))?;
@@ -187,5 +190,23 @@ mod tests {
         write_log(gait, "run-b", "{}\nnot json\n{}\n");
         let err = belongs_to_a_step(gait, "sother").unwrap_err();
         assert!(err.to_string().contains("run-b"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_run_dir_that_cannot_be_examined_is_not_skipped() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let gait = dir.path();
+        let runs = gait.join(RUNS_DIR);
+        std::fs::create_dir_all(&runs).unwrap();
+        std::fs::write(runs.join("note"), "a plain file").unwrap();
+        symlink("nowhere", runs.join("gone")).unwrap();
+        assert!(!belongs_to_a_step(gait, "sother").unwrap());
+
+        symlink("loop", runs.join("loop")).unwrap();
+        let err = belongs_to_a_step(gait, "sother").unwrap_err();
+        assert!(err.to_string().contains("loop"), "{err}");
     }
 }
