@@ -2907,6 +2907,55 @@ fn a_run_of_messages_holds_the_closing_line_once_after_the_last() {
                 == 1,
         "one line per run that needs it"
     );
+    // The raw projection `messages_from_path` reads through holds the same run
+    // rule: the line goes after the LAST message of the run, and only there.
+    let raw_texts: Vec<String> = messages_from_path(&path)
+        .unwrap()
+        .iter()
+        .filter_map(|m| match m {
+            Message::User {
+                content: MessageContent::Text(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        raw_texts.len(),
+        4,
+        "four incoming messages folded through the raw projection, got: {raw_texts:?}"
+    );
+    assert!(
+        !raw_texts[0].contains(&message_attestation::NO_REPLY_LINE),
+        "moved forward off the earlier message: {}",
+        raw_texts[0]
+    );
+    assert!(
+        !raw_texts[1].contains(&message_attestation::NO_REPLY_LINE),
+        "moved forward off the earlier message: {}",
+        raw_texts[1]
+    );
+    assert!(
+        raw_texts[2].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the last message of a run that needs no reply closes it: {}",
+        raw_texts[2]
+    );
+    assert!(
+        raw_texts[3].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the second run's message closes it again: {}",
+        raw_texts[3]
+    );
+    assert!(
+        raw_texts[2]
+            .matches(&message_attestation::NO_REPLY_LINE)
+            .count()
+            == 1
+            && raw_texts[3]
+                .matches(&message_attestation::NO_REPLY_LINE)
+                .count()
+                == 1,
+        "one line per run that needs it: {raw_texts:?}"
+    );
     // An assistant message between two runs gives one line per run that
     // needs it: fold a second sequence with an assistant text in between.
     let dir2 = TempDir::new().unwrap();
@@ -2944,6 +2993,87 @@ fn a_run_of_messages_holds_the_closing_line_once_after_the_last() {
         !texts2[1].contains(&message_attestation::NO_REPLY_LINE),
         "a run where every message needs a reply has no line: {}",
         texts2[1]
+    );
+}
+
+#[test]
+fn two_incoming_messages_in_a_tool_call_run_move_the_line_forward_through_deferred() {
+    use std::collections::HashMap;
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("tx.jsonl");
+    let author = real_principal();
+    let self_id = fixed_self_id();
+    let to = vec![recipient(&self_id)];
+    // Both messages arrive between a tool call and its result, so both land in
+    // `deferred`: the second one sees the first via `deferred.last()`.
+    wire::append(
+        &path,
+        events::tool_call("c1".into(), "read".into(), &serde_json::json!({})),
+    )
+    .unwrap();
+    append_incoming(
+        &path,
+        reply_incoming(
+            "d-1",
+            identity_crypto::pb::ReplyExpected::NotNeeded,
+            to.clone(),
+        ),
+        &author,
+    );
+    append_incoming(
+        &path,
+        reply_incoming(
+            "d-2",
+            identity_crypto::pb::ReplyExpected::Needed,
+            to.clone(),
+        ),
+        &author,
+    );
+    wire::append(
+        &path,
+        events::tool_result("c1".into(), "r1".into(), None, None),
+    )
+    .unwrap();
+    // Flushes `deferred` into `msgs`.
+    wire::append(&path, events::assistant_text("done".into())).unwrap();
+    let msgs = run_projection(
+        &ActiveMessages,
+        &read_events(&path).unwrap(),
+        &HashMap::new(),
+    )
+    .msgs;
+    let texts: Vec<String> = msgs
+        .iter()
+        .filter_map(|m| match m {
+            Message::User {
+                content: MessageContent::Text(t),
+                ..
+            } => Some(t.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        texts.len(),
+        2,
+        "both deferred messages folded, got: {texts:?}"
+    );
+    assert!(
+        !texts[0].contains(&message_attestation::NO_REPLY_LINE),
+        "moved forward off the earlier deferred message: {}",
+        texts[0]
+    );
+    assert!(
+        texts[1].ends_with(&format!("\n{}", message_attestation::NO_REPLY_LINE)),
+        "the last deferred message of the run closes it: {}",
+        texts[1]
+    );
+    assert_eq!(
+        texts[1]
+            .matches(&message_attestation::NO_REPLY_LINE)
+            .count(),
+        1,
+        "one line for the run: {}",
+        texts[1]
     );
 }
 
