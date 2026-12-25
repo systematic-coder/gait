@@ -4297,6 +4297,146 @@ async fn hook_blocked_parallel_call_is_recorded_with_its_call() {
     );
 }
 
+/// A parallel-mode tool that logs `tool:<name>` before it starts running.
+struct LoggingParallelTool {
+    name: String,
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl crate::types::Tool for LoggingParallelTool {
+    fn name(&self) -> &str {
+        &self.name
+    }
+    fn description(&self) -> &str {
+        "test parallel probe"
+    }
+    fn parameters(&self) -> &serde_json::Value {
+        &serde_json::Value::Null
+    }
+    async fn execute(
+        &self,
+        _args: serde_json::Value,
+        _rec: &dyn crate::types::Rec,
+    ) -> Result<serde_json::Value, crate::types::ToolError> {
+        self.log.lock().unwrap().push(format!("tool:{}", self.name));
+        tokio::task::yield_now().await;
+        Ok(serde_json::json!("ok"))
+    }
+    fn execution_mode(&self) -> crate::types::ExecutionMode {
+        crate::types::ExecutionMode::Parallel
+    }
+}
+
+/// A `pre_tool` hook that logs `hook:<tool_name>` and lets the call through.
+struct LoggingHook {
+    log: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl crate::types::Hook for LoggingHook {
+    fn pre_tool(
+        &self,
+        ctx: &crate::types::HookContext,
+        _rec: &dyn crate::types::Rec,
+    ) -> crate::types::HookAction {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("hook:{}", ctx.tool_name));
+        crate::types::HookAction::Continue
+    }
+}
+
+/// Every `pre_tool` hook of a parallel batch runs before any tool in the batch
+/// starts.
+#[tokio::test]
+async fn parallel_pre_tool_hooks_all_run_before_any_tool_starts() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "b1-parallel-hooks-01";
+
+    let log: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let probe_a = LoggingParallelTool {
+        name: "probe_a".into(),
+        log: log.clone(),
+    };
+    let probe_b = LoggingParallelTool {
+        name: "probe_b".into(),
+        log: log.clone(),
+    };
+    let provider = Arc::new(MockProvider {
+        responses: Arc::new(vec![
+            vec![
+                StreamChunk::ToolCallComplete {
+                    tool_call_id: "tc-par-1".into(),
+                    tool_name: "probe_a".into(),
+                    args: serde_json::json!({}),
+                },
+                StreamChunk::ToolCallComplete {
+                    tool_call_id: "tc-par-2".into(),
+                    tool_name: "probe_b".into(),
+                    args: serde_json::json!({}),
+                },
+                StreamChunk::Done,
+            ],
+            vec![
+                StreamChunk::ToolCallComplete {
+                    tool_call_id: "done-par-1".into(),
+                    tool_name: "structured_done".into(),
+                    args: serde_json::json!({ "message": "done" }),
+                },
+                StreamChunk::Done,
+            ],
+        ]),
+        call_idx: Arc::new(AtomicUsize::new(0)),
+        captured_messages: Arc::new(std::sync::Mutex::new(Vec::new())),
+    });
+    let mut caps = make_resolved_profile_with_verifier(
+        provider,
+        vec![
+            probe_a.arced(),
+            probe_b.arced(),
+            StructuredDoneTool::new().arced(),
+        ],
+        vec!["probe_a".into(), "probe_b".into()],
+        vec![],
+        None,
+        None,
+    );
+    caps.hooks = vec![Box::new(LoggingHook { log: log.clone() })];
+    let result = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(result, TurnResult::Done { .. }), "got {result:?}");
+
+    // The second step's serial `structured_done` call also passes through a
+    // `pre_tool` hook; the batch under test is the two probes.
+    let entries: Vec<String> = log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| !entry.contains("structured_done"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        entries,
+        vec![
+            "hook:probe_a".to_string(),
+            "hook:probe_b".to_string(),
+            "tool:probe_a".to_string(),
+            "tool:probe_b".to_string(),
+        ]
+    );
+}
+
 /// Provider that records `max_tokens` and whether the request carried the
 /// compaction instruction, one entry per `stream` call.
 struct CompactionCapProvider {

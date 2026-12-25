@@ -392,15 +392,14 @@ pub(crate) async fn run_tools(
         let (parallel_items, serial_items): (Vec<_>, Vec<_>) =
             allowed.iter().partition(|(_, tc)| is_parallel_eligible(tc));
 
-        // Parallel batch — pre_tool hook may block individual items before join_all
-        let tools = &state.tools;
-        let prefixes = &tool_approval_prefixes;
-        let par_raw = futures_util::future::join_all(parallel_items.iter().map(|(_, tc)| {
-            let tc = *tc;
-            let prefix = prefixes.get(&tc.tool_call_id).cloned();
-            async move {
+        // Parallel batch — run every pre_tool hook before any future of the
+        // batch starts. A hook blocks the turn's task, so a hook that waits on
+        // the pipe could deadlock a suspended sibling future otherwise.
+        let block_reasons: Vec<Option<String>> = parallel_items
+            .iter()
+            .map(|(_, tc)| {
                 if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
-                    return cancelled_tool_result(tc, env.emitter).map(|exec| (exec, true));
+                    return None;
                 }
                 let pre_tool_ctx = HookContext {
                     event: "pre_tool".to_string(),
@@ -414,39 +413,50 @@ pub(crate) async fn run_tools(
                     tool_args: tc.args.clone(),
                     ..Default::default()
                 };
-                let block_reason = env.hooks.iter().find_map(|h| {
+                env.hooks.iter().find_map(|h| {
                     if let HookAction::Block { reason } = h.pre_tool(&pre_tool_ctx, env.emitter) {
                         Some(reason)
                     } else {
                         None
                     }
-                });
-                if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
-                    cancelled_tool_result(tc, env.emitter).map(|exec| (exec, true))
-                } else if let Some(reason) = block_reason {
-                    env.emitter.record(events::tool_call(
-                        tc.tool_call_id.clone(),
-                        tc.tool_name.clone(),
-                        &tc.args,
-                    ))?;
-                    Err(anyhow::anyhow!("[Blocked by hook] {}", reason))
-                } else {
-                    execute_tool_call(
-                        tc,
-                        tools,
-                        env.emitter,
-                        prefix,
-                        env.codebase_path,
-                        env.gait_dir,
-                        env.session_id,
-                        !env.auto && env.sandbox_on,
-                        env.relay,
-                    )
-                    .await
-                    .map(|exec| (exec, false))
+                })
+            })
+            .collect();
+        let tools = &state.tools;
+        let prefixes = &tool_approval_prefixes;
+        let par_raw = futures_util::future::join_all(parallel_items.iter().zip(block_reasons).map(
+            |((_, tc), block_reason)| {
+                let tc = *tc;
+                let prefix = prefixes.get(&tc.tool_call_id).cloned();
+                async move {
+                    if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
+                        return cancelled_tool_result(tc, env.emitter).map(|exec| (exec, true));
+                    }
+                    if let Some(reason) = block_reason {
+                        env.emitter.record(events::tool_call(
+                            tc.tool_call_id.clone(),
+                            tc.tool_name.clone(),
+                            &tc.args,
+                        ))?;
+                        Err(anyhow::anyhow!("[Blocked by hook] {}", reason))
+                    } else {
+                        execute_tool_call(
+                            tc,
+                            tools,
+                            env.emitter,
+                            prefix,
+                            env.codebase_path,
+                            env.gait_dir,
+                            env.session_id,
+                            !env.auto && env.sandbox_on,
+                            env.relay,
+                        )
+                        .await
+                        .map(|exec| (exec, false))
+                    }
                 }
-            }
-        }))
+            },
+        ))
         .await;
 
         // Serial items — run in original order, handle special cases inline
