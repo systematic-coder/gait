@@ -144,7 +144,7 @@ pub enum Error {
     #[coded(transparent)]
     Refused(ProviderError),
     #[coded(code = "empty_response", class = Infrastructure)]
-    EmptyResponse,
+    EmptyResponse { output_tokens: u64 },
     #[coded(code = "summary_too_large", class = Infrastructure)]
     SummaryTooLarge,
     #[coded(code = "still_too_large", class = Infrastructure)]
@@ -158,7 +158,10 @@ impl std::fmt::Display for Error {
             Self::Cancelled => write!(f, "compaction cancelled"),
             Self::Provider(error) => write!(f, "compaction provider failed: {error}"),
             Self::Refused(error) => write!(f, "compaction provider failed: {error}"),
-            Self::EmptyResponse => write!(f, "compaction returned an empty response"),
+            Self::EmptyResponse { output_tokens } => write!(
+                f,
+                "compaction returned an empty response (the model used {output_tokens} output tokens)"
+            ),
             Self::SummaryTooLarge => write!(f, "compaction response exceeded its output budget"),
             Self::StillTooLarge { predicted, threshold } => write!(
                 f,
@@ -191,7 +194,10 @@ mod coded_error_tests {
                 Error::Provider(anyhow::anyhow!("boom")),
                 "gait.compaction.provider",
             ),
-            (Error::EmptyResponse, "gait.compaction.empty_response"),
+            (
+                Error::EmptyResponse { output_tokens: 0 },
+                "gait.compaction.empty_response",
+            ),
             (Error::SummaryTooLarge, "gait.compaction.summary_too_large"),
             (
                 Error::StillTooLarge {
@@ -329,7 +335,9 @@ pub async fn summarize(
         }
     }
     if text.trim().is_empty() {
-        return Err(Error::EmptyResponse);
+        return Err(Error::EmptyResponse {
+            output_tokens: usage.output_tokens as u64,
+        });
     }
     if (text.len() as u64).div_ceil(ESTIMATED_CHARS_PER_TOKEN) > SUMMARY_TEXT_BUDGET_TOKENS {
         return Err(Error::SummaryTooLarge);
@@ -391,6 +399,17 @@ mod tests {
             reserved_tokens: 0
         }
         .crosses(policy));
+    }
+
+    #[test]
+    fn an_empty_summary_says_how_many_tokens_it_used() {
+        assert_eq!(
+            Error::EmptyResponse {
+                output_tokens: 7936
+            }
+            .to_string(),
+            "compaction returned an empty response (the model used 7936 output tokens)"
+        );
     }
 
     #[test]
