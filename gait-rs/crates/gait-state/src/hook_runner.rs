@@ -1,38 +1,9 @@
-//! Shared shell-hook execution and context-to-env conversion.
-//! The canonical `run_hook` — `config_hook.rs` uses this.
-//! Note: `gait-workflow/src/hooks.rs` has a duplicate; consolidating requires a new
-//! shared utility crate (tracked as tech-debt).
+//! Context-to-env conversion for hooks. Hook commands themselves run through a
+//! `CommandRunner` (see `config_hook.rs`), not here.
 
 use std::collections::HashMap;
-#[cfg(test)]
-use std::path::PathBuf;
 
 use crate::types::HookContext;
-
-/// Execute a shell command via `sh -c` with the given environment.
-/// Returns (exit_code, combined_stdout_stderr). Never panics — returns (-1, "") on spawn error.
-pub async fn run_hook(cmd: &str, env: &HashMap<String, String>) -> (i32, String) {
-    match tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(cmd)
-        .envs(env)
-        .output()
-        .await
-    {
-        Ok(o) => {
-            let exit = o.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&o.stdout).to_string();
-            let stderr = String::from_utf8_lossy(&o.stderr).to_string();
-            let out = if stderr.is_empty() {
-                stdout
-            } else {
-                format!("{stdout}{stderr}")
-            };
-            (exit, out)
-        }
-        Err(_) => (-1, String::new()),
-    }
-}
 
 /// Build the full GAIT_* env-var set from a `HookContext`.
 /// Every hook invocation gets every variable — unset fields appear as empty strings or "0".
@@ -98,6 +69,7 @@ pub fn is_hook_env_key(key: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn ctx(event: &str) -> HookContext {
         HookContext {
@@ -107,26 +79,6 @@ mod tests {
             codebase: PathBuf::from("/tmp/code"),
             ..Default::default()
         }
-    }
-
-    #[tokio::test]
-    async fn run_hook_exit_zero_returns_stdout() {
-        let (exit, out) = run_hook("echo hello", &Default::default()).await;
-        assert_eq!(exit, 0);
-        assert!(out.contains("hello"), "got: {out}");
-    }
-
-    #[tokio::test]
-    async fn run_hook_nonzero_exit_captured() {
-        let (exit, _) = run_hook("exit 2", &Default::default()).await;
-        assert_eq!(exit, 2);
-    }
-
-    #[tokio::test]
-    async fn run_hook_stderr_included_in_output() {
-        let (exit, out) = run_hook("echo err >&2", &Default::default()).await;
-        assert_eq!(exit, 0);
-        assert!(out.contains("err"), "stderr must be included: {out}");
     }
 
     #[test]

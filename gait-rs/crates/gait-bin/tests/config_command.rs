@@ -76,6 +76,35 @@ fn config_tool_leaves_no_output_file() {
     );
 }
 
+#[test]
+#[serial_test::serial]
+fn pre_tool_hook_cannot_read_a_denied_path() {
+    let base = tempfile::tempdir().unwrap();
+    let plan = HashMap::from([
+        (
+            (Role::Parent, 0),
+            Reply::Tool("read", json!({"file_path": "open.txt"}).to_string()),
+        ),
+        ((Role::Parent, 1), Reply::Text("done")),
+    ]);
+    let mut run = Run::start_configured(
+        plan,
+        base.path(),
+        json!({
+            "sandbox": {"deny": {"read": ["$CODEBASE/secret.txt"]}},
+            "hooks": [{"event": "pre_tool", "tool": "read", "run": "cat open.txt; cat secret.txt; exit 1"}]
+        }),
+        &|_gd, code| {
+            fs::write(code.join("secret.txt"), "SECRET-VALUE").unwrap();
+            fs::write(code.join("open.txt"), "OPEN-VALUE").unwrap();
+        },
+    );
+    assert_eq!(run.finish(), 0);
+    let results = run.tool_results(Role::Parent, 1);
+    assert!(results.contains("OPEN-VALUE"), "{results}");
+    assert!(!results.contains("SECRET-VALUE"), "{results}");
+}
+
 /// Every file path under `root`, sorted.
 fn files(root: &std::path::Path) -> Vec<String> {
     let mut out = Vec::new();

@@ -18,6 +18,10 @@ Hooks run a shell command at fixed points in the turn loop — for validation, l
 
 If the same `event`/`tool` combination appears in both `gait.jsonc` and the agent's frontmatter, the agent's entry runs after the workspace's.
 
+## How the command runs
+
+The hook command does not run as a bare `sh -c` inside the agent process: it goes through the same `CommandRunner` door that config tools use (`gait-rs/crates/gait-state/src/command_runner.rs`). Each hook invocation runs in a **sealed per-call process** with `shell`'s scope — the same deny lists, network policy, and `shellWhitelist` as the `shell` tool — in the codebase directory, with only the variables a shell command normally gets plus the hook's `GAIT_*` variables below. Like config tools, hooks have no timeout.
+
 ## Events
 
 Source of truth: `crates/gait-state/src/proto/events.rs::hook_phase`.
@@ -29,9 +33,11 @@ Source of truth: `crates/gait-state/src/proto/events.rs::hook_phase`.
 | `post_step` | After the LLM response streams in, before its tool calls run. | Observation only. |
 | `pre_tool` | Before each tool call (respecting the `tool` filter). | **Non-zero exit blocks the tool call** — its stdout+stderr is returned to the model as the block reason instead of running the tool. |
 | `post_tool` | After a tool call executes. | Exit 0 with non-empty stdout **replaces the tool result**; non-zero exit appends the hook's output as an error annotation to the original result. |
-| `post_turn` | Once, at the very end of the turn. | Observation only. |
+| `post_turn` | Once, at the very end of the turn. | Observation only. Not run when the turn is cancelled or fails. |
 
 Every hook run is recorded to the session log as a `hook_run` event (with phase, command, exit code, output, and a full env snapshot), so hook activity replays with the rest of the transcript.
+
+An embedder that never starts the agent binary — one that only calls `embed::resolve_profile` — runs hooks inside its own process.
 
 ## Environment passed to the hook command
 

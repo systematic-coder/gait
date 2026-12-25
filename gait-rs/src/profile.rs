@@ -488,7 +488,10 @@ impl Profile {
             .hooks
             .iter()
             .map(|def| -> Box<dyn crate::types::Hook> {
-                Box::new(crate::config_hook::ConfigHook::new(def.clone()))
+                Box::new(crate::config_hook::ConfigHook::new(
+                    def.clone(),
+                    commands.clone(),
+                ))
             })
             .collect();
         let (allow, deny) = if self.hands_free {
