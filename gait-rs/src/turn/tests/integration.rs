@@ -3581,26 +3581,38 @@ fn done_only(done_id: &str) -> std::sync::Arc<dyn Provider> {
     })
 }
 
-/// Seeds a log that a re-run of the turn sees as an answered pause: the ask
-/// event with the given items, the user's reply, a fresh `turn_start` (as the
-/// spine writes before the resumed turn), and nothing else.
-fn seed_answered_pause(
-    ws: &TempDir,
-    session_id: &str,
-    items: &[pb::PermissionItem],
-    reply: &[pb::PermissionsReplyItem],
-) {
-    // Mirror run_turn_test_call_seeded: the session worktree must exist (as a
-    // real worktree, not a plain dir) before events are appended by hand.
-    crate::git::Repos::production()
-        .traces
-        .create_session_worktree(ws.path(), session_id)
-        .unwrap();
+/// Seeds a log that a re-run of the turn sees as an answered pause. The real
+/// `Permissions` ask is already in the log from the paused turn; append by
+/// hand only the user's reply and a fresh `turn_start` (as the spine writes
+/// before the resumed turn).
+fn seed_answered_pause(ws: &TempDir, session_id: &str, reply: &[pb::PermissionsReplyItem]) {
+    ensure_session_worktree(ws, session_id);
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    std::fs::create_dir_all(log.parent().unwrap()).unwrap();
+    crate::proto::wire::append(&log, crate::proto::events::permissions_reply(reply)).unwrap();
+    crate::proto::wire::append(&log, crate::proto::events::turn_start(Default::default())).unwrap();
+}
+
+/// Appends the verifier pause's ask event (the `verified_goal` item) by hand,
+/// for tests whose log starts at the answered pause.
+fn seed_verifier_ask(ws: &TempDir, session_id: &str, items: &[pb::PermissionItem]) {
+    ensure_session_worktree(ws, session_id);
     let log = crate::session::live::log_path(ws.path(), session_id);
     std::fs::create_dir_all(log.parent().unwrap()).unwrap();
     crate::proto::wire::append(&log, crate::proto::events::permissions(items)).unwrap();
-    crate::proto::wire::append(&log, crate::proto::events::permissions_reply(reply)).unwrap();
-    crate::proto::wire::append(&log, crate::proto::events::turn_start(Default::default())).unwrap();
+}
+
+/// The session worktree must exist (as a real worktree, not a plain dir)
+/// before events are appended by hand; `create_session_worktree` is not
+/// idempotent, so only create it when the mount point is absent.
+fn ensure_session_worktree(ws: &TempDir, session_id: &str) {
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    if !log.exists() && !crate::session::live::worktree_dir(ws.path(), session_id).exists() {
+        crate::git::Repos::production()
+            .traces
+            .create_session_worktree(ws.path(), session_id)
+            .unwrap();
+    }
 }
 
 fn ask_item_for(id: &str, tool: &str, args: serde_json::Value) -> pb::PermissionItem {
@@ -3704,7 +3716,6 @@ async fn approved_call_runs_once_and_the_identical_next_call_asks() {
     seed_answered_pause(
         &ws,
         session_id,
-        &asked,
         &[reply_for("tc-b3-1", pb::Decision::Allow)],
     );
     let provider = done_only("done-2");
@@ -3806,12 +3817,8 @@ async fn refused_call_is_recorded_as_denied_and_not_run() {
         "shell",
         serde_json::json!({ "cmd": "touch b3r.txt" }),
     );
-    seed_answered_pause(
-        &ws,
-        session_id,
-        &[item],
-        &[reply_for("tc-b3-2", pb::Decision::Deny)],
-    );
+    seed_verifier_ask(&ws, session_id, &[item]);
+    seed_answered_pause(&ws, session_id, &[reply_for("tc-b3-2", pb::Decision::Deny)]);
 
     let provider = done_only("done-1");
     let shell = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
@@ -3875,10 +3882,10 @@ async fn approved_call_still_obeys_the_deny_list() {
         "shell",
         serde_json::json!({ "cmd": "touch b3d.txt" }),
     );
+    seed_verifier_ask(&ws, session_id, &[item]);
     seed_answered_pause(
         &ws,
         session_id,
-        &[item],
         &[reply_for("tc-b3-3", pb::Decision::Allow)],
     );
 
@@ -3974,7 +3981,8 @@ async fn once_approved_verifier_runs() {
     let cmd = "touch verified-b4.txt".to_string();
 
     let item = verifier_ask_for(&cmd);
-    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+    seed_verifier_ask(&ws, session_id, &[item]);
+    seed_answered_pause(&ws, session_id, &[once_allow_for("verified_goal")]);
 
     let (provider, _captured) = make_mock_provider(vec![vec![
         StreamChunk::Text("Task done".into()),
@@ -4032,7 +4040,8 @@ async fn once_approval_does_not_cover_the_next_verification() {
     let cmd = format!("bash {}", script.display());
 
     let item = verifier_ask_for(&cmd);
-    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+    seed_verifier_ask(&ws, session_id, &[item]);
+    seed_answered_pause(&ws, session_id, &[once_allow_for("verified_goal")]);
 
     // Two completions: the first is verified (and fails), the second must pause.
     let (provider, _captured) = make_mock_provider(vec![
@@ -4087,7 +4096,8 @@ async fn once_approved_verifier_is_not_allowed_to_the_model() {
     let cmd = "touch verified-model-b4.txt".to_string();
 
     let item = verifier_ask_for(&cmd);
-    seed_answered_pause(&ws, session_id, &[item], &[once_allow_for("verified_goal")]);
+    seed_verifier_ask(&ws, session_id, &[item]);
+    seed_answered_pause(&ws, session_id, &[once_allow_for("verified_goal")]);
 
     let provider = single_call_then_done(
         "tc-b4-1",

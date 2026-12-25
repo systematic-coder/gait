@@ -246,19 +246,6 @@ pub(crate) async fn run_tools(
             continue;
         }
         let user_approved = state.approved_ids.contains(&tc.tool_call_id);
-        // The gate must log the ToolCall even when the user's answer skips the
-        // classifier: a refused id is denied (and needs its tool_call event
-        // before the denied result below), and an approved id must leave a
-        // tool_call in the log for `answered_pause`'s already-ran check and for
-        // the transcript. The normal execution path logs it inside
-        // `execute_tool_call`; these override paths never get there.
-        if state.rejected_ids.contains(&tc.tool_call_id) || user_approved {
-            env.emitter.record(events::tool_call(
-                tc.tool_call_id.clone(),
-                tc.tool_name.clone(),
-                &tc.args,
-            ))?;
-        }
         match gate_classify(tc, tool, env.effective_allow, env.deny, env.auto) {
             GateDecision::Deny => {
                 denied_ids.insert(tc.tool_call_id.clone());

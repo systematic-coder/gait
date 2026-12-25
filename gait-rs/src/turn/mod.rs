@@ -360,50 +360,47 @@ pub async fn run_turn(
     // entirely (finalize runs on it below); Continue falls through into it.
     let mut pre_loop_outcome: Option<finalize::StepOutcome> = None;
     if !answered.approved.is_empty() || !answered.rejected.is_empty() {
-        // One dispatch per answered id, in pause order, each through the
+        // One dispatch for all answered ids, in pause order, through the
         // full gate path (deny hooks, pre/post_tool, cancel, unlock pauses,
         // the `code` tool) inside `run_tools`.
-        for (id, name, args) in answered.approved.iter().chain(answered.rejected.iter()) {
-            let args: serde_json::Value = match args {
-                Some(st) => serde_json::to_value(st).unwrap_or(serde_json::Value::Null),
-                None => serde_json::Value::Null,
-            };
-            state.approved_ids.clear();
-            state.rejected_ids.clear();
-            if answered.approved.iter().any(|(aid, _, _)| aid == id) {
-                state.approved_ids.insert(id.clone());
-            } else {
-                state.rejected_ids.insert(id.clone());
-            }
-            let call = ToolCall {
-                tool_call_id: id.clone(),
-                tool_name: name.clone(),
-                args,
-            };
-            match execute::run_tools(
-                &env,
-                &mut state,
-                &persist,
-                0,
-                String::new(),
-                vec![call],
-                Vec::new(),
-            )
-            .await
-            {
-                Ok(finalize::StepOutcome::Continue) => {}
-                Ok(other) => {
-                    pre_loop_outcome = Some(other);
-                    break;
+        let calls = answered
+            .approved
+            .iter()
+            .chain(answered.rejected.iter())
+            .map(|(id, name, args)| {
+                let args: serde_json::Value = match args {
+                    Some(st) => serde_json::to_value(st).unwrap_or(serde_json::Value::Null),
+                    None => serde_json::Value::Null,
+                };
+                if answered.approved.iter().any(|(aid, _, _)| aid == id) {
+                    state.approved_ids.insert(id.clone());
+                } else {
+                    state.rejected_ids.insert(id.clone());
                 }
-                Err(e) => {
-                    pre_loop_outcome = Some(finalize::StepOutcome::Fail(e));
-                    break;
+                ToolCall {
+                    tool_call_id: id.clone(),
+                    tool_name: name.clone(),
+                    args,
                 }
-            }
-            state.approved_ids.clear();
-            state.rejected_ids.clear();
-        }
+            })
+            .collect::<Vec<_>>();
+        pre_loop_outcome = match execute::run_tools(
+            &env,
+            &mut state,
+            &persist,
+            0,
+            String::new(),
+            calls,
+            Vec::new(),
+        )
+        .await
+        {
+            Ok(finalize::StepOutcome::Continue) => None,
+            Ok(other) => Some(other),
+            Err(e) => Some(finalize::StepOutcome::Fail(e)),
+        };
+        state.approved_ids.clear();
+        state.rejected_ids.clear();
     }
 
     let outcome = if let Some(outcome) = pre_loop_outcome {
