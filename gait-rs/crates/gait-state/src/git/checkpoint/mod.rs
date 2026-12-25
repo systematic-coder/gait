@@ -341,6 +341,7 @@ impl CheckpointRepo for GitCheckpointRepo {
         let mut kept = read_kept(&git_dir)?;
         let kept_snapshot = kept.clone();
         let mut index = shadow.index()?;
+        let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
         // Equivalent of `git add -A`, but skip nested git repos (linked worktrees
         // and submodules). libgit2 validates directory paths as gitlink entries
         // before consulting gitignore rules, so a directory containing a `.git`
@@ -350,23 +351,19 @@ impl CheckpointRepo for GitCheckpointRepo {
             ["."].iter(),
             IndexAddOption::DEFAULT,
             Some(&mut |path: &std::path::Path, _: &[u8]| -> i32 {
-                if is_nested_repo(codebase, path) || kept_covers(&kept_snapshot, path) {
+                if is_nested_repo(codebase, path)
+                    || (kept_covers(&kept_snapshot, path) && !protection.is_tracked(path))
+                {
                     1
                 } else {
                     0
                 }
             }),
         )?;
-        {
-            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
-            for rel in tracked_paths_to_add(codebase, &protection, &index) {
-                let _ = index.add_path(&rel);
-            }
+        for rel in tracked_paths_to_add(codebase, &protection, &index) {
+            let _ = index.add_path(&rel);
         }
-        let dropped = {
-            let protection = Protection::new(codebase_repo.as_ref(), &shadow, &kept)?;
-            drop_protected(&mut index, &protection)
-        };
+        let dropped = drop_protected(&mut index, &protection);
         index.write()?;
         record_kept(&git_dir, &shadow, &mut kept, dropped)?;
         let tree_id = index.write_tree()?;

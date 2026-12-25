@@ -563,6 +563,48 @@ fn checkpoint_keeps_a_tracked_file_that_matches_the_exclude_file() {
 }
 
 #[test]
+fn checkpoint_refreshes_a_kept_path_the_codebase_tracks() {
+    let (ws, cb, id) = fixture();
+    std::fs::write(cb.path().join(".gitignore"), "b.txt\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    std::fs::write(cb.path().join("b.txt"), "v1\n").unwrap();
+    let cp1 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(!shadow_has_path(ws.path(), &id, &cp1, "b.txt"));
+
+    // Force-add b.txt to the codebase index while it stays in `info/kept`,
+    // snapshot it once, then change it again.
+    let repo = Repository::open(cb.path()).unwrap();
+    let mut idx = repo.index().unwrap();
+    idx.add_path(Path::new("b.txt")).unwrap();
+    idx.write().unwrap();
+    std::fs::write(cb.path().join("b.txt"), "v2\n").unwrap();
+    let cp2 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(2))
+        .unwrap();
+    assert!(shadow_has_path(ws.path(), &id, &cp2, "b.txt"));
+
+    std::fs::write(cb.path().join("b.txt"), "v3\n").unwrap();
+    let cp3 = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(3))
+        .unwrap();
+    let shadow = Repository::open_bare(&checkpoint_git_dir(ws.path(), &id)).unwrap();
+    let tree = shadow
+        .find_commit(Oid::from_str(&cp3).unwrap())
+        .unwrap()
+        .tree()
+        .unwrap();
+    let entry = tree.get_path(Path::new("b.txt")).unwrap();
+    let blob = shadow.find_blob(entry.id()).unwrap();
+    assert_eq!(
+        blob.content(),
+        b"v3\n",
+        "a kept path the codebase tracks must be refreshed in every snapshot"
+    );
+}
+
+#[test]
 fn undo_twice_keeps_a_file_ignored_only_until_the_first_undo() {
     let (ws, cb, id) = fixture();
     std::fs::write(cb.path().join(".gitignore"), "target/\n").unwrap();
