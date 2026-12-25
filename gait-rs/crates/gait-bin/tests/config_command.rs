@@ -78,7 +78,7 @@ fn config_tool_leaves_no_output_file() {
 
 #[test]
 #[serial_test::serial]
-fn pre_tool_hook_cannot_read_a_denied_path() {
+fn pre_tool_hook_runs_and_cannot_read_a_denied_path() {
     let base = tempfile::tempdir().unwrap();
     let plan = HashMap::from([
         (
@@ -103,6 +103,7 @@ fn pre_tool_hook_cannot_read_a_denied_path() {
     let results = run.tool_results(Role::Parent, 1);
     assert!(results.contains("OPEN-VALUE"), "{results}");
     assert!(!results.contains("SECRET-VALUE"), "{results}");
+    assert!(results.contains("[Blocked by hook]"), "{results}");
 }
 
 /// Every file path under `root`, sorted.
