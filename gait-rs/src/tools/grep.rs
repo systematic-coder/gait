@@ -458,7 +458,6 @@ impl GrepTool {
             output_path.display()
         )))
     }
-
 }
 
 #[cfg(test)]
