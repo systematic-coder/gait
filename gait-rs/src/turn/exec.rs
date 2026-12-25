@@ -19,63 +19,6 @@ use crate::types::{
 
 use super::curate::apply_curate_filter;
 
-/// Helper function to deserialize u8 from either integer or float
-fn deserialize_u8_from_number<'de, D>(deserializer: D) -> Result<u8, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    use serde::de::{self, Deserialize};
-    use serde_json::Value;
-
-    match Value::deserialize(deserializer)? {
-        Value::Number(n) => {
-            if let Some(i) = n.as_u64() {
-                u8::try_from(i).map_err(de::Error::custom)
-            } else if let Some(f) = n.as_f64() {
-                // Handle floats like 2.0
-                if f.fract() == 0.0 && (0.0..=255.0).contains(&f) {
-                    Ok(f as u8)
-                } else {
-                    Err(de::Error::custom("number is not a valid u8"))
-                }
-            } else {
-                Err(de::Error::custom("number is not a valid u8"))
-            }
-        }
-        _ => Err(de::Error::custom("expected a number")),
-    }
-}
-
-/// Serializable pending-verification state for a verifier command that
-/// was paused waiting for permission or sandbox approval. Contains all
-/// information needed to resume execution and restore turn state.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
-pub(super) struct PendingVerifierAttempt {
-    /// Unique attempt identifier (e.g., "attempt-1", "attempt-2", ...)
-    pub attempt_id: String,
-    /// The fixed verifier command that is pending execution
-    pub command: String,
-    /// Completion candidate: message text
-    pub completion_message: String,
-    /// Completion candidate: result (null or a value)
-    pub completion_result: Option<serde_json::Value>,
-    /// Completion candidate: whether it was implicit (plain text) or explicit (structured_done)
-    pub completion_implicit: bool,
-    /// Any structured-result validation diagnostics from the completion attempt
-    pub schema_diagnostics: Option<String>,
-    /// What kind of pause this is: "permission" or "sandbox"
-    pub pause_kind: String,
-    /// Snapshot of schema_retries_remaining at pause time
-    #[serde(deserialize_with = "deserialize_u8_from_number")]
-    pub schema_retries_remaining: u8,
-    /// Snapshot of done_nudges_remaining at pause time
-    #[serde(deserialize_with = "deserialize_u8_from_number")]
-    pub done_nudges_remaining: u8,
-    /// Snapshot of verified_goal_retries_remaining at pause time
-    #[serde(deserialize_with = "deserialize_u8_from_number")]
-    pub verified_goal_retries_remaining: u8,
-}
-
 /// Output of one tool execution: the parts for the in-memory message, the
 /// in-memory result, and the log event ID so a Replace can target it later.
 pub(super) struct ToolExecResult {

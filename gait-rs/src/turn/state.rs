@@ -93,12 +93,6 @@ pub(crate) struct TurnState {
     /// Seeded from `caps.output_schema_retries`.
     pub schema_retries_remaining: u8,
 
-    /// Remaining retries for the "you must finish by calling
-    /// `structured_done`" nudge (the `done_nudges_remaining` budget on
-    /// implicit-done). Seeded from `caps.output_schema_retries` — same budget
-    /// as `schema_retries_remaining` today.
-    pub done_nudges_remaining: u8,
-
     /// Remaining retries for verifier command failures. Seeded from
     /// `caps.output_schema_retries` (same budget as schema_retries and done_nudges).
     /// Decremented when the verified_goal command exits nonzero or has an execution error.
@@ -118,10 +112,6 @@ pub(crate) struct TurnState {
     /// User's verified goal for this turn, if any.
     /// Seeded from `caps.verified_goal` in `TurnState::new`.
     pub verified_goal: Option<String>,
-
-    /// Pending verifier attempt waiting for permission or sandbox approval, if any.
-    /// Restored during resume from a saved pending-verification event.
-    pub pending_verifier_attempt: Option<super::exec::PendingVerifierAttempt>,
 
     /// Counter for generating unique attempt IDs for verified_goal events.
     pub verifier_attempt_counter: u32,
@@ -196,7 +186,7 @@ pub(crate) struct TurnEnv<'a> {
 impl TurnState {
     /// Construct a `TurnState` seeded from the resolved profile.
     ///
-    /// - Retry budgets (`schema_retries_remaining`, `done_nudges_remaining`)
+    /// - Retry budgets (`schema_retries_remaining`)
     ///   come from `caps.output_schema_retries`.
     /// - `messages` and `turn_ctx` are left empty / `None`; the setup section
     ///   of `run_turn` populates them after the resume-detection branch.
@@ -222,12 +212,10 @@ impl TurnState {
             messages: Vec::new(),
             turn_ctx: None,
             schema_retries_remaining: caps.output_schema_retries,
-            done_nudges_remaining: caps.output_schema_retries,
             verified_goal_retries_remaining: caps.output_schema_retries,
             tools: Vec::new(),
             entries: Vec::new(),
             verified_goal: caps.verified_goal.clone(),
-            pending_verifier_attempt: None,
             verifier_attempt_counter: 0,
         }
     }
@@ -277,7 +265,6 @@ mod tests {
         let caps = ResolvedProfile::for_test(provider, vec![], vec![], vec![]);
         let st = TurnState::new(&caps);
         assert_eq!(st.schema_retries_remaining, 3);
-        assert_eq!(st.done_nudges_remaining, 3);
         assert_eq!(st.verified_goal_retries_remaining, 3);
         assert!(st.messages.is_empty());
         assert!(st.entries.is_empty());
@@ -288,7 +275,6 @@ mod tests {
         assert_eq!(st.final_step_index, 0);
         assert!(st.all_turn_text.is_empty());
         assert!(st.verified_goal.is_none());
-        assert!(st.pending_verifier_attempt.is_none());
         assert_eq!(st.verifier_attempt_counter, 0);
     }
 }

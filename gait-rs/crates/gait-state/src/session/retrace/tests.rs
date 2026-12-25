@@ -2416,9 +2416,9 @@ fn full_tool_history_survives_a_resumed_turn() {
     ));
     // The resumed dispatch: a brand-new process attaches to the same session
     // and appends the user's reply as plain UserText (this is the
-    // `--task <reply>` "literal one-shot node" path, not a PermissionsReply
-    // resume — see `turn::resume::apply_if_pending`'s `did_resume = false`
-    // branch, which is what actually runs here).
+    // `--task <reply>` "literal one-shot node" path; no PermissionsReply
+    // resume ever runs — `begin_turn` appends `TurnStart` before the turn
+    // reads the log, so a resume of a reply can never match).
     bodies.push(events::user_text(
         "Answer to your question: proceed with Option 1/C ...".into(),
     ));

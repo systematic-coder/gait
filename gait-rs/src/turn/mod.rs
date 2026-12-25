@@ -93,13 +93,6 @@ pub(super) fn event_kind(e: &Event) -> Option<payload::Kind> {
     }
 }
 
-/// Proto tool-input `Struct` → `serde_json::Value` (object, or Null if unset).
-fn input_value(s: &Option<pbjson_types::Struct>) -> serde_json::Value {
-    s.as_ref()
-        .map(|st| serde_json::to_value(st).unwrap_or(serde_json::Value::Null))
-        .unwrap_or(serde_json::Value::Null)
-}
-
 #[derive(Debug, Clone)]
 pub enum TurnResult {
     Done {
@@ -286,19 +279,9 @@ pub async fn run_turn(
         &ingestor,
         emitter,
         &mut state,
-        &codebase_path,
-        &gait_dir,
-        &session_id,
-        sandbox_on,
-        relay.as_ref(),
         &codebase_hash,
         &dirty_files,
         &processes,
-        &effective_allow,
-        &deny,
-        auto,
-        classifier.as_ref(),
-        classify_policy.as_ref(),
     )
     .await?;
 

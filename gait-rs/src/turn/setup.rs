@@ -741,7 +741,7 @@ pub(crate) async fn build_test_turn_state(
         effective_allow,
         deny,
         pre_events,
-        sandbox_on,
+        sandbox_on: _,
         relay,
         codebase_hash,
         dirty_files,
@@ -749,9 +749,9 @@ pub(crate) async fn build_test_turn_state(
         agent_whitelist,
         ingestor,
         system_prompt,
-        auto,
-        classifier,
-        classify_policy,
+        auto: _,
+        classifier: _,
+        classify_policy: _,
         ..
     } = data;
     super::resume::apply_if_pending(
@@ -759,19 +759,9 @@ pub(crate) async fn build_test_turn_state(
         &ingestor,
         emitter,
         &mut state,
-        &codebase_path,
-        &gait_dir,
-        &session_id,
-        sandbox_on,
-        relay.as_ref(),
         &codebase_hash,
         &dirty_files,
         &processes,
-        &effective_allow,
-        &deny,
-        auto,
-        classifier.as_ref(),
-        classify_policy.as_ref(),
     )
     .await?;
     finish_after_resume(

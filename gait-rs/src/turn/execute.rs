@@ -923,24 +923,6 @@ pub(crate) async fn verify_completion(
                     }
                 }
                 Ok(super::exec::VerifierDispatchOutcome::NeedsPermission(items)) => {
-                    // Store pending completion for resumption after approval
-                    state.pending_verifier_attempt = Some(super::exec::PendingVerifierAttempt {
-                        attempt_id: attempt_id.clone(),
-                        command: verified_goal.clone(),
-                        completion_message: completion_message.clone(),
-                        completion_result: completion_result.clone(),
-                        completion_implicit,
-                        schema_diagnostics: if schema_failure {
-                            Some(feedback_messages.join("\n"))
-                        } else {
-                            None
-                        },
-                        pause_kind: "permission".to_string(),
-                        schema_retries_remaining: state.schema_retries_remaining,
-                        done_nudges_remaining: state.done_nudges_remaining,
-                        verified_goal_retries_remaining: state.verified_goal_retries_remaining,
-                    });
-
                     // Emit pending verified_goal event
                     let completion = serde_json::json!({
                         "message": completion_message,
@@ -966,24 +948,6 @@ pub(crate) async fn verify_completion(
                     return Ok(StepOutcome::Pause(PauseKind::Permissions));
                 }
                 Ok(super::exec::VerifierDispatchOutcome::NeedsSandboxUnlock(denial)) => {
-                    // Store pending completion for resumption after sandbox unlock
-                    state.pending_verifier_attempt = Some(super::exec::PendingVerifierAttempt {
-                        attempt_id: attempt_id.clone(),
-                        command: verified_goal.clone(),
-                        completion_message: completion_message.clone(),
-                        completion_result: completion_result.clone(),
-                        completion_implicit,
-                        schema_diagnostics: if schema_failure {
-                            Some(feedback_messages.join("\n"))
-                        } else {
-                            None
-                        },
-                        pause_kind: "sandbox".to_string(),
-                        schema_retries_remaining: state.schema_retries_remaining,
-                        done_nudges_remaining: state.done_nudges_remaining,
-                        verified_goal_retries_remaining: state.verified_goal_retries_remaining,
-                    });
-
                     // Emit pending verified_goal event
                     let completion = serde_json::json!({
                         "message": completion_message,
@@ -1436,7 +1400,6 @@ mod classify_gate_tests {
             messages: Vec::new(),
             turn_ctx: None,
             schema_retries_remaining: 0,
-            done_nudges_remaining: 0,
             verified_goal_retries_remaining: 0,
             tools: vec![Arc::new(crate::types::ToolDef {
                 name: "test_tool".into(),
@@ -1449,7 +1412,6 @@ mod classify_gate_tests {
             })],
             entries: Vec::new(),
             verified_goal: None,
-            pending_verifier_attempt: None,
             verifier_attempt_counter: 0,
         }
     }

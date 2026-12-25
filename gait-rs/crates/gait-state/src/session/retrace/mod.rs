@@ -1357,8 +1357,7 @@ impl Projection for ActivePermissions {
                             state.deny_session.insert(pat);
                         } // forward revoke of any prior allow + a standing deny
                         // agent/global via config seed; once-allow covers only
-                        // the call it was asked about (handled at the resume /
-                        // verifier dispatch sites); once-deny is a no-op.
+                        // the call it was asked about; once-deny is a no-op.
                         _ => {}
                     }
                 }
