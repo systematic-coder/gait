@@ -359,7 +359,15 @@ pub async fn run_turn(
     // Any non-Continue outcome from these dispatches skips the step loop
     // entirely (finalize runs on it below); Continue falls through into it.
     let mut pre_loop_outcome: Option<finalize::StepOutcome> = None;
+    let mut next_step_index = 0usize;
     if !answered.approved.is_empty() || !answered.rejected.is_empty() {
+        // Stamp the emitter scope before the pre-loop dispatch so the tool
+        // results are not recorded with a stale scope.
+        emitter.set_scope(crate::proto::envelope::EventScope::Step {
+            run: current_run,
+            turn: current_turn,
+            step: 0,
+        });
         // One dispatch for all answered ids, in pause order, through the
         // full gate path (deny hooks, pre/post_tool, cancel, unlock pauses,
         // the `code` tool) inside `run_tools`.
@@ -401,12 +409,15 @@ pub async fn run_turn(
         };
         state.approved_ids.clear();
         state.rejected_ids.clear();
+        // The step loop starts at the next step index after the pre-loop
+        // dispatch, so the first model step does not reuse step 0's event scope.
+        next_step_index = 1;
     }
 
     let outcome = if let Some(outcome) = pre_loop_outcome {
         outcome
     } else {
-        let mut step_index = 0usize;
+        let mut step_index = next_step_index;
         'turn: loop {
             if step_index >= max_iter.unwrap_or(100) {
                 break 'turn finalize::StepOutcome::MaxSteps {

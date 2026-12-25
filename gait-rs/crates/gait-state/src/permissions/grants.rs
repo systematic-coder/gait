@@ -126,7 +126,7 @@ pub fn answered_pause(
     muts: &std::collections::HashMap<String, MutationState>,
 ) -> Answered {
     use crate::proto::gait::log::v1::payload::Kind;
-    use crate::proto::gait::log::v1::{Decision, Scope};
+    use crate::proto::gait::log::v1::Decision;
 
     let mut out = Answered::default();
 
@@ -179,7 +179,6 @@ pub fn answered_pause(
         if let Kind::PermissionsReply(r) = kind {
             for item in &r.items {
                 let decision = Decision::try_from(item.decision).unwrap_or(Decision::Unspecified);
-                let _ = Scope::try_from(item.scope).unwrap_or(Scope::Unspecified);
                 match decision {
                     Decision::Allow => {
                         allowed.insert(item.id.clone());
