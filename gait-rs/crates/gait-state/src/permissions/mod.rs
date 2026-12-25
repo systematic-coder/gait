@@ -34,7 +34,7 @@
 //! | `Global` | config (`gait.jsonc` `allow[]`)                         | the `seed` passed to [`grants::effective_allow`]              | until removed from config                                      |
 //! | `Mode`   | `modes/<name>/MODE.md` `allow[]`                      | [`grants::overlay_mode_permissions`], applied after `effective_allow` is resolved | while the mode is active / until changed                       |
 //! | `Session`| log (`PermissionsReply` events)                         | `retrace::ActivePermissions` fold (session bucket)            | the current session                                            |
-//! | `Once`   | log (`PermissionsReply` events)                         | `retrace::ActivePermissions` fold (once bucket)               | one turn — cleared at `RunComplete`                           |
+//! | `Once`   | log (`PermissionsReply` events)                         | the resume path runs the approved call directly from the reply; the `verified_goal` verifier consults the reply items at its dispatch site (`grants::verifier_once_allow`) | the single call it was asked about |
 //!
 //! Session-scoped `Deny` forward-revokes a prior session-granted allow via the
 //! `retrace::ActivePermissions` fold, AND adds the pattern to the fold's
@@ -48,8 +48,8 @@
 //!
 //! # 3. The single-matcher invariant
 //!
-//! All grant sources — config seed, mode overlay, replayed
-//! `session ∪ once` grants — collapse into **one**
+//! All grant sources — config seed, mode overlay, replayed session grants —
+//! collapse into **one**
 //! `effective_allow: Vec<String>` built by [`grants::effective_allow`] and
 //! matched by exactly one predicate, [`matching::matches_pattern_entry`]
 //! (reached through [`matching::is_request_approved`],

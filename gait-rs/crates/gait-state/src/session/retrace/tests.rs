@@ -655,7 +655,7 @@ fn active_agent_and_permissions_projections_agree_over_the_same_event_set() {
         &HashMap::new(),
     );
     assert!(
-        allow_state.session.is_empty() && allow_state.once.is_empty(),
+        allow_state.session.is_empty(),
         "permission stub yields no grants yet"
     );
 }
@@ -793,7 +793,7 @@ fn active_raw_messages_checkpoint_keeps_only_latest_summary_and_later_pairs() {
 }
 
 #[test]
-fn permissions_session_persists_once_expires_on_run_complete() {
+fn permissions_session_persists_once_grants_nothing() {
     use std::collections::{HashMap, HashSet};
     let evs = mint_events(vec![
         events::permissions_reply(&[pb::PermissionsReplyItem {
@@ -808,7 +808,6 @@ fn permissions_session_persists_once_expires_on_run_complete() {
             text: Some("shell:ls".into()),
             scope: pb::Scope::Once as i32,
         }]),
-        events::run_complete(pb::RunComplete::default()),
     ]);
     let st = run_projection(
         &ActivePermissions {
@@ -819,11 +818,11 @@ fn permissions_session_persists_once_expires_on_run_complete() {
     );
     assert!(
         st.session.contains("shell:cargo test"),
-        "session grant persists past RunComplete"
+        "session grant persists"
     );
     assert!(
-        !st.once.contains("shell:ls"),
-        "once grant expires at RunComplete"
+        !st.session.contains("shell:ls"),
+        "a once approve grants nothing"
     );
 }
 
@@ -894,8 +893,8 @@ fn permissions_session_deny_populates_deny_session_bucket() {
 #[test]
 fn permissions_projection_effective_allow_includes_session_grant() {
     // Was `fold_effective_allow_includes_session_grant`, driven through the
-    // dead `fold()` wrapper (deleted). `effective_allow` was just
-    // `ActivePermissions`'s session ∪ once union, computed directly here.
+    // dead `fold()` wrapper (deleted). `effective_allow` is just
+    // `ActivePermissions`'s session set, computed directly here.
     use std::collections::HashMap;
     let evs = mint_events(vec![events::permissions_reply(&[
         pb::PermissionsReplyItem {
@@ -912,11 +911,8 @@ fn permissions_projection_effective_allow_includes_session_grant() {
         &evs,
         &HashMap::new(),
     );
-    let effective_allow: std::collections::HashSet<String> = allow_state
-        .session
-        .union(&allow_state.once)
-        .cloned()
-        .collect();
+    let effective_allow: std::collections::HashSet<String> =
+        allow_state.session.iter().cloned().collect();
     assert!(
         effective_allow.contains("shell:git status"),
         "session grants must flatten into effective_allow"

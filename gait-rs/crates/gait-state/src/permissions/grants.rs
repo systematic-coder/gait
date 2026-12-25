@@ -27,9 +27,10 @@ use crate::proto::gait::log::v1::Event;
 use crate::session::retrace::{run_projection, MutationState};
 use std::collections::HashSet;
 
-/// Resolve the config seed + replayed session/once grants into the flat
-/// allow-list the gate matches against: `session ∪ once`, seeded by `seed`
-/// (config global+agent). Callers still build `evs`/`muts` via
+/// Resolve the config seed + replayed session grants into the flat
+/// allow-list the gate matches against: `session`, seeded by `seed`
+/// (config global+agent). A `Once`-scope Allow grants nothing here — it
+/// approves only the call it was asked about. Callers still build `evs`/`muts` via
 /// `active_mutations` + `apply_cascade` (the mutation cascade is not
 /// permission-specific and stays with the caller) — this fn only runs the
 /// [`ActivePermissions`] projection and unions `session ∪ once`.
@@ -39,7 +40,70 @@ pub fn effective_allow(
     muts: &std::collections::HashMap<String, MutationState>,
 ) -> Vec<String> {
     let st = run_projection(&ActivePermissions { seed }, evs, muts);
-    st.session.union(&st.once).cloned().collect()
+    st.session.iter().cloned().collect()
+}
+
+/// The Once-scope Allow patterns that cover the *pending* verifier attempt, and
+/// nothing else. An ordinary approved call is run directly from the reply by the
+/// resume path, so a once grant needs no stored state; the one exception is the
+/// `verified_goal` verifier: after its approval pauses the run, the next
+/// `verify_completion` gates the same command again through
+/// `dispatch_verifier`. This fold walks the log and returns the `text` of
+/// Once-scope Allow reply items with id `verified_goal` that appear after the
+/// last `verified_goal` event with status `pending`, with no `passed` or
+/// `failed` `verified_goal` event after them. Pure; nothing is stored.
+pub fn verifier_once_allow(
+    evs: &[Event],
+    muts: &std::collections::HashMap<String, MutationState>,
+) -> Vec<String> {
+    let mut active = false;
+    let mut out: Vec<String> = Vec::new();
+    for (ev, kind) in crate::session::retrace::effective_kinds(evs, muts) {
+        match kind {
+            crate::proto::gait::log::v1::payload::Kind::Raw(raw)
+                if raw.r#type == "verified_goal" =>
+            {
+                let status = raw
+                    .payload
+                    .as_ref()
+                    .and_then(|p| p.fields.get("status"))
+                    .and_then(|v| match &v.kind {
+                        Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+                        _ => None,
+                    });
+                match status {
+                    Some("pending") => {
+                        active = true;
+                        out.clear();
+                    }
+                    Some("passed") | Some("failed") => {
+                        active = false;
+                        out.clear();
+                    }
+                    _ => {}
+                }
+                let _ = ev;
+            }
+            crate::proto::gait::log::v1::payload::Kind::PermissionsReply(r) if active => {
+                for item in &r.items {
+                    let decision = crate::proto::gait::log::v1::Decision::try_from(item.decision)
+                        .unwrap_or(crate::proto::gait::log::v1::Decision::Unspecified);
+                    let scope = crate::proto::gait::log::v1::Scope::try_from(item.scope)
+                        .unwrap_or(crate::proto::gait::log::v1::Scope::Unspecified);
+                    if item.id == "verified_goal"
+                        && decision == crate::proto::gait::log::v1::Decision::Allow
+                        && scope == crate::proto::gait::log::v1::Scope::Once
+                    {
+                        if let Some(text) = &item.text {
+                            out.push(text.clone());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Deny-side mirror of [`effective_allow`]: session-scoped Reject patterns

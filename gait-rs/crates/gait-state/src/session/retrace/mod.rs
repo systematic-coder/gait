@@ -1313,7 +1313,6 @@ pub fn coalesce(raw: Vec<Message>) -> Vec<Message> {
 #[derive(Default)]
 pub struct AllowState {
     pub session: std::collections::HashSet<String>,
-    pub once: std::collections::HashSet<String>,
     pub deny_session: std::collections::HashSet<String>,
 }
 
@@ -1321,7 +1320,7 @@ pub struct AllowState {
 /// (global+agent grants, already loaded). Folds `PermissionsReply` as an
 /// append-only ledger: a `session` approve inserts and a `session` deny REMOVES
 /// the pattern (the honest forward revoke — both events stay in the Log; only the
-/// derived set changes); a `once` approve is active until the next `RunComplete`.
+/// derived set changes); a `once` approve grants nothing (see `AllowState`).
 /// A session-scoped Reject additionally inserts into `deny_session` (see its
 /// doc comment) — this is safe from override races because `gate::classify`
 /// always checks the deny tier before the allow tier, regardless of event order.
@@ -1336,13 +1335,11 @@ impl Projection for ActivePermissions {
     fn seed(&self) -> Self::State {
         AllowState {
             session: self.seed.clone(),
-            once: Default::default(),
             deny_session: Default::default(),
         }
     }
     fn apply(&self, state: &mut Self::State, _ev: &Event, kind: &payload::Kind) {
         match kind {
-            payload::Kind::RunComplete(_) => state.once.clear(),
             payload::Kind::PermissionsReply(r) => {
                 for item in &r.items {
                     let Some(pat) = item.text.clone() else {
@@ -1359,10 +1356,9 @@ impl Projection for ActivePermissions {
                             state.session.remove(&pat);
                             state.deny_session.insert(pat);
                         } // forward revoke of any prior allow + a standing deny
-                        (pb::Scope::Once, pb::Decision::Allow) => {
-                            state.once.insert(pat);
-                        }
-                        // agent/global via config seed; once-deny is a no-op.
+                        // agent/global via config seed; once-allow covers only
+                        // the call it was asked about (handled at the resume /
+                        // verifier dispatch sites); once-deny is a no-op.
                         _ => {}
                     }
                 }
