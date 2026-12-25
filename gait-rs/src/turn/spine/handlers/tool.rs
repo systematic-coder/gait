@@ -424,7 +424,15 @@ pub async fn run_tool_as_spine(
                 _ => None,
             })
             .unwrap_or("");
-        sandbox_free = sandbox_cfg.hooks.unsandboxed && hooks.iter().any(|h| h.run == cmd);
+        let configured = hooks.iter().any(|h| h.run == cmd);
+        if !configured {
+            remove_jail(&jail);
+            return error_feedback(
+                "[gait] hook refused: the command is not listed under hooks in gait.jsonc.",
+                caller,
+            );
+        }
+        sandbox_free = sandbox_cfg.hooks.unsandboxed;
         crate::sandbox::ceiling::compute_scope(
             crate::sandbox::ceiling::hook_access(sandbox_cfg),
             sandbox_cfg,
@@ -2985,6 +2993,11 @@ mod tests {
         let session = "s";
         std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
         let canonical = ws.path().canonicalize().unwrap();
+        let hooks = [crate::config::HookDef {
+            event: "pre_tool".into(),
+            tool: None,
+            run: "echo a".into(),
+        }];
 
         let impulse = Impulse {
             tool: crate::tools::command::HOOK_TOOL.into(),
@@ -3005,7 +3018,7 @@ mod tests {
         let _ = run_tool_as_spine(
             impulse,
             &cfg,
-            &[],
+            &hooks,
             ws.path(),
             ws.path(),
             session,
@@ -3037,6 +3050,144 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn an_unconfigured_hook_command_is_refused() {
+        let cfg: crate::config::SandboxConfig =
+            serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
+        let hooks = [crate::config::HookDef {
+            event: "pre_tool".into(),
+            tool: None,
+            run: "echo a".into(),
+        }];
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+
+        for cmd in ["echo b", "echo a; echo b", "echo a"] {
+            let impulse = Impulse {
+                tool: crate::tools::command::HOOK_TOOL.into(),
+                args: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "cmd": cmd, "cwd": "codebase", "env": {}
+                    }))
+                    .unwrap(),
+                ),
+                requested: None,
+                prefetch: None,
+                shell_whitelist_patterns: vec![],
+                output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+                output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                    as i32,
+            };
+            // The last case: no configured hook at all, so even `echo a` is refused.
+            let empty: [crate::config::HookDef; 0] = [];
+            let hooks: &[crate::config::HookDef] = if cmd == "echo a" { &empty } else { &hooks };
+            let feedback = run_tool_as_spine(
+                impulse,
+                &cfg,
+                hooks,
+                ws.path(),
+                ws.path(),
+                session,
+                true,
+                &exe,
+                crate::process::establish(None),
+                None,
+            )
+            .await;
+            let text = match feedback.result.as_ref().and_then(|v| v.kind.as_ref()) {
+                Some(pbjson_types::value::Kind::StringValue(text)) => text.clone(),
+                other => panic!("{cmd}: not refused as a string: {other:?}"),
+            };
+            assert_eq!(
+                text, "[gait] hook refused: the command is not listed under hooks in gait.jsonc.",
+                "{cmd}: {text}"
+            );
+            assert!(
+                !bin.path().join("hand.argv").exists(),
+                "{cmd}: the stub hand ran for a refused hook"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn a_hook_gets_no_unlock_grants() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let cfg: crate::config::SandboxConfig =
+            serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
+        let hooks = [crate::config::HookDef {
+            event: "pre_tool".into(),
+            tool: None,
+            run: "echo a".into(),
+        }];
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let granted = outside.path().join("granted.txt");
+        std::fs::write(&granted, "x").unwrap();
+        seed_shell_unlock(
+            ws.path(),
+            session,
+            outside.path(),
+            "write",
+            UnlockScope::Session,
+        );
+
+        let impulse = Impulse {
+            tool: crate::tools::command::HOOK_TOOL.into(),
+            args: Some(
+                serde_json::from_value(serde_json::json!({
+                    "cmd": "echo a", "cwd": "codebase", "env": {}
+                }))
+                .unwrap(),
+            ),
+            requested: None,
+            prefetch: None,
+            shell_whitelist_patterns: vec![],
+            output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+            output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                as i32,
+        };
+        // The fake exe sends no reply: the Feedback is an error, ignored here.
+        let _ = run_tool_as_spine(
+            impulse,
+            &cfg,
+            &hooks,
+            ws.path(),
+            ws.path(),
+            session,
+            true,
+            &exe,
+            crate::process::establish(None),
+            None,
+        )
+        .await;
+
+        let hand = Impulse::decode(
+            std::fs::read(bin.path().join("hand.impulse"))
+                .unwrap()
+                .as_slice(),
+        )
+        .unwrap();
+        let scope = hand.requested.unwrap();
+        let granted_str = granted.to_string_lossy().into_owned();
+        assert!(
+            !scope.writable.contains(&granted_str),
+            "the hook scope must not carry the unlock grant: {scope:?}"
+        );
+        assert!(
+            !scope.readable.contains(&granted_str),
+            "the hook scope must not carry the unlock grant: {scope:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn unsandboxed_hooks_run_unsealed() {
         let cfg: crate::config::SandboxConfig =
             serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
@@ -3053,8 +3204,6 @@ mod tests {
 
         let cases = [
             (crate::tools::command::HOOK_TOOL, "echo a", false),
-            (crate::tools::command::HOOK_TOOL, "echo b", true),
-            (crate::tools::command::HOOK_TOOL, "echo a; echo b", true),
             (crate::tools::command::COMMAND_TOOL, "echo a", true),
         ];
         for (tool, cmd, seal) in cases {
