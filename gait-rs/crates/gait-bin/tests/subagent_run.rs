@@ -244,6 +244,7 @@ impl Run {
             Some(serde_json::json!({"sandbox": {"writable": [base.to_str().unwrap()]}})),
             &[],
             None,
+            true,
         )
     }
 
@@ -255,7 +256,17 @@ impl Run {
         extra: serde_json::Value,
         seed: &dyn Fn(&Path, &Path),
     ) -> Self {
-        Self::construct_full(base, plan, None, &[], None, Some(extra), &[], Some(seed))
+        Self::construct_full(
+            base,
+            plan,
+            None,
+            &[],
+            None,
+            Some(extra),
+            &[],
+            Some(seed),
+            true,
+        )
     }
 
     /// [`Run::start_writable_base`] with `dirs` (relative to the gait dir) created
@@ -274,11 +285,29 @@ impl Run {
             Some(serde_json::json!({"sandbox": {"writable": [base.to_str().unwrap()]}})),
             dirs,
             None,
+            true,
         )
     }
 
     pub(super) fn start_args(plan: HashMap<(Role, usize), Reply>, extra_args: &[&str]) -> Self {
         Self::construct(&std::env::temp_dir(), plan, None, extra_args)
+    }
+
+    /// A run without `--auto-approve`: a tool call no allow pattern matches
+    /// pauses for permission, the run process exits, and the session is left
+    /// `awaiting-permission`.
+    pub(super) fn start_asking(plan: HashMap<(Role, usize), Reply>) -> Self {
+        Self::construct_full(
+            &std::env::temp_dir(),
+            plan,
+            None,
+            &[],
+            None,
+            None,
+            &[],
+            None,
+            false,
+        )
     }
 
     pub(super) fn start_with_config(
@@ -309,7 +338,17 @@ impl Run {
         extra_args: &[&str],
         config: Option<(&str, &str)>,
     ) -> Self {
-        Self::construct_full(base, plan, brain_exe, extra_args, config, None, &[], None)
+        Self::construct_full(
+            base,
+            plan,
+            brain_exe,
+            extra_args,
+            config,
+            None,
+            &[],
+            None,
+            true,
+        )
     }
 
     fn construct_full(
@@ -321,6 +360,7 @@ impl Run {
         extra: Option<serde_json::Value>,
         dirs: &[&str],
         seed: Option<&dyn Fn(&Path, &Path)>,
+        auto_approve: bool,
     ) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
         let home = tmp.path().join("home");
@@ -428,14 +468,17 @@ impl Run {
         if let Some(brain_exe) = brain_exe {
             cmd.env("GAIT_BRAIN_EXE", brain_exe);
         }
+        let mut run_args = vec![
+            "--gait-dir".to_string(),
+            gd.to_str().unwrap().to_string(),
+            "--inference".to_string(),
+            "fake".to_string(),
+        ];
+        if auto_approve {
+            run_args.push("--auto-approve".to_string());
+        }
         let child = cmd
-            .args([
-                "--gait-dir",
-                gd.to_str().unwrap(),
-                "--auto-approve",
-                "--inference",
-                "fake",
-            ])
+            .args(&run_args)
             .args(extra_args)
             .arg("PARENT-PROMPT")
             .current_dir(&code)
