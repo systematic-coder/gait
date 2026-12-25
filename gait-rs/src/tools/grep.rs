@@ -384,6 +384,13 @@ impl GrepTool {
             )
             .map_err(|error| crate::tools::ToolError::Internal(error.into()))?,
         };
+        // Start every run from an empty output file: without this, an early
+        // error path (checked below) would append to the capture placeholder.
+        // Later engines truncate again themselves; a timed-out rg's partial
+        // matches are appended to by `grep_error_result` after the truncation
+        // it performs, so they survive.
+        std::fs::File::create(&output_path)
+            .map_err(|error| crate::tools::ToolError::Internal(error.into()))?;
         let excluded_root =
             crate::session::live::outputs_dir(&self.ctx.gait_dir, &self.ctx.session_id);
         // The pattern is checked once, before either engine runs, so a bad
@@ -873,5 +880,46 @@ mod tests {
         };
         assert!(msg.contains("ripgrep failed"), "got: {msg}");
         assert!(msg.contains("boom"), "got: {msg}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_bad_pattern_error_holds_no_capture_marker() {
+        let dir = TempDir::new().unwrap();
+        let output_path = dir.path().join("grep.txt");
+        let capture = crate::tools::OutputCapture::create(output_path).unwrap();
+        let tool = GrepTool::new(make_ctx(&dir).with_output_spool(capture.path().to_path_buf()));
+        let fake_rg = dir.path().join("fake-rg");
+        std::fs::write(&fake_rg, "#!/bin/sh\nexit 0\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let err = tool
+            .search(&fake_rg, serde_json::json!({ "pattern": "(" }))
+            .await
+            .expect_err("a bad pattern must be an error");
+        let (model, error) = match err {
+            ToolError::Failed { model, error } => (model, error),
+            other => panic!("unexpected error: {other:?}"),
+        };
+        let model_text = model.as_str().unwrap();
+        assert!(
+            !model_text.contains("gait-output-unused"),
+            "model must not hold the placeholder: {model_text}"
+        );
+        assert!(
+            error.starts_with("[grep error: Invalid regex pattern: "),
+            "got: {error}"
+        );
+        assert!(
+            !error.contains("gait-output-unused"),
+            "error must not hold the placeholder: {error}"
+        );
+        let file_content = std::fs::read_to_string(capture.path()).unwrap();
+        assert_eq!(
+            file_content,
+            format!("\n{}\n", model_text),
+            "capture file must hold only the error line"
+        );
     }
 }
