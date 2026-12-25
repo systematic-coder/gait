@@ -4376,3 +4376,80 @@ async fn the_summary_call_is_not_capped_below_a_normal_turn() {
         .unwrap_or_else(|| panic!("no compaction call recorded: {recorded:?}"));
     assert_eq!(summary_call.0, Some(20_000), "recorded: {recorded:?}");
 }
+
+/// Provider whose every reply is cut off at the output limit.
+struct CutOffProvider;
+
+#[async_trait::async_trait]
+impl Provider for CutOffProvider {
+    fn model_id(&self) -> &str {
+        "cut-off"
+    }
+
+    fn base_url(&self) -> &str {
+        ""
+    }
+
+    async fn stream(
+        &self,
+        _system: &str,
+        _messages: &[Message],
+        _tools: &[Arc<dyn Tool>],
+        _params: &crate::config::LlmParamsConfig,
+        _tail_context: Option<&str>,
+    ) -> Result<
+        std::pin::Pin<
+            Box<dyn futures_util::Stream<Item = Result<StreamChunk, ProviderError>> + Send>,
+        >,
+        ProviderError,
+    > {
+        let chunks = vec![
+            StreamChunk::Text("partial".into()),
+            StreamChunk::CutOff,
+            StreamChunk::Done,
+        ];
+        Ok(Box::pin(stream! {
+            for c in chunks {
+                yield Ok(c);
+            }
+        }))
+    }
+}
+
+/// A summary cut off at the model's output limit is not saved, and the session
+/// is not built on it: the turn fails saying the summary was cut off.
+#[tokio::test]
+async fn a_cut_off_summary_is_not_used() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "s-compaction-cutoff-01";
+
+    let provider: Arc<dyn Provider> = Arc::new(CutOffProvider);
+    let mut caps = crate::profile::ResolvedProfile::for_test(provider, vec![], vec![], vec![]);
+    caps.context_policy.compaction_threshold_tokens = 1;
+
+    let outcome = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await;
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(event_kind(e), Some(payload::Kind::Summary(_)))),
+        "a cut-off summary must not be saved"
+    );
+    let text = match outcome {
+        Ok(TurnResult::Failed { message, .. }) => message,
+        Err(error) => error.to_string(),
+        other => panic!("expected the turn to fail, got {other:?}"),
+    };
+    assert!(text.contains("cut off"), "failure text: {text}");
+}

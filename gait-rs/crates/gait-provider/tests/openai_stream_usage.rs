@@ -64,6 +64,31 @@ async fn usage_for(lines: &[&str]) -> (u32, u32, u32) {
 
 /// (usage, tool calls completed, Done count) for one served body.
 async fn run(lines: &[&str], hold_open: bool) -> ((u32, u32, u32), usize, usize) {
+    let mut total = Usage::default();
+    let (mut tools, mut dones) = (0, 0);
+    for chunk in collect(lines, hold_open).await {
+        match chunk {
+            StreamChunk::StepUsage(u) => total = total.add(&u),
+            StreamChunk::ToolCallComplete { .. } => tools += 1,
+            StreamChunk::Done => {
+                dones += 1;
+            }
+            _ => {}
+        }
+    }
+    (
+        (
+            total.input_tokens,
+            total.output_tokens,
+            total.cache_read_tokens,
+        ),
+        tools,
+        dones,
+    )
+}
+
+/// Every chunk one served body produces, in order, up to and including `Done`.
+async fn collect(lines: &[&str], hold_open: bool) -> Vec<StreamChunk> {
     let fake = next_fake_id();
     let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -90,29 +115,17 @@ async fn run(lines: &[&str], hold_open: bool) -> ((u32, u32, u32), usize, usize)
         .stream("sys", &msgs, &[], &params, None)
         .await
         .unwrap();
-    let mut total = Usage::default();
-    let (mut tools, mut dones) = (0, 0);
+    let mut chunks = Vec::new();
     while let Some(chunk) = stream.next().await {
-        match chunk.unwrap() {
-            StreamChunk::StepUsage(u) => total = total.add(&u),
-            StreamChunk::ToolCallComplete { .. } => tools += 1,
-            StreamChunk::Done => {
-                dones += 1;
-                break;
-            }
-            _ => {}
+        let chunk = chunk.unwrap();
+        let done = matches!(chunk, StreamChunk::Done);
+        chunks.push(chunk);
+        if done {
+            break;
         }
     }
     server.abort();
-    (
-        (
-            total.input_tokens,
-            total.output_tokens,
-            total.cache_read_tokens,
-        ),
-        tools,
-        dones,
-    )
+    chunks
 }
 
 fn usage(input: u32, output: u32, cached: u32) -> (u32, u32, u32) {
@@ -229,5 +242,32 @@ async fn a_finish_chunk_that_already_carried_usage_does_not_wait_for_a_trailer()
         started.elapsed() < std::time::Duration::from_millis(500),
         "took {:?}",
         started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn a_reply_stopped_at_the_limit_is_marked_cut_off() {
+    let at_limit =
+        r#"data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}]}"#;
+    let chunks = collect(&[at_limit, "data: [DONE]"], false).await;
+    let cuts: Vec<usize> = chunks
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c, StreamChunk::CutOff))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(cuts.len(), 1, "expected one CutOff, got {chunks:?}");
+    let done = chunks
+        .iter()
+        .position(|c| matches!(c, StreamChunk::Done))
+        .unwrap_or_else(|| panic!("no Done in {chunks:?}"));
+    assert!(cuts[0] < done, "CutOff must precede Done: {chunks:?}");
+
+    let stopped =
+        r#"data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"stop"}]}"#;
+    let chunks = collect(&[stopped, "data: [DONE]"], false).await;
+    assert!(
+        chunks.iter().all(|c| !matches!(c, StreamChunk::CutOff)),
+        "a completed reply must not be marked cut off: {chunks:?}"
     );
 }

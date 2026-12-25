@@ -164,6 +164,8 @@ pub enum StreamChunk {
         args: serde_json::Value,
     },
     StepUsage(Usage),
+    /// The reply stopped at the output limit, so it is not complete.
+    CutOff,
     Done,
 }
 

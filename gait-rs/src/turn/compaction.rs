@@ -145,6 +145,8 @@ pub enum Error {
     Refused(ProviderError),
     #[coded(code = "empty_response", class = Infrastructure)]
     EmptyResponse { output_tokens: u64 },
+    #[coded(code = "cut_off", class = Infrastructure)]
+    CutOff { output_tokens: u64 },
     #[coded(code = "summary_too_large", class = Infrastructure)]
     SummaryTooLarge,
     #[coded(code = "still_too_large", class = Infrastructure)]
@@ -161,6 +163,10 @@ impl std::fmt::Display for Error {
             Self::EmptyResponse { output_tokens } => write!(
                 f,
                 "compaction returned an empty response (the model used {output_tokens} output tokens)"
+            ),
+            Self::CutOff { output_tokens } => write!(
+                f,
+                "compaction summary was cut off at the output limit (the model used {output_tokens} output tokens)"
             ),
             Self::SummaryTooLarge => write!(f, "compaction response exceeded its output budget"),
             Self::StillTooLarge { predicted, threshold } => write!(
@@ -197,6 +203,10 @@ mod coded_error_tests {
             (
                 Error::EmptyResponse { output_tokens: 0 },
                 "gait.compaction.empty_response",
+            ),
+            (
+                Error::CutOff { output_tokens: 0 },
+                "gait.compaction.cut_off",
             ),
             (Error::SummaryTooLarge, "gait.compaction.summary_too_large"),
             (
@@ -317,6 +327,7 @@ pub async fn summarize(
     futures_util::pin_mut!(stream);
     let mut text = String::new();
     let mut usage = Usage::default();
+    let mut cut_off = false;
     while let Some(chunk) = stream.next().await {
         if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
             return Err(Error::Cancelled);
@@ -324,6 +335,8 @@ pub async fn summarize(
         match chunk.map_err(provider_failure)? {
             StreamChunk::Text(delta) => text.push_str(&delta),
             StreamChunk::StepUsage(delta) => usage = usage.add(&delta),
+            // Keep reading: the usage follows the finish chunk.
+            StreamChunk::CutOff => cut_off = true,
             StreamChunk::ToolCallComplete { .. } | StreamChunk::ToolCallDelta { .. } => {
                 return Err(Error::Provider(anyhow::anyhow!(
                     "compaction unexpectedly returned a tool call"
@@ -333,6 +346,11 @@ pub async fn summarize(
             | StreamChunk::ThinkingDelta(_)
             | StreamChunk::ThinkingSignature { .. } => {}
         }
+    }
+    if cut_off {
+        return Err(Error::CutOff {
+            output_tokens: usage.output_tokens as u64,
+        });
     }
     if text.trim().is_empty() {
         return Err(Error::EmptyResponse {

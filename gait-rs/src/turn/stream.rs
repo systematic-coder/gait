@@ -208,6 +208,7 @@ pub(crate) async fn run_step(
                 step_thinking_signature = signature;
             }
             StreamChunk::ToolCallDelta { .. } => {}
+            StreamChunk::CutOff => {}
         }
     }
 

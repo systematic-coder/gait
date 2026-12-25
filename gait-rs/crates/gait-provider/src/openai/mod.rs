@@ -616,6 +616,9 @@ fn body_stream(
                 if let Some(reason) = choice.finish_reason.as_deref() {
                     call.finish_reason(reason);
                 }
+                if choice.finish_reason.as_deref() == Some("length") {
+                    yield StreamChunk::CutOff;
+                }
                 if matches!(choice.finish_reason.as_deref(), Some("tool_calls") | Some("stop")) {
                     for (idx, args_str) in tool_args.iter().filter(|_| !tools_completed) {
                         let id   = tool_ids.get(idx).cloned().unwrap_or_default();
