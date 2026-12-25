@@ -9,8 +9,10 @@ use agent_client_protocol::schema::v1::{
     PromptRequest, ReadTextFileRequest, ReadTextFileResponse, SessionId, StopReason,
     WriteTextFileRequest, WriteTextFileResponse,
 };
+use serial_test::serial;
 // ProtocolVersion lives at schema:: (sibling of v1), NOT inside schema::v1 —
-// matching the existing tests/skeleton.rs:3 and tests/prompt.rs:3 convention.
+// matching the existing tests/skeleton.rs:3 and tests/process_env/prompt.rs:3
+// convention.
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{Client, ConnectTo, Responder};
 use gait_acp::session_map::SessionMap;
@@ -82,6 +84,7 @@ async fn run_probe(req: FsProbeRequest, fs: Fs) -> FsProbeResponse {
 }
 
 #[tokio::test]
+#[serial]
 async fn delegated_read_returns_buffer() {
     let fs: Fs = Arc::new(Mutex::new(HashMap::new()));
     fs.lock()
@@ -101,6 +104,7 @@ async fn delegated_read_returns_buffer() {
 }
 
 #[tokio::test]
+#[serial]
 async fn delegated_write_persists_to_client() {
     let fs: Fs = Arc::new(Mutex::new(HashMap::new()));
     let resp = run_probe(
@@ -121,6 +125,7 @@ async fn delegated_write_persists_to_client() {
 }
 
 #[tokio::test]
+#[serial]
 async fn a_not_found_read_maps_to_none() {
     let fs: Fs = Arc::new(Mutex::new(HashMap::new()));
     let resp = run_probe(
@@ -137,6 +142,7 @@ async fn a_not_found_read_maps_to_none() {
 }
 
 #[tokio::test]
+#[serial]
 async fn any_other_read_error_surfaces_as_err() {
     let fs: Fs = Arc::new(Mutex::new(HashMap::new()));
     let resp = run_probe(
@@ -156,6 +162,7 @@ async fn any_other_read_error_surfaces_as_err() {
 }
 
 #[tokio::test]
+#[serial]
 async fn write_error_surfaces_as_err() {
     let fs: Fs = Arc::new(Mutex::new(HashMap::new()));
     let resp = run_probe(
@@ -330,6 +337,7 @@ async fn prompt_with_caps(read: bool, write: bool) -> Result<StopReason, String>
 }
 
 #[tokio::test]
+#[serial]
 async fn full_fs_caps_turn_completes_with_delegate_installed() {
     // read && write -> delegate installed; a no-tool turn still completes.
     let result = prompt_with_caps(true, true).await;
@@ -337,6 +345,7 @@ async fn full_fs_caps_turn_completes_with_delegate_installed() {
 }
 
 #[tokio::test]
+#[serial]
 async fn no_fs_caps_turn_completes_with_disk_fallback() {
     // partial/absent caps -> delegate NOT installed (None); same turn completes.
     let result = prompt_with_caps(false, false).await;

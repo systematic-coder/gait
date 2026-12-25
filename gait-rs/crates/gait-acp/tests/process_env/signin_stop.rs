@@ -43,6 +43,8 @@ fn remove_inherited_env(command: &mut Command) {
         "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT",
         "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT",
         "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT",
+        "GAIT_BRAIN_EXE",
+        "BAGGAGE",
     ] {
         command.env_remove(variable);
     }

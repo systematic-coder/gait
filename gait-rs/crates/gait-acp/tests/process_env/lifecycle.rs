@@ -8,6 +8,7 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{Client, ConnectTo};
 use gait_acp::session_map::SessionMap;
+use serial_test::serial;
 use std::path::{Path, PathBuf};
 
 fn init_git_repo(dir: &Path) {
@@ -86,6 +87,7 @@ async fn drive<R>(
 }
 
 #[tokio::test]
+#[serial]
 async fn initialize_advertises_session_lifecycle_capabilities() {
     let resp = drive(SessionMap::new(), async |cx| {
         cx.send_request(InitializeRequest::new(ProtocolVersion::V1))
@@ -107,6 +109,7 @@ async fn initialize_advertises_session_lifecycle_capabilities() {
 }
 
 #[tokio::test]
+#[serial]
 async fn session_list_returns_minted_session_and_honors_cwd_filter() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -162,6 +165,7 @@ async fn session_list_returns_minted_session_and_honors_cwd_filter() {
 }
 
 #[tokio::test]
+#[serial]
 async fn session_close_merges_idle_session_then_prompt_errors_unknown() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -212,6 +216,7 @@ async fn session_close_merges_idle_session_then_prompt_errors_unknown() {
 }
 
 #[tokio::test]
+#[serial]
 async fn session_delete_removes_idle_session_without_merging() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -255,6 +260,7 @@ async fn session_delete_removes_idle_session_without_merging() {
 }
 
 #[tokio::test]
+#[serial]
 async fn session_delete_emits_session_disposed() {
     let capture = concord_telemetry::testing::capture_exclusive();
     let (_t, gait_dir, codebase) = workspace();
@@ -304,6 +310,7 @@ async fn session_delete_emits_session_disposed() {
 /// reason "running", and delete must not discard the worktree. Guards delete
 /// going through classify_bulk like close.
 #[tokio::test]
+#[serial]
 async fn session_delete_refuses_a_running_session_as_classify_bulk_says() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -368,6 +375,7 @@ async fn session_delete_refuses_a_running_session_as_classify_bulk_says() {
 /// A close on a *never-prompted* session (no log.jsonl on disk, only in-memory
 /// bookkeeping from `session/new`) succeeds: the session dir is removed.
 #[tokio::test]
+#[serial]
 async fn session_close_succeeds_on_a_never_prompted_session() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -418,6 +426,7 @@ async fn session_close_succeeds_on_a_never_prompted_session() {
 /// A delete on a *never-prompted* session (no log.jsonl on disk) succeeds: the
 /// session dir is removed.
 #[tokio::test]
+#[serial]
 async fn session_delete_succeeds_on_a_never_prompted_session() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -472,6 +481,7 @@ async fn session_delete_succeeds_on_a_never_prompted_session() {
 /// in-memory bookkeeping from `session/new`) succeeds. Afterwards the session
 /// is unknown: prompts and further closes error. No dir existed to remove.
 #[tokio::test]
+#[serial]
 async fn session_close_succeeds_on_a_mint_only_session() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -529,6 +539,7 @@ async fn session_close_succeeds_on_a_mint_only_session() {
 /// A delete on a *mint-only* session (no session dir ever created) succeeds;
 /// a second delete for the same id errors. No dir existed to remove.
 #[tokio::test]
+#[serial]
 async fn session_delete_succeeds_on_a_mint_only_session() {
     let (_t, gait_dir, codebase) = workspace();
 
@@ -577,6 +588,7 @@ async fn session_delete_succeeds_on_a_mint_only_session() {
 /// Closing a mint-only session twice within one connection: the first close
 /// succeeds, the second answers "session unknown" for the same id.
 #[tokio::test]
+#[serial]
 async fn a_second_close_of_a_mint_only_session_answers_session_unknown() {
     let (_t, gait_dir, codebase) = workspace();
 

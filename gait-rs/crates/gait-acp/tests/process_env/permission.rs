@@ -11,6 +11,7 @@ use gait_acp::session_map::SessionMap;
 use gait_core::proto::gait::log::v1::PermissionItem;
 use gait_proto::gait::sandbox::v1::{Append, Signal, StreamForward, Terminated, signal};
 use prost::Message;
+use serial_test::serial;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -220,6 +221,7 @@ async fn run_prompt_with_client(
 }
 
 #[tokio::test]
+#[serial]
 async fn permission_allow_once_resumes_and_completes() {
     let (_t, gait_dir, repo) = workspace();
     // Step 0: append a Permissions event (one item) then terminate Permissions.
@@ -280,6 +282,7 @@ async fn permission_allow_once_resumes_and_completes() {
 }
 
 #[tokio::test]
+#[serial]
 async fn permission_cancelled_finalizes_without_reply() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -318,6 +321,7 @@ async fn permission_cancelled_finalizes_without_reply() {
 }
 
 #[tokio::test]
+#[serial]
 async fn permission_two_distinct_calls_two_requests() {
     let (_t, gait_dir, repo) = workspace();
     // Two distinct tool_call_ids in one batch -> two request_permission calls.
@@ -365,6 +369,7 @@ async fn permission_two_distinct_calls_two_requests() {
 }
 
 #[tokio::test]
+#[serial]
 async fn permission_unknown_option_errors_no_reply() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(

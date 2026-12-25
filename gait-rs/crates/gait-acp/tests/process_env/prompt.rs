@@ -7,11 +7,13 @@ use agent_client_protocol::schema::v1::{
 };
 use agent_client_protocol::{Client, ConnectTo};
 use gait_acp::session_map::SessionMap;
+use serial_test::serial;
 
 use prost::Message;
 use std::path::Path;
 
 #[tokio::test]
+#[serial]
 async fn prompt_unknown_session_errors_not_panics() {
     let map = SessionMap::new();
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
@@ -189,6 +191,7 @@ fn init_git_repo(dir: &std::path::Path) {
 }
 
 #[tokio::test]
+#[serial]
 async fn prompt_streams_agent_message_and_ends_turn() {
     // A gait-init'd workspace (.gaitref -> out-of-tree gait-dir), git-initialized
     // codebase, mock brain wired via GAIT_BRAIN_EXE.
@@ -316,6 +319,7 @@ fn make_workspace(root: &Path, name: &str) -> (std::path::PathBuf, std::path::Pa
 }
 
 #[tokio::test]
+#[serial]
 async fn two_sessions_make_independent_progress() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
@@ -361,6 +365,7 @@ async fn two_sessions_make_independent_progress() {
 }
 
 #[tokio::test]
+#[serial]
 async fn same_session_second_prompt_errors_on_lock() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
@@ -412,6 +417,7 @@ async fn same_session_second_prompt_errors_on_lock() {
 }
 
 #[tokio::test]
+#[serial]
 async fn drain_reaps_in_flight_turn_on_teardown() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
@@ -477,6 +483,7 @@ async fn drain_reaps_in_flight_turn_on_teardown() {
 /// time (git checkpoint/commit, sink result, ACP response) so the assertion
 /// stays robust under heavy host load.
 #[tokio::test]
+#[serial]
 async fn cancel_after_rejected_concurrent_prompt_reaches_the_first_turns_real_state() {
     const HANG_MS: u64 = 120_000;
     set_brain_exe();

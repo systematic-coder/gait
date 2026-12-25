@@ -10,6 +10,7 @@ use agent_client_protocol::{Client, ConnectTo, Responder};
 use gait_acp::session_map::SessionMap;
 use gait_proto::gait::sandbox::v1::{Append, Signal, StreamForward, Terminated, signal};
 use prost::Message;
+use serial_test::serial;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -324,6 +325,7 @@ async fn run_permission_prompt(
 }
 
 #[tokio::test]
+#[serial]
 async fn clarify_resumes_and_completes() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -356,6 +358,7 @@ async fn clarify_resumes_and_completes() {
 }
 
 #[tokio::test]
+#[serial]
 async fn inform_resumes_and_completes() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -388,6 +391,7 @@ async fn inform_resumes_and_completes() {
 }
 
 #[tokio::test]
+#[serial]
 async fn sandbox_unlock_resumes_and_completes() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
@@ -420,6 +424,7 @@ async fn sandbox_unlock_resumes_and_completes() {
 }
 
 #[tokio::test]
+#[serial]
 async fn clarify_multi_item_batch_surfaces_as_error() {
     let (_t, gait_dir, repo) = workspace();
     write_frames(
