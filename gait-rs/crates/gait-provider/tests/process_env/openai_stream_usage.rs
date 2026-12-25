@@ -50,13 +50,6 @@ async fn serve(listener: TcpListener, sse: String, hold_open: bool) {
     let _ = sock.write_all(resp.as_bytes()).await;
 }
 
-/// The next unused `fake-<n>` provider id. Each test's fake server installs
-/// its own user provider, so every call in the file gets a distinct one.
-fn next_fake_id() -> usize {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 /// The usage a turn would total for this SSE body: stops reading at `Done`.
 async fn usage_for(lines: &[&str]) -> (u32, u32, u32) {
     run(lines, false).await.0
@@ -89,7 +82,7 @@ async fn run(lines: &[&str], hold_open: bool) -> ((u32, u32, u32), usize, usize)
 
 /// Every chunk one served body produces, in order, up to and including `Done`.
 async fn collect(lines: &[&str], hold_open: bool) -> Vec<StreamChunk> {
-    let fake = next_fake_id();
+    let fake = crate::fake_id::next_fake_id();
     let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -133,6 +126,7 @@ fn usage(input: u32, output: u32, cached: u32) -> (u32, u32, u32) {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn usage_is_recorded_whatever_shape_the_server_sends_it_in() {
     let std_usage = r#"data: {"choices":[],"usage":{"prompt_tokens":100,"completion_tokens":20,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens_details":{"reasoning_tokens":7}}}"#;
 
@@ -192,6 +186,7 @@ async fn usage_is_recorded_whatever_shape_the_server_sends_it_in() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn repeated_finish_and_usage_chunks_count_once_and_a_held_open_socket_does_not_stall() {
     let tool = r#"data: {"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"ls","arguments":"{}"}}]},"finish_reason":null}]}"#;
     let finish = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
@@ -220,6 +215,7 @@ async fn repeated_finish_and_usage_chunks_count_once_and_a_held_open_socket_does
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn done_ends_the_stream_at_once_even_if_the_server_keeps_the_socket_open() {
     let usage_chunk = r#"data: {"choices":[],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
     let started = std::time::Instant::now();
@@ -233,6 +229,7 @@ async fn done_ends_the_stream_at_once_even_if_the_server_keeps_the_socket_open()
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_finish_chunk_that_already_carried_usage_does_not_wait_for_a_trailer() {
     let on_finish = r#"data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":3}}"#;
     let started = std::time::Instant::now();
@@ -246,6 +243,7 @@ async fn a_finish_chunk_that_already_carried_usage_does_not_wait_for_a_trailer()
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_reply_stopped_at_the_limit_is_marked_cut_off() {
     let at_limit =
         r#"data: {"choices":[{"index":0,"delta":{"content":"partial"},"finish_reason":"length"}]}"#;

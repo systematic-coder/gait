@@ -3,8 +3,9 @@
 use gait_events::gait::events::v1::AgentSpawned;
 
 #[test]
+#[serial_test::serial]
 fn parented_span_gives_events_the_caller_trace_id() {
-    let cap = concord_telemetry::testing::capture();
+    let cap = concord_telemetry::testing::capture_exclusive();
     let span = tracing::info_span!("t");
     concord_telemetry::propagation::set_parent(&span, |key| {
         (key == "traceparent")

@@ -12,13 +12,6 @@ use gait_types::types::{Message, MessageContent};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
-/// The next unused `fake-<n>` provider id. Each call's fake server installs
-/// its own user provider, so every call in the file gets a distinct one.
-fn next_fake_id() -> usize {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
 async fn read_request(sock: &mut tokio::net::TcpStream) {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 4096];
@@ -103,7 +96,7 @@ async fn call(mode: Mode) -> Result<(), String> {
 
 /// `drop_after_first`: read one chunk past the opening one, then drop the stream.
 async fn call_with(mode: Mode, drop_after_first: bool) -> Result<(), String> {
-    let fake = next_fake_id();
+    let fake = crate::fake_id::next_fake_id();
     let id = format!("fake-{fake}");
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -167,6 +160,7 @@ macro_rules! model_call_spans {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
     let _capture = capture_exclusive();
     call(Mode::Ok).await.unwrap();
@@ -231,6 +225,7 @@ async fn a_call_emits_one_gen_ai_span_with_usage_timing_and_who_it_is_for() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_failing_call_carries_its_error_class() {
     let _capture = capture_exclusive();
     assert!(call(Mode::Status(400)).await.is_err());
@@ -251,6 +246,7 @@ async fn a_failing_call_carries_its_error_class() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_429_carries_error_class_and_type_on_the_call_span() {
     let _capture = capture_exclusive();
     assert!(call(Mode::Status(429)).await.is_err());
@@ -271,6 +267,7 @@ async fn a_429_carries_error_class_and_type_on_the_call_span() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn dropping_the_stream_mid_body_still_ends_the_span() {
     let _capture = capture_exclusive();
     call_with(Mode::Stall, true).await.unwrap();
@@ -286,9 +283,10 @@ async fn dropping_the_stream_mid_body_still_ends_the_span() {
 }
 
 #[tokio::test]
+#[serial_test::serial]
 async fn a_real_omlx_tail_records_usage_and_server_timings() {
     let _capture = capture_exclusive();
-    let tail = include_str!("fixtures/omlx_sse_tail.txt");
+    let tail = include_str!("../fixtures/omlx_sse_tail.txt");
     let body: String = tail
         .lines()
         .filter(|l| !l.is_empty())

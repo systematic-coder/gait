@@ -1,6 +1,7 @@
 #![cfg(feature = "telemetry")]
 
 #[test]
+#[serial_test::serial]
 fn report_emits_one_coded_error_record_with_the_text_under_the_default_mode() {
     let cap = concord_telemetry::testing::capture_exclusive();
     let error = gait_cli::cli::error::CliError::not_found("secret-token-xyz");
@@ -33,6 +34,7 @@ fn git_init(dir: &std::path::Path) {
 }
 
 #[test]
+#[serial_test::serial]
 fn a_marked_error_is_printed_and_coded_the_same_but_not_recorded_again() {
     let cap = concord_telemetry::testing::capture_exclusive();
     let plain = gait_cli::cli::error::CliError::not_found("nothing here");
@@ -52,6 +54,7 @@ fn a_marked_error_is_printed_and_coded_the_same_but_not_recorded_again() {
 }
 
 #[test]
+#[serial_test::serial]
 fn a_cli_level_error_still_gets_its_one_gait_cli_record() {
     let cap = concord_telemetry::testing::capture_exclusive();
     let error = gait_cli::cli::error::CliError::usage("missing --thing");
@@ -65,6 +68,7 @@ fn a_cli_level_error_still_gets_its_one_gait_cli_record() {
 /// A failed turn driven end to end (a real brain process whose provider is
 /// unreachable) is recorded once, by the turn, not again by the CLI.
 #[tokio::test]
+#[serial_test::serial]
 async fn a_failed_turn_run_yields_one_error_record_the_turns() {
     let cap = concord_telemetry::testing::capture_exclusive();
     let root = tempfile::tempdir().unwrap();
@@ -84,11 +88,22 @@ async fn a_failed_turn_run_yields_one_error_record_the_turns() {
         r#"{ "inference": "m", "providers": [{ "id": "lmstudio", "base_url": "http://127.0.0.1:1/v1" }] }"#,
     )
     .unwrap();
-    // SAFETY: only this test in this binary reads these, before it spawns anything.
+    // SAFETY: the test is serial; nothing else in this binary reads these
+    // meanwhile, and the guard below removes both before it returns.
     unsafe {
         std::env::set_var("GAIT_BRAIN_EXE", env!("CARGO_BIN_EXE_gait"));
         std::env::set_var("GAIT_HOME", &gait_dir);
     }
+    struct EnvGuard;
+    impl Drop for EnvGuard {
+        fn drop(&mut self) {
+            unsafe {
+                std::env::remove_var("GAIT_BRAIN_EXE");
+                std::env::remove_var("GAIT_HOME");
+            }
+        }
+    }
+    let _guard = EnvGuard;
     let argv: Vec<String> = ["--task", "hi", "--inference", "m"]
         .map(String::from)
         .to_vec();
