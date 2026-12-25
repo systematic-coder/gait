@@ -1885,7 +1885,7 @@ mod linux {
                 return;
             };
             let dir = test_dir();
-            let script = "trap 'echo got > \"$MARK\"; exit 0' TERM; : > \"$READY\"; sleep 30";
+            let script = "trap 'echo got > \"$MARK\"; exit 0' TERM; : > \"$READY\"; i=0; while [ $i -lt 1200 ]; do sleep 0.05; i=$((i+1)); done";
             let mut owner_child = enrolled_script(
                 &owner,
                 script,
