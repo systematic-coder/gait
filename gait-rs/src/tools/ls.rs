@@ -84,11 +84,12 @@ fn collect_files_walkdir(dir: &std::path::Path, extra_ignore: &[String]) -> Vec<
 /// Returns Some(files, truncated) — possibly empty — when rg ran and produced an authoritative result.
 /// rg exit codes: 0 = files found, 1 = no files, 2 = error.
 async fn collect_files_rg(
+    program: &std::path::Path,
     dir: &std::path::Path,
     extra_ignore: &[String],
     timeout_secs: u64,
 ) -> anyhow::Result<Option<(Vec<PathBuf>, bool)>> {
-    let mut cmd = tokio::process::Command::new("rg");
+    let mut cmd = tokio::process::Command::new(program);
     cmd.args(["--files", "--hidden", "--no-messages"]);
     for name in IGNORE_NAMES
         .iter()
@@ -112,6 +113,13 @@ async fn collect_files_rg(
     {
         Ok(Ok(o)) => o,
         Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None), // rg not installed
+        // A blocked folder on PATH makes starting rg fail with permission denied; fall back
+        // like NotFound, but only if dir itself may be entered — the walk drops errors, so a
+        // folder we may not read must remain an error rather than an empty listing.
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+            std::fs::read_dir(dir)?;
+            return Ok(None);
+        }
         Ok(Err(e)) => return Err(e.into()),
         Err(_) => anyhow::bail!("ripgrep file listing timed out after {timeout_secs}s"),
     };
@@ -250,9 +258,14 @@ impl Tool for LsTool {
         }
 
         let timeout_secs = self.ctx.tool_timeout_secs;
-        let files = match collect_files_rg(&search_dir, &extra_ignore, timeout_secs)
-            .await
-            .map_err(crate::tools::ToolError::Internal)?
+        let files = match collect_files_rg(
+            std::path::Path::new("rg"),
+            &search_dir,
+            &extra_ignore,
+            timeout_secs,
+        )
+        .await
+        .map_err(crate::tools::ToolError::Internal)?
         {
             Some((files, _truncated)) => files,
             None => collect_files_walkdir(&search_dir, &extra_ignore),
@@ -379,8 +392,45 @@ mod tests {
         }
         let dir = tempfile::TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "x").unwrap();
-        let result = collect_files_rg(dir.path(), &[], 0).await;
+        let result = collect_files_rg(std::path::Path::new("rg"), dir.path(), &[], 0).await;
         assert!(result.is_err(), "expected timeout error, got: {result:?}");
         assert!(result.unwrap_err().to_string().contains("timed out"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ls_falls_back_when_rg_may_not_be_started() {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = TempDir::new().unwrap();
+        let fake_rg = bin.path().join("fake-rg");
+        std::fs::write(&fake_rg, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "x").unwrap();
+        let result = collect_files_rg(&fake_rg, dir.path(), &[], 30).await;
+        assert!(result.is_ok(), "expected Ok(None), got: {result:?}");
+        assert!(result.unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn ls_of_a_folder_it_may_not_enter_is_an_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let locked_parent = TempDir::new().unwrap();
+        let locked = locked_parent.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        std::fs::write(locked.join("secret.txt"), "x").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&locked).is_ok() {
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+        let bin = TempDir::new().unwrap();
+        let fake_rg = bin.path().join("fake-rg");
+        std::fs::write(&fake_rg, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let result = collect_files_rg(&fake_rg, &locked, &[], 30).await;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(result.is_err(), "expected Err, got: {result:?}");
     }
 }
