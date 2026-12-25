@@ -188,6 +188,12 @@ impl Synapse for RelaySynapse {
         ),
         ToolError,
     > {
+        if tool.name() == crate::tools::command::COMMAND_TOOL {
+            return Err(ToolError::Execute(format!(
+                "{} is a name gait reserves",
+                crate::tools::command::COMMAND_TOOL
+            )));
+        }
         crate::diagnostic::set_phase_labeled(
             crate::diagnostic::Phase::AwaitFeedback,
             Some(tool_label(tool.name(), &args)),
@@ -628,6 +634,77 @@ mod tests {
             result.as_str(),
             Some("preview\n\n[full output: /tmp/output.txt (17 bytes)]")
         );
+    }
+
+    /// The brain never relays the reserved `__command` name: the spine scopes
+    /// that name like `shell`, so a model that calls it directly must be refused.
+    #[tokio::test]
+    async fn relay_synapse_refuses_the_reserved_command_name() {
+        use crate::turn::nerve;
+        use gait_proto::gait::sandbox::v1::{signal, Feedback};
+
+        struct CommandNamed;
+        #[async_trait::async_trait]
+        impl Tool for CommandNamed {
+            fn name(&self) -> &str {
+                crate::tools::command::COMMAND_TOOL
+            }
+            fn description(&self) -> &str {
+                ""
+            }
+            fn parameters(&self) -> &serde_json::Value {
+                static P: std::sync::OnceLock<serde_json::Value> = std::sync::OnceLock::new();
+                P.get_or_init(|| serde_json::json!({"type":"object"}))
+            }
+            async fn execute(
+                &self,
+                _args: serde_json::Value,
+                _rec: &dyn crate::types::Rec,
+            ) -> Result<serde_json::Value, crate::tools::ToolError> {
+                unreachable!("a refused name must never reach the hand")
+            }
+        }
+
+        let (brain_read, spine_write_half) = tokio::io::duplex(4096);
+        let (spine_read_half, brain_write) = tokio::io::duplex(4096);
+        let (writer, _handle) = nerve::start_nerve(brain_read, brain_write);
+
+        // A fake spine that answers, so a relayed call returns instead of hanging.
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let Ok(sig) = nerve::read_signal(&mut r).await else {
+                return;
+            };
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(Feedback {
+                    result: Some(pbjson_types::Value {
+                        kind: Some(pbjson_types::value::Kind::StringValue("ok".to_string())),
+                    }),
+                    events: vec![],
+                    denied: None,
+                    final_content: None,
+                    whitelist_match_items: vec![],
+                    sandbox_denied: None,
+                    is_error: None,
+                })),
+            };
+            nerve::write_signal(&mut w, &canned).await.unwrap();
+        });
+
+        let syn = RelaySynapse { writer };
+        let err = syn
+            .fire(
+                &CommandNamed,
+                serde_json::json!({"cmd": "echo a", "cwd": "codebase", "env": {}}),
+                ScopeRequest::default(),
+            )
+            .await
+            .unwrap_err();
+
+        assert!(matches!(err, ToolError::Execute(_)), "got {err:?}");
+        assert!(err.to_string().contains("__command"), "got {err:?}");
     }
 
     #[test]

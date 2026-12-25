@@ -10,6 +10,7 @@ use crate::proto::gait::sandbox::v1::{
     OutputCaptureMode as ProtoOutputCaptureMode, Scope,
 };
 use crate::sandbox::{NetworkPolicy, SandboxScope};
+use crate::tools::command::COMMAND_TOOL;
 use crate::types::OutputCaptureMode;
 
 use super::{detached, error_feedback};
@@ -406,7 +407,8 @@ pub async fn run_tool_as_spine(
     let jail = jail_raw.canonicalize().unwrap_or_else(|_| jail_raw.clone());
 
     let mut whitelist_hit = None;
-    let scope_result = if impulse.tool == "shell" {
+    let shell_like = impulse.tool == "shell" || impulse.tool == COMMAND_TOOL;
+    let scope_result = if shell_like {
         let cmd = impulse
             .args
             .as_ref()
@@ -470,7 +472,7 @@ pub async fn run_tool_as_spine(
     // TMPDIR must share the active session's lifetime rather than
     // the per-hand jail's lifetime. It lives outside the session's git
     // worktree (see `shell_tmp_dir`) and is removed with the session.
-    let shell_process_dir = if impulse.tool == "shell" {
+    let shell_process_dir = if shell_like {
         let invocation_id = uuid::Uuid::new_v4().to_string().replace('-', "");
         let path = match crate::session::live::make_shell_tmp_dir(session_id, &invocation_id) {
             Ok(path) => path,
@@ -501,7 +503,7 @@ pub async fn run_tool_as_spine(
     // Existing semantics: once grants are cleared at `RunComplete`, which is
     // written only when the run is Done, so a once grant survives a pause and
     // lasts for all retries in the run; session grants persist.
-    if impulse.tool == "shell" && sandbox_on {
+    if shell_like && sandbox_on {
         let events =
             crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))
                 .unwrap_or_default();
@@ -608,7 +610,7 @@ pub async fn run_tool_as_spine(
         None
     };
 
-    let shell_whitelist_patterns = if impulse.tool == "shell" {
+    let shell_whitelist_patterns = if shell_like {
         sandbox_cfg
             .shell_whitelist
             .iter()
@@ -828,6 +830,9 @@ pub async fn run_tool_as_spine(
     use gait_proto::gait::sandbox::v1::{hand_response, HandResponse};
     let killed = killed_by_signal(&out.status);
     let mut feedback = match HandResponse::decode(out.stdout.as_slice()) {
+        Ok(HandResponse {
+            outcome: Some(hand_response::Outcome::Feedback(f)),
+        }) if impulse.tool == COMMAND_TOOL => f,
         Ok(HandResponse {
             outcome: Some(hand_response::Outcome::Feedback(f)),
         }) => super::output::finalize_feedback(
@@ -2858,5 +2863,71 @@ mod tests {
         }
         assert!(!bin.path().join("supervised").exists());
         assert!(supervise_dirs(ws.path(), session).is_empty());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn command_impulse_gets_the_shell_scope_and_whitelist() {
+        let cfg: crate::config::SandboxConfig = serde_json::from_value(serde_json::json!({
+            "shell_whitelist": [{"pattern": "echo *", "grants": ["unsandbox"]}]
+        }))
+        .unwrap();
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let canonical = ws.path().canonicalize().unwrap();
+
+        for (cmd, seal) in [("echo a", false), ("true", true)] {
+            let impulse = Impulse {
+                tool: crate::tools::command::COMMAND_TOOL.into(),
+                args: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "cmd": cmd, "cwd": "codebase", "env": {}
+                    }))
+                    .unwrap(),
+                ),
+                requested: None,
+                prefetch: None,
+                shell_whitelist_patterns: vec![],
+                output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+                output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                    as i32,
+            };
+            // The fake exe sends no reply: the Feedback is an error, ignored here.
+            let _ = run_tool_as_spine(
+                impulse,
+                &cfg,
+                ws.path(),
+                ws.path(),
+                session,
+                true,
+                &exe,
+                crate::process::establish(None),
+                None,
+            )
+            .await;
+
+            let argv = std::fs::read_to_string(bin.path().join("hand.argv")).unwrap();
+            let sealed = argv.lines().skip_while(|l| *l != "--seal").nth(1) == Some("true");
+            assert_eq!(sealed, seal, "{cmd}: {argv}");
+            if cmd == "echo a" {
+                let hand = Impulse::decode(
+                    std::fs::read(bin.path().join("hand.impulse"))
+                        .unwrap()
+                        .as_slice(),
+                )
+                .unwrap();
+                assert_eq!(hand.shell_whitelist_patterns, ["echo *"]);
+                let scope = hand.requested.unwrap();
+                assert!(
+                    scope
+                        .writable
+                        .contains(&canonical.to_string_lossy().into_owned()),
+                    "{scope:?}"
+                );
+            }
+        }
     }
 }
