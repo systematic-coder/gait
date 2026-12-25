@@ -424,6 +424,11 @@ pub(crate) async fn run_tools(
                 if env.cancel.is_some_and(|cancel| cancel.is_cancelled()) {
                     cancelled_tool_result(tc, env.emitter).map(|exec| (exec, true))
                 } else if let Some(reason) = block_reason {
+                    env.emitter.record(events::tool_call(
+                        tc.tool_call_id.clone(),
+                        tc.tool_name.clone(),
+                        &tc.args,
+                    ))?;
                     Err(anyhow::anyhow!("[Blocked by hook] {}", reason))
                 } else {
                     execute_tool_call(
