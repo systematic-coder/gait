@@ -732,7 +732,7 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 [[package]]
 name = "concord-fields"
 version = "0.3.0"
-source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=12639b719c212ec9325137deef0fd00942c9911d#12639b719c212ec9325137deef0fd00942c9911d"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=d9d33b874cbc18f9e042e4064913f5900e12a038#d9d33b874cbc18f9e042e4064913f5900e12a038"
 dependencies = [
  "serde",
  "thiserror 2.0.18",
@@ -741,8 +741,8 @@ dependencies = [
 
 [[package]]
 name = "concord-telemetry"
-version = "0.7.0"
-source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=12639b719c212ec9325137deef0fd00942c9911d#12639b719c212ec9325137deef0fd00942c9911d"
+version = "0.8.0"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=d9d33b874cbc18f9e042e4064913f5900e12a038#d9d33b874cbc18f9e042e4064913f5900e12a038"
 dependencies = [
  "anyhow",
  "coded-error",
@@ -769,7 +769,7 @@ dependencies = [
 [[package]]
 name = "concord-telemetry-derive"
 version = "0.2.0"
-source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=12639b719c212ec9325137deef0fd00942c9911d#12639b719c212ec9325137deef0fd00942c9911d"
+source = "git+https://github.com/systematic-coder/concord-telemetry.git?rev=d9d33b874cbc18f9e042e4064913f5900e12a038#d9d33b874cbc18f9e042e4064913f5900e12a038"
 dependencies = [
  "concord-fields",
  "proc-macro2",
@@ -3280,7 +3280,7 @@ dependencies = [
 [[package]]
 name = "message-attestation"
 version = "0.7.0"
-source = "git+https://github.com/systematic-coder/message-attestation.git?rev=8fb60e6b5ad07bf98e4e5335872325097551a030#8fb60e6b5ad07bf98e4e5335872325097551a030"
+source = "git+https://github.com/systematic-coder/message-attestation.git?rev=2b963b677f84e2ee48e840d46c916a1e22809d18#2b963b677f84e2ee48e840d46c916a1e22809d18"
 dependencies = [
  "coded-error",
  "getrandom 0.4.2",
