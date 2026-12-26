@@ -418,7 +418,13 @@ async fn hand_body(config: HandConfig) -> HandEnd {
     };
     tmark!("tool_executed");
 
-    if config.tool == crate::tools::command::HOOK_TOOL && config.seal {
+    if config.tool == crate::tools::command::HOOK_TOOL
+        && matches!(
+            seal_status,
+            crate::sandbox::SandboxStatus::Active
+                | crate::sandbox::SandboxStatus::ActiveWithNotes { .. }
+        )
+    {
         name_hook_setting(&mut result_json);
     }
 
@@ -941,12 +947,12 @@ fn denial_message(denial: &ProactiveDenial) -> String {
     )
 }
 
-/// The line appended to a sealed hook's stderr when its output carries a
-/// sandbox denial signature: the hook sandbox is the user's setting only.
+/// The line appended to a failed sealed hook's stderr. It only says the hook
+/// ran in the sandbox: the hook sandbox is the user's setting only.
 const HOOK_SANDBOX_SETTING_LINE: &str = "\n[gait] this hook ran in the sandbox. Only the user can change that: sandbox.hooks in gait.jsonc.";
 
-/// A sealed hook whose run failed with a sandbox denial signature names the
-/// setting the user would have to change.
+/// A sealed hook that exits non-zero gets the sandbox setting line appended to
+/// its stderr. The output text is not inspected.
 fn name_hook_setting(result: &mut serde_json::Value) {
     let exit_code = result
         .get("exit_code")
@@ -955,24 +961,11 @@ fn name_hook_setting(result: &mut serde_json::Value) {
     if exit_code == 0 {
         return;
     }
-    let text = |key: &str| {
-        result
-            .get(key)
-            .and_then(serde_json::Value::as_str)
-            .unwrap_or("")
-            .to_string()
-    };
-    let stdout = text("stdout");
-    let stderr = text("stderr");
-    let denied = [stdout.as_str(), stderr.as_str()].iter().any(|out| {
-        super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
-            .iter()
-            .chain(super::denial_hint::NETWORK_DENIAL_SIGNATURES)
-            .any(|sig| out.contains(sig))
-    });
-    if !denied {
-        return;
-    }
+    let stderr = result
+        .get("stderr")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .to_string();
     if let Some(obj) = result.as_object_mut() {
         obj.insert(
             "stderr".to_string(),
@@ -1224,31 +1217,21 @@ mod tests {
     }
 
     #[test]
-    fn a_denied_hook_output_names_the_setting() {
+    fn a_failed_sealed_hook_names_the_setting() {
         let line = "\n[gait] this hook ran in the sandbox. Only the user can change that: sandbox.hooks in gait.jsonc.";
-        // A permission denial in stderr of a failed hook: the setting is named.
-        let mut denied = serde_json::json!({
+        // Exit 1 with unrelated stderr: the setting line is appended.
+        let mut failed = serde_json::json!({
             "exit_code": 1,
-            "stdout": "",
-            "stderr": "cat: /ws/.env: Permission denied\n",
+            "stdout": "boom",
+            "stderr": "something else failed",
         });
-        name_hook_setting(&mut denied);
+        name_hook_setting(&mut failed);
         assert_eq!(
-            denied["stderr"].as_str().unwrap(),
-            format!("cat: /ws/.env: Permission denied\n{line}")
+            failed["stderr"].as_str().unwrap(),
+            format!("something else failed{line}")
         );
-        // The same denial signature in stdout is enough too.
-        let mut in_stdout = serde_json::json!({
-            "exit_code": 1,
-            "stdout": "ls: cannot open '/ws/secret': Permission denied",
-            "stderr": "warn\n",
-        });
-        name_hook_setting(&mut in_stdout);
-        assert_eq!(
-            in_stdout["stderr"].as_str().unwrap(),
-            format!("warn\n{line}")
-        );
-        // Exit 0: nothing is appended, even with a denial signature present.
+        assert_eq!(failed["stdout"], "boom");
+        // Exit 0: nothing is appended.
         let mut ok = serde_json::json!({
             "exit_code": 0,
             "stdout": "",
@@ -1256,15 +1239,6 @@ mod tests {
         });
         name_hook_setting(&mut ok);
         assert_eq!(ok["stderr"], "Permission denied");
-        // A non-zero exit with unrelated text: nothing is appended.
-        let mut other = serde_json::json!({
-            "exit_code": 1,
-            "stdout": "boom",
-            "stderr": "something else failed",
-        });
-        name_hook_setting(&mut other);
-        assert_eq!(other["stderr"], "something else failed");
-        assert_eq!(other["stdout"], "boom");
     }
 
     #[test]
