@@ -389,7 +389,7 @@ pub async fn run_tool_as_spine(
         Ok(ProtoOutputCaptureMode::Returned) => OutputCaptureMode::Returned,
         Ok(ProtoOutputCaptureMode::Spool) => OutputCaptureMode::Spool,
         Ok(ProtoOutputCaptureMode::Unspecified) | Err(_) => {
-            return error_feedback("invalid or unspecified output capture mode", caller)
+            return error_feedback("invalid or unspecified output capture mode", caller);
         }
     };
     // Built before the jail exists: a refusal leaves nothing to clean up.
@@ -2185,9 +2185,10 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let marker = ws.path().join("marker");
         let exe = ws.path().join("exe");
-        std::fs::write(&exe, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable::write_executable(
+            &exe,
+            &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+        );
         let file = ws.path().join("file");
         std::fs::write(&file, "file").unwrap();
         std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), "s")).unwrap();
@@ -2682,18 +2683,7 @@ mod tests {
         let script = "#!/bin/sh\nd=$(dirname \"$0\")\n\
             if [ \"$1\" = __run-tool ]; then printf '%s\\n' \"$@\" > \"$d/hand.argv\"; cat > \"$d/hand.impulse\"\n\
             else : > \"$d/supervised\"; echo '{\"error\":\"fake supervisor\"}'; fi\n";
-        // A child writes it, so no thread here holds it open when it is run.
-        let status = std::process::Command::new("sh")
-            .args([
-                "-c",
-                "printf '%s' \"$1\" > \"$2\" && chmod 700 \"$2\"",
-                "sh",
-                script,
-            ])
-            .arg(&exe)
-            .status()
-            .unwrap();
-        assert!(status.success());
+        crate::write_executable::write_executable(&exe, script);
         exe
     }
 

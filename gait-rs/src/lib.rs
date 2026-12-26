@@ -1,6 +1,9 @@
 pub mod harness;
 pub mod scheduler;
 pub mod tools;
+#[cfg(test)]
+#[path = "../tests/common/write_executable.rs"]
+mod write_executable;
 // `run_turn` (and everything under it, sealed-brain or in-process) must never
 // touch the terminal directly — see docs/architecture.md's "The Turn I/O
 // Boundary": all output is proto events over the log/Nerve channel, consumed

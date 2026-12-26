@@ -69,7 +69,9 @@ pub(crate) fn launch_child(
         #[allow(clippy::print_stderr)]
         // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
         {
-            crate::err_line!("[spine] warning: spawn_agent cascade-group handle unavailable; subagent will not be enrolled in cascade group");
+            crate::err_line!(
+                "[spine] warning: spawn_agent cascade-group handle unavailable; subagent will not be enrolled in cascade group"
+            );
         }
     }
     let argv = crate::launch::RunLaunch {
@@ -242,10 +244,10 @@ pub(crate) async fn handle_spawn_agent(
                 return error_feedback(
                     "spawn_agent: detached launch returned a child handle",
                     caller,
-                )
+                );
             }
             Err(e) => {
-                return error_feedback(&format!("spawn_agent: failed to launch peer: {e}"), caller)
+                return error_feedback(&format!("spawn_agent: failed to launch peer: {e}"), caller);
             }
         }
     }
@@ -260,7 +262,7 @@ pub(crate) async fn handle_spawn_agent(
                 return error_feedback(
                     &format!("spawn_agent: failed to launch subagent: {e}"),
                     caller,
-                )
+                );
             }
         })
     else {
@@ -528,9 +530,10 @@ mod tests {
             .unwrap();
             let marker = ws.path().join("marker");
             let exe = ws.path().join("marker-exe");
-            std::fs::write(&exe, format!("#!/bin/sh\n: > '{}'\n", marker.display())).unwrap();
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::write_executable::write_executable(
+                &exe,
+                &format!("#!/bin/sh\n: > '{}'\n", marker.display()),
+            );
             let mut ctx = test_ctx(ws.path(), "parent-stop", Some(identity));
             ctx.exe = exe;
             ctx.group = Arc::new(crate::process::NoopContainment::new());
@@ -846,8 +849,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_launched_child_gets_allow_intree_only_when_the_spine_has_it() {
-        use std::os::unix::fs::PermissionsExt;
-
         for allow in [true, false] {
             for detached in [false, true] {
                 let ws = tempfile::TempDir::new().unwrap();
@@ -862,18 +863,7 @@ mod tests {
                     argv_tmp.display(),
                     argv_path.display()
                 );
-                let status = std::process::Command::new("sh")
-                    .args([
-                        "-c",
-                        "printf \"%s\" \"$1\" > \"$2\" && chmod 755 \"$2\"",
-                        "sh",
-                    ])
-                    .arg(&script)
-                    .arg(&exe)
-                    .status()
-                    .unwrap();
-                assert!(status.success(), "script creation failed: {status}");
-                std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+                crate::write_executable::write_executable(&exe, &script);
                 let group = crate::process::establish(None);
                 let ctx = TurnCtx {
                     gait_dir: ws.path().to_path_buf(),
@@ -935,7 +925,6 @@ mod tests {
     #[test]
     fn a_blocking_launch_passes_one_cascade_group_flag_naming_a_subagent_group() {
         use crate::process::establish;
-        use std::os::unix::fs::PermissionsExt;
 
         let ws = tempfile::TempDir::new().unwrap();
         let group = establish(None);
@@ -954,15 +943,13 @@ mod tests {
 
         let argv_path = ws.path().join("argv");
         let exe = ws.path().join("child.sh");
-        std::fs::write(
+        crate::write_executable::write_executable(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
                 argv_path.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
 
         let ctx = TurnCtx {
             gait_dir: ws.path().to_path_buf(),

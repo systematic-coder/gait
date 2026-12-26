@@ -90,7 +90,7 @@ async fn rg_search(
             if error.kind() == std::io::ErrorKind::NotFound
                 || error.kind() == std::io::ErrorKind::PermissionDenied =>
         {
-            return Ok(None)
+            return Ok(None);
         }
         Err(error) => return Err(error.into()),
     };
@@ -667,12 +667,13 @@ mod tests {
         // A fake rg that fails the way a sealed rg does: exit 2 with a message.
         // The search must come back as an error carrying that message, never as
         // "No files found".
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
         let fake_rg = dir.path().join("fake-rg");
-        std::fs::write(&fake_rg, "#!/bin/sh\necho 'fake rg: boom' >&2\nexit 2\n").unwrap();
-        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable::write_executable(
+            &fake_rg,
+            "#!/bin/sh\necho 'fake rg: boom' >&2\nexit 2\n",
+        );
         let output_path = dir.path().join("grep-output.txt");
         let excluded = dir.path().join("excluded");
         let result = rg_search(
@@ -805,7 +806,6 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn bad_input_is_reported_the_same_with_rg() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.txt"), "needle").unwrap();
         let output_path = dir.path().join("grep.txt");
@@ -814,8 +814,7 @@ mod tests {
 
         let make_fake_rg = |script: &str| {
             let fake_rg = dir.path().join("fake-rg");
-            std::fs::write(&fake_rg, script).unwrap();
-            std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::write_executable::write_executable(&fake_rg, script);
             fake_rg
         };
         async fn run(
@@ -887,9 +886,7 @@ mod tests {
         let capture = crate::tools::OutputCapture::create(output_path).unwrap();
         let tool = GrepTool::new(make_ctx(&dir).with_output_spool(capture.path().to_path_buf()));
         let fake_rg = dir.path().join("fake-rg");
-        std::fs::write(&fake_rg, "#!/bin/sh\nexit 0\n").unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&fake_rg, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::write_executable::write_executable(&fake_rg, "#!/bin/sh\nexit 0\n");
 
         let err = tool
             .search(&fake_rg, serde_json::json!({ "pattern": "(" }))

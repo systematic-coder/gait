@@ -5,7 +5,6 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -954,8 +953,7 @@ fn a_parent_killed_during_a_childs_startup_leaves_no_process() {
         mark.display(),
         env!("CARGO_BIN_EXE_gait"),
     );
-    fs::write(&wrapper, script).unwrap();
-    fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o755)).unwrap();
+    crate::write_executable::write_executable(&wrapper, &script);
 
     let mut r = Run::start_with(p, Some(&wrapper));
     let bg = wait_file(&r.code, "parent-bg.pid");

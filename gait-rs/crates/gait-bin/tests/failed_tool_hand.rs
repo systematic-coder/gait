@@ -214,16 +214,10 @@ fn grep_timeout_keeps_partial_matches() {
     let (gait, code, requested) = base();
     let bin = tempfile::tempdir().unwrap();
     let rg = bin.path().join("rg");
-    std::fs::write(
+    crate::write_executable::write_executable(
         &rg,
         "#!/bin/sh\nprintf 'a.txt:1:needle-partial\\n'\nexec sleep 30\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&rg, {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::Permissions::from_mode(0o755)
-    })
-    .unwrap();
+    );
     std::fs::write(gait.path().join("gait.jsonc"), "{\"tool_timeout_secs\":1}").unwrap();
     let path = format!(
         "{}:{}",

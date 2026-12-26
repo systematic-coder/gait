@@ -38,3 +38,8 @@ mod unlock;
 mod workflow_abort;
 mod workflow_gait_dir_order;
 mod workspace;
+
+#[cfg(target_os = "linux")]
+mod write_executable {
+    include!("../../../tests/common/write_executable.rs");
+}
