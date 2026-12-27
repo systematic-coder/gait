@@ -1123,6 +1123,8 @@ mod tests {
         assert_eq!(p.matches(&missing_line).count(), 1, "{p}");
         let outside_parent = format!("(literal \"{}\")", sbpl_escape(outside.parent().unwrap()));
         assert!(!p.contains(&outside_parent), "{p}");
+        let root_parent_line = format!("(literal \"{}\")", sbpl_escape(root.parent().unwrap()));
+        assert!(!p.contains(&root_parent_line), "{p}");
     }
 
     #[test]
@@ -2010,10 +2012,7 @@ pub(crate) mod sbpl {
                     if parent == Path::new("/") || !parent.is_absolute() {
                         continue;
                     }
-                    let under_writable = scope
-                        .writable
-                        .iter()
-                        .any(|w| parent.starts_with(w) || w.starts_with(parent));
+                    let under_writable = scope.writable.iter().any(|w| parent.starts_with(w));
                     if !under_writable || parents_emitted.iter().any(|q| q == parent) {
                         continue;
                     }
