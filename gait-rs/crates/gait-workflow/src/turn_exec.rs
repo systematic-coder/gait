@@ -152,6 +152,7 @@ pub(crate) fn turn_run_opts(spec: TurnSpec) -> gait_turn_runner::TurnRunOpts {
         }),
         fs_delegate: None,
         allow_intree: false,
+        unlock: vec![],
     }
 }
 

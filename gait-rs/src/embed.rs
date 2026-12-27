@@ -149,6 +149,11 @@ impl BrainLaunch {
 pub trait TurnDriver {
     /// All data needed to spawn `gait __brain` for one turn.
     fn brain_launch(&self, session_id: &str, config: &GaitConfig) -> anyhow::Result<BrainLaunch>;
+    /// Adjust the freshly loaded config for this run only (e.g. `--unlock`
+    /// paths). Runs before `brain_launch`; nothing it changes is saved.
+    fn adjust_config(&self, _config: &mut GaitConfig) -> anyhow::Result<()> {
+        Ok(())
+    }
     /// After-turn policy (CLI: Scheduler/Harness; REPL: none). Runs on success only.
     async fn after_turn(&mut self, _sink: &mut dyn TurnSink, _result: &RunResult) {}
     /// Turn error/panic policy. CLI → `diagnostic` + `Break` (the post-loop
@@ -300,7 +305,8 @@ pub async fn run_loop(
             gait_dir,
             crate::config::ConfigLoadPolicy::Strict,
         )
-        .and_then(|config| {
+        .and_then(|mut config| {
+            driver.adjust_config(&mut config)?;
             driver
                 .brain_launch(session_id, &config)
                 .map(|launch| (config, launch))

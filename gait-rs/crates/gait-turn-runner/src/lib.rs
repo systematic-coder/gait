@@ -51,6 +51,9 @@ struct SealedTurnDriver {
     fs_delegate: Option<Arc<dyn gait_core::embed::FsDelegate>>,
     /// Launcher-set override for the in-tree safety guard (design §7).
     allow_intree: bool,
+    /// `--unlock` paths opened for this run only: added to `sandbox.readable`
+    /// and `sandbox.writable` of the loaded config. Never saved.
+    unlock: Vec<String>,
     /// The real error from the most recent `run_loop` turn failure, captured
     /// by `on_turn_error` (which used to discard it). The literal-prompt
     /// branch prefers this over the generic "no TurnResult" fallback when
@@ -61,6 +64,20 @@ struct SealedTurnDriver {
 
 #[async_trait::async_trait(?Send)]
 impl TurnDriver for SealedTurnDriver {
+    fn adjust_config(&self, config: &mut gait_core::config::GaitConfig) -> anyhow::Result<()> {
+        for path in &self.unlock {
+            let absolute = std::path::Path::new(path).is_absolute();
+            if !(absolute || path.starts_with("~/") || path.starts_with("$CODEBASE")) {
+                anyhow::bail!(
+                    "--unlock path {path:?} must be absolute or start with ~/ or $CODEBASE"
+                );
+            }
+            config.sandbox.readable.push(path.clone());
+            config.sandbox.writable.push(path.clone());
+        }
+        Ok(())
+    }
+
     fn brain_launch(
         &self,
         _session_id: &str,
@@ -354,6 +371,8 @@ pub struct TurnRunOpts {
     pub profile: Option<TurnProfileOverride>,
     pub fs_delegate: Option<Arc<dyn gait_core::embed::FsDelegate>>,
     pub allow_intree: bool,
+    /// `--unlock` paths opened for this run only (see `SealedTurnDriver::unlock`).
+    pub unlock: Vec<String>,
 }
 
 /// The outcome of one sealed turn — the runner's own result type, never a
@@ -456,6 +475,7 @@ async fn run_sealed_turn(
         profile,
         fs_delegate,
         allow_intree,
+        unlock,
     } = opts;
 
     // C1: a live source is allowed to legitimately produce no terminal turn
@@ -513,6 +533,7 @@ async fn run_sealed_turn(
         max_iter,
         fs_delegate,
         allow_intree,
+        unlock,
         last_error: None,
     };
 
@@ -685,6 +706,7 @@ mod tests {
             max_iter: None,
             fs_delegate: None,
             allow_intree: false,
+            unlock: vec![],
             last_error: None,
         };
         let mut sink = CapturingDiagSink {
@@ -730,10 +752,88 @@ mod tests {
             max_iter: None,
             fs_delegate: None,
             allow_intree: false,
+            unlock: vec![],
             last_error: None,
         };
         // Verify the driver holds the paths used to construct BrainLaunch.
         assert_eq!(driver.codebase, PathBuf::from("/tmp/cb"));
+    }
+
+    #[test]
+    fn an_unlock_path_is_readable_and_writable_for_the_run() {
+        let driver = SealedTurnDriver {
+            verified_goal: None,
+            status_block: None,
+            codebase: PathBuf::from("/tmp/cb"),
+            inference_override: None,
+            explicit_inference_override: false,
+            resolved_inference: None,
+            allow_override: None,
+            agent_name: None,
+            result_schema: None,
+            auto: false,
+            sandbox_on: true,
+            cascade_group_arg: None,
+            deny: vec![],
+            max_iter: None,
+            fs_delegate: None,
+            allow_intree: false,
+            unlock: vec!["/opt/shared".into(), "~/notes".into()],
+            last_error: None,
+        };
+        let mut config = gait_core::config::GaitConfig {
+            inference: Some("configured-inference".into()),
+            ..gait_core::config::GaitConfig::default()
+        };
+        driver
+            .adjust_config(&mut config)
+            .expect("absolute and ~/ unlock paths are accepted");
+        let launch = driver.brain_launch("sess", &config).unwrap();
+        for path in ["/opt/shared", "~/notes"] {
+            assert!(
+                launch.sandbox_cfg.readable.iter().any(|p| p == path),
+                "{path} must be readable for the run: {:?}",
+                launch.sandbox_cfg.readable
+            );
+            assert!(
+                launch.sandbox_cfg.writable.iter().any(|p| p == path),
+                "{path} must be writable for the run: {:?}",
+                launch.sandbox_cfg.writable
+            );
+        }
+    }
+
+    #[test]
+    fn a_relative_unlock_path_is_refused() {
+        let driver = SealedTurnDriver {
+            verified_goal: None,
+            status_block: None,
+            codebase: PathBuf::from("/tmp/cb"),
+            inference_override: None,
+            explicit_inference_override: false,
+            resolved_inference: None,
+            allow_override: None,
+            agent_name: None,
+            result_schema: None,
+            auto: false,
+            sandbox_on: true,
+            cascade_group_arg: None,
+            deny: vec![],
+            max_iter: None,
+            fs_delegate: None,
+            allow_intree: false,
+            unlock: vec!["src/secret".into()],
+            last_error: None,
+        };
+        let mut config = gait_core::config::GaitConfig::default();
+        let err = driver
+            .adjust_config(&mut config)
+            .expect_err("a relative unlock path must be refused");
+        assert!(err.to_string().contains("src/secret"), "{err}");
+        assert!(
+            config.sandbox.readable.iter().all(|p| p != "src/secret"),
+            "a refused path must not be opened"
+        );
     }
 
     #[test]
@@ -756,6 +856,7 @@ mod tests {
                 max_iter: None,
                 fs_delegate: None,
                 allow_intree: false,
+                unlock: vec![],
                 last_error: None,
             }
         }
@@ -821,6 +922,7 @@ mod tests {
             max_iter: None,
             fs_delegate: Some(Arc::new(Fake) as Arc<dyn gait_core::embed::FsDelegate>),
             allow_intree: false,
+            unlock: vec![],
             last_error: None,
         };
         let bl = driver

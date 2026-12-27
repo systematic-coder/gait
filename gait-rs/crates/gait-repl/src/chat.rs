@@ -306,6 +306,7 @@ pub async fn run_chat(
                 }),
                 fs_delegate: None,
                 allow_intree: false,
+                unlock: vec![],
             },
             Box::new(source),
             &mut sink,

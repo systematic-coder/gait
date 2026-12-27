@@ -535,6 +535,7 @@ pub fn build_agent_with_attestation(
                                 profile: None,
                                 fs_delegate,
                                 allow_intree: false,
+                                unlock: vec![],
                             };
                             let mut outcome = local.block_on(
                                 &rt,

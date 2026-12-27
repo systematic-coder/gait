@@ -325,6 +325,7 @@ async fn run_plain_loop(
                 }),
                 fs_delegate: None,
                 allow_intree: false,
+                unlock: vec![],
             },
             Box::new(source),
             &mut sink,
