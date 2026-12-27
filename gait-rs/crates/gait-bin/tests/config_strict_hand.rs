@@ -23,6 +23,8 @@ struct Fixture {
     /// The request scope's `local_bind` (default false). It comes from the
     /// request scope, not gait.jsonc.
     local_bind: bool,
+    /// The request scope's `read_all` (default true).
+    read_all: bool,
 }
 
 impl Fixture {
@@ -32,6 +34,7 @@ impl Fixture {
             codebase: tempfile::tempdir().unwrap(),
             fixed_home: None,
             local_bind: false,
+            read_all: true,
         };
         std::fs::create_dir_all(fixture.codebase.path().join("out")).unwrap();
         // The spool and TMPDIR sit under the session's outputs dir: the only
@@ -57,7 +60,7 @@ impl Fixture {
 
     fn scope(&self) -> Scope {
         Scope {
-            read_all: true,
+            read_all: self.read_all,
             readable: vec![
                 self.codebase.path().display().to_string(),
                 self.gait_dir.path().display().to_string(),
@@ -1074,7 +1077,8 @@ fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sealed_hand_records_the_limits_it_ran_under() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    f.read_all = false;
     let outcome = f.call(
         "shell",
         serde_json::json!({"cmd": "true", "reason": "record limits", "cwd": "."}),
@@ -1103,8 +1107,8 @@ fn a_sealed_hand_records_the_limits_it_ran_under() {
         applied.writable_paths
     );
     assert!(
-        applied.read_all && applied.readable_paths.is_empty(),
-        "the fixture reads everything, so readable_paths is empty: {:?}",
+        applied.readable_paths.contains(&"/usr".to_owned()),
+        "/usr must be a readable path: {:?}",
         applied.readable_paths
     );
     assert_ne!(
