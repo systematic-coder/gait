@@ -45,6 +45,7 @@ git -C "$GAIT_DEMO_DIR/repo" init -q -b main
 git -C "$GAIT_DEMO_DIR/repo" add -A
 git -C "$GAIT_DEMO_DIR/repo" -c user.name=demo -c user.email=demo@example.com commit -q -m initial
 
+# The gait dir sits outside the demo repo, so the run is not refused as in-tree.
 export GAIT_DIR="$GAIT_DEMO_DIR/home"
 gait init --gait-dir "$GAIT_DIR" > /dev/null
 gait inference --gait-dir "$GAIT_DIR" --model "$GAIT_DEMO_MODEL" \

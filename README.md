@@ -68,17 +68,16 @@ Min keeps the CLI, the plain REPL, durable event-sourced sessions, the permissio
 
 ```bash
 # 1. Initialize a gait-dir
-mkdir my-workspace && cd my-workspace
-gait init --gait-dir .gait
+gait init --gait-dir ~/gait-home
 
 # 2. Add an API key (the terminal prompts without echo)
 gait auth add --id anthropic
 
 # 3. Run one turn (bare positional task)
-gait "add a health check endpoint to src/server.ts" --gait-dir . --codebase /path/to/your/repo
+gait "add a health check endpoint to src/server.ts" --gait-dir ~/gait-home --codebase /path/to/your/repo
 
 # 4. Set GAIT_DIR to skip the flag
-export GAIT_DIR=$PWD
+export GAIT_DIR=~/gait-home
 gait "run the test suite and fix any failures" --codebase /path/to/your/repo
 
 # 5. Continue the same session

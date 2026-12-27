@@ -6,7 +6,7 @@
 |---|---|
 | `--require-attestation` | Refuse prompts that do not carry a verified Delivery. Needs an identity and a state dir. |
 | `--trusted-deliverer p256:<hex>` | Repeatable. A principal allowed to deliver messages to this agent. The Delivery carries the signer's root-to-device delegation. |
-| `--state-dir <dir>` | Where replay and dedupe state live (`<dir>/attestation/<agent id>/`). Falls back to `$GAIT_DIR`. |
+| `--state-dir <dir>` | Where replay and dedupe state live (`<dir>/attestation/<agent id>/`). Falls back to the gait dir. |
 | `--reply-instructions-file <path>` | Text added to the self-identity block (how replies leave). `GAIT_AGENT_NAME` supplies the name. |
 | `--send-command <program>` | Enables the `send_message` reply tool. Repeat `--send-arg <arg>` for its argv (values taken verbatim, no shell). Requires `--send-audience`. |
 | `--send-audience p256:<hex>` | The deliverer principal every send is addressed to (separate from `--trusted-deliverer`). Requires `--send-command`. |

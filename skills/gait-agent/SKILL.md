@@ -9,27 +9,26 @@ Gait runs one turn per invocation. A gait workspace contains `gait.jsonc`,
 inference profiles, agent files, and session history. The target repository is
 passed separately as `--codebase`.
 
-Set the workspace path once:
+Set the workspace path once (the gait dir must be named, and must sit outside the codebase):
 
 ```bash
 export GAIT_DIR=/path/to/gait-workspace
 ```
 
-Use `--gait-dir <path>` instead of `GAIT_DIR` when needed. Use
-`--codebase <path>` to select the repository the agent can access.
+Use `--gait-dir <path>` instead of `GAIT_DIR` when needed. Without either, commands exit 65 with `no gait dir: pass --gait-dir <dir> or set GAIT_DIR`. Use
+`--codebase <path>` to select the repository the agent can access; it defaults to the current directory.
+A run is refused when the gait dir is inside the codebase (`--allow-intree` overrides).
 
 ## Workspace
 
 ```bash
 gait init --gait-dir <path>
 gait init --gait-dir <path> --force
-gait link --gait-dir /path/to/gait-workspace
 gait config get --id <key>
 gait config set --id <key> --value <value>
 ```
 
-`gait init` creates a workspace. `gait link` writes a `.gaitref` in the current
-directory. `gait config` reads or updates `gait.jsonc`.
+`gait init` creates a workspace. `gait config` reads or updates `gait.jsonc`.
 
 ## Inference profiles
 

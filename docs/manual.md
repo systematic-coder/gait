@@ -387,11 +387,13 @@ into the same turn so the model can fix it. The command is fixed at session star
 
 ### Where things live
 
-`--gait-dir` and `--codebase` resolve in this order: the explicit flag, then the
-`GAIT_DIR` / `CODEBASE` environment variable. Nothing is searched for: no `.gaitref`
-file and no `.gait/` directory are read from the current directory or its parents.
-If no gait-dir is given, commands that need one exit 65 with `no gait dir: pass
---gait-dir <path> or set $GAIT_DIR`.
+`--gait-dir` resolves in this order: the explicit flag, then the `GAIT_DIR`
+environment variable. Nothing else is searched. If neither is given, commands that
+need a gait dir exit 65 with `no gait dir: pass --gait-dir <dir> or set GAIT_DIR`.
+A run is refused when the gait dir is inside the codebase, sandbox on or off;
+`--allow-intree` overrides that.
+
+`--codebase` is the flag; without it the codebase is the current directory.
 
 `--identity-dir <path>` names the agent identity directory whose keys sign direct events.
 It sets `GAIT_IDENTITY_DIR` for the process and every child it spawns, so brain
