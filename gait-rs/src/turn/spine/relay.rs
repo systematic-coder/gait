@@ -424,7 +424,7 @@ fn close_unfinished_turn(
 }
 
 /// Finish what a lost supervisor left, before this turn reads its log.
-fn reconcile_processes(gait_dir: &Path, session_id: &str) {
+fn reconcile_processes(gait_dir: &Path, session_id: &str, allow_intree: bool) {
     use crate::session::supervise_dir::{reconcile, with_signer};
     let done =
         with_signer(|signer| reconcile(gait_dir, signer)).and_then(|done| done.map_err(Into::into));
@@ -438,7 +438,7 @@ fn reconcile_processes(gait_dir: &Path, session_id: &str) {
     for wake in done.into_iter().filter_map(|run| run.wake) {
         // This turn is the wake of its own session.
         if wake.parent_session != session_id {
-            crate::launch::spawn_wake(&wake);
+            crate::launch::spawn_wake(&wake, allow_intree);
         }
     }
 }
@@ -531,7 +531,7 @@ async fn relay_brain_turn_inner(
         TurnMode::Persistent { .. } => {
             git.ensure_worktree()?;
             git.checkpoint_init(codebase)?;
-            reconcile_processes(gait_dir, session_id);
+            reconcile_processes(gait_dir, session_id, allow_intree);
             let log = crate::turn::SessionLog::open(gait_dir, session_id)?;
             // SessionStart — write once per session (idempotent via event check).
             {
@@ -976,7 +976,17 @@ async fn relay_brain_turn_inner(
                     let span = crate::trace::tool_span(&impulse.tool, session_id, &turn_id);
                     state.inflight.spawn(crate::trace::within(span, async move {
                         let feedback = run_tool_as_spine(
-                            impulse, &cfg, &hooks_c, &gd, &cb, &sid, sandbox_on, &exe_c, grp, del,
+                            impulse,
+                            &cfg,
+                            &hooks_c,
+                            &gd,
+                            &cb,
+                            &sid,
+                            sandbox_on,
+                            allow_intree,
+                            &exe_c,
+                            grp,
+                            del,
                         )
                         .await;
                         crate::trace::note_tool_outcome(crate::trace::tool_outcome_code(&feedback));
@@ -1169,7 +1179,7 @@ async fn relay_brain_turn_inner(
                 );
                 match notify_result {
                     crate::session::completion::NotifyOutcome::Woke(req) => {
-                        crate::launch::spawn_wake(&req);
+                        crate::launch::spawn_wake(&req, allow_intree);
                     }
                     crate::session::completion::NotifyOutcome::ParentBusy => {}
                     crate::session::completion::NotifyOutcome::AlreadySurfaced => {}

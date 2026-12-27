@@ -76,7 +76,7 @@ impl op_registry::OkExit for ReconciledProcesses {
 
 fn wake(run: &Reconciled) {
     if let Some(wake) = &run.wake {
-        gait_core::launch::spawn_wake(wake);
+        gait_core::launch::spawn_wake(wake, false);
     }
 }
 

@@ -235,7 +235,7 @@ fn finish(args: &SuperviseArgs, exe: &Path, run_dir: &Path, mut run: Run) -> i32
     let id = processes::process_id(&run.record.name, run.record.started_at);
     let code = wait(&args.gait_dir, &id, &mut run);
     record_stop(args, &run.record, code);
-    notify(&args.gait_dir, exe, run_dir, &id);
+    notify(&args.gait_dir, exe, run_dir, &id, args.allow_intree);
     0
 }
 
@@ -318,7 +318,7 @@ fn record_stop(args: &SuperviseArgs, record: &pb::ProcessStart, code: i32) {
 
 /// Deliver the notice, waiting out a busy parent, and wake the parent if the
 /// delivery asks for it. Gives up only when the run's directory is gone.
-fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str) {
+fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str, allow_intree: bool) {
     let repos = Repos::production();
     let mut pause = FIRST_NOTICE_PAUSE;
     loop {
@@ -327,7 +327,7 @@ fn notify(gait_dir: &Path, exe: &Path, run_dir: &Path, id: &str) {
             .unwrap_or_else(|e| NotifyOutcome::Failed(NotifyError::LoadIdentity(e)));
         match outcome {
             NotifyOutcome::Woke(wake) => {
-                crate::launch::spawn_wake_with(exe, &wake);
+                crate::launch::spawn_wake_with(exe, &wake, allow_intree);
                 return;
             }
             NotifyOutcome::ParentBusy => {}

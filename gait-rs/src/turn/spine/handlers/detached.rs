@@ -30,6 +30,7 @@ pub(super) struct DetachedCall<'a> {
     pub unix_connect: bool,
     pub tmpdir: &'a Path,
     pub deny_paths: String,
+    pub allow_intree: bool,
 }
 
 /// Whether a shell call asks not to be waited for, reading its arguments as the
@@ -169,6 +170,7 @@ pub(super) async fn start(
         codebase,
         session: call.session_id.to_owned(),
         id,
+        allow_intree: call.allow_intree,
     }
     .to_process_argv();
     // The supervisor keeps the spine's environment for the wake it starts; it

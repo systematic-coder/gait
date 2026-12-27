@@ -188,6 +188,7 @@ impl RunLaunch {
 pub struct WakeLaunch {
     pub gait_dir: PathBuf,
     pub parent_session: String,
+    pub allow_intree: bool,
 }
 
 impl WakeLaunch {
@@ -197,6 +198,7 @@ impl WakeLaunch {
             auto: true,
             wake: true,
             gait_dir: Some(self.gait_dir.clone()),
+            allow_intree: self.allow_intree,
             ..Default::default()
         }
     }
@@ -218,9 +220,9 @@ impl WakeLaunch {
 /// returns a pure-data [`WakeRequest`][crate::session::completion::WakeRequest]
 /// (state), and the engine builds the [`WakeLaunch`] + spawns here, so
 /// `session/` never names the engine `launch` module.
-pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
+pub fn spawn_wake(req: &crate::session::completion::WakeRequest, allow_intree: bool) {
     let exe = std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("gait"));
-    spawn_wake_with(&exe, req);
+    spawn_wake_with(&exe, req, allow_intree);
 }
 
 /// [`spawn_wake`] running the gait binary at `exe`. Returns whether a wake was
@@ -228,6 +230,7 @@ pub fn spawn_wake(req: &crate::session::completion::WakeRequest) {
 pub fn spawn_wake_with(
     exe: &std::path::Path,
     req: &crate::session::completion::WakeRequest,
+    allow_intree: bool,
 ) -> bool {
     // A turn takes its codebase from its cwd, and ours may be anywhere.
     let gait_dir = std::path::absolute(&req.gait_dir).unwrap_or_else(|_| req.gait_dir.clone());
@@ -280,6 +283,7 @@ pub fn spawn_wake_with(
     let argv = WakeLaunch {
         gait_dir,
         parent_session: req.parent_session.clone(),
+        allow_intree,
     }
     .to_process_argv();
     let mut cmd = std::process::Command::new(exe);
@@ -318,12 +322,13 @@ pub struct SuperviseLaunch {
     pub codebase: PathBuf,
     pub session: String,
     pub id: String,
+    pub allow_intree: bool,
 }
 
 impl SuperviseLaunch {
     /// `["__supervise", ...]`, paths as they are.
     pub fn to_process_argv(&self) -> Vec<std::ffi::OsString> {
-        vec![
+        let mut argv: Vec<std::ffi::OsString> = vec![
             "__supervise".into(),
             "--gait-dir".into(),
             self.gait_dir.clone().into(),
@@ -333,7 +338,11 @@ impl SuperviseLaunch {
             self.session.clone().into(),
             "--id".into(),
             self.id.clone().into(),
-        ]
+        ];
+        if self.allow_intree {
+            argv.push("--allow-intree".into());
+        }
+        argv
     }
 }
 
@@ -349,6 +358,8 @@ pub struct SuperviseArgs {
     pub session: String,
     #[arg(long)]
     pub id: String,
+    #[arg(long)]
+    pub allow_intree: bool,
 }
 
 // ── BrainLaunch (sites 2, 3 — the local `BrainArgs` clap struct below) ──────
@@ -490,6 +501,7 @@ mod tests {
             codebase: PathBuf::from("/code dir"),
             session: "s1".into(),
             id: "r1".into(),
+            allow_intree: true,
         };
         let argv = launch.to_process_argv();
         assert_eq!(argv[0], "__supervise");
@@ -500,6 +512,7 @@ mod tests {
                 codebase: launch.codebase,
                 session: launch.session,
                 id: launch.id,
+                allow_intree: launch.allow_intree,
             }
         );
     }
@@ -768,10 +781,29 @@ mod tests {
             parent_session: "parent".to_string(),
         };
         let exe = std::path::Path::new("/bin/true");
-        assert!(!spawn_wake_with(exe, &req));
+        assert!(!spawn_wake_with(exe, &req, false));
 
         record_model(gait_dir.path(), "parent");
-        assert!(spawn_wake_with(exe, &req));
+        assert!(spawn_wake_with(exe, &req, false));
+    }
+
+    #[test]
+    fn a_wake_carries_allow_intree() {
+        let launch = WakeLaunch {
+            gait_dir: PathBuf::from("/g"),
+            parent_session: "p".to_string(),
+            allow_intree: true,
+        };
+        assert!(launch
+            .to_process_argv()
+            .contains(&"--allow-intree".to_string()));
+        let plain = WakeLaunch {
+            allow_intree: false,
+            ..launch
+        };
+        assert!(!plain
+            .to_process_argv()
+            .contains(&"--allow-intree".to_string()));
     }
 
     /// Records a model for `session`, so that a wake would have one to run on.
@@ -821,8 +853,14 @@ mod tests {
             format!("{}\n", serde_json::to_string(&ev).unwrap()),
         )
         .unwrap();
-        assert!(!spawn_wake_with(exe, &wake("sstep")), "a step's session");
-        assert!(spawn_wake_with(exe, &wake("parent")), "an ordinary session");
+        assert!(
+            !spawn_wake_with(exe, &wake("sstep"), false),
+            "a step's session"
+        );
+        assert!(
+            spawn_wake_with(exe, &wake("parent"), false),
+            "an ordinary session"
+        );
 
         #[cfg(feature = "telemetry")]
         let capture = concord_telemetry::testing::capture_exclusive();
@@ -830,7 +868,7 @@ mod tests {
         std::fs::create_dir_all(&run_b).unwrap();
         std::fs::write(run_b.join(LOG_FILE), "{}\nnot json\n{}\n").unwrap();
         assert!(
-            !spawn_wake_with(exe, &wake("sother")),
+            !spawn_wake_with(exe, &wake("sother"), false),
             "an unreadable run log"
         );
 

@@ -84,6 +84,7 @@ async fn setup(
                 &codebase,
                 SESSION,
                 false,
+                false,
                 Path::new("/nonexistent-exe"),
                 crate::process::establish(None),
                 Some(delegate.clone() as Arc<dyn FsDelegate>),

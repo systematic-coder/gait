@@ -305,6 +305,7 @@ impl Gait {
             codebase: self.code.clone(),
             session: PARENT.into(),
             id: id.into(),
+            allow_intree: false,
         }
         .to_process_argv();
         let mut child = command

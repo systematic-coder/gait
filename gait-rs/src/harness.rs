@@ -107,7 +107,7 @@ impl HarnessBackend for NativeHarnessBackend {
                     );
                     match notify_result {
                         crate::session::completion::NotifyOutcome::Woke(req) => {
-                            crate::launch::spawn_wake(&req);
+                            crate::launch::spawn_wake(&req, false);
                         }
                         crate::session::completion::NotifyOutcome::ParentBusy => {}
                         crate::session::completion::NotifyOutcome::AlreadySurfaced => {}
