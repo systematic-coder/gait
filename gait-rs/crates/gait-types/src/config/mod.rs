@@ -823,7 +823,7 @@ pub fn load_config_with(gait_dir: &Path, policy: ConfigLoadPolicy) -> anyhow::Re
 /// The path forms a sandbox entry may take: absolute, `~` (`~/...`),
 /// `$CODEBASE` (`$CODEBASE/...`). `*` is deliberately absent — only
 /// `sandbox.readable` accepts the allow-all, and a deny never does.
-fn sandbox_entry_anchored(entry: &str) -> bool {
+pub fn sandbox_entry_anchored(entry: &str) -> bool {
     entry.starts_with('/')
         || entry == "~"
         || entry.starts_with("~/")

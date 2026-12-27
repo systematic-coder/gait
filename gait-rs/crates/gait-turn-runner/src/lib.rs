@@ -66,10 +66,9 @@ struct SealedTurnDriver {
 impl TurnDriver for SealedTurnDriver {
     fn adjust_config(&self, config: &mut gait_core::config::GaitConfig) -> anyhow::Result<()> {
         for path in &self.unlock {
-            let absolute = std::path::Path::new(path).is_absolute();
-            if !(absolute || path.starts_with("~/") || path.starts_with("$CODEBASE")) {
+            if !gait_core::config::sandbox_entry_anchored(path) {
                 anyhow::bail!(
-                    "--unlock path {path:?} must be absolute or start with ~/ or $CODEBASE"
+                    "--unlock path {path:?} must be absolute, ~, ~/..., $CODEBASE or $CODEBASE/..."
                 );
             }
             config.sandbox.readable.push(path.clone());
@@ -834,6 +833,50 @@ mod tests {
             config.sandbox.readable.iter().all(|p| p != "src/secret"),
             "a refused path must not be opened"
         );
+    }
+
+    #[test]
+    fn an_unlock_path_follows_the_config_anchoring_rule() {
+        fn driver(unlock: Vec<String>) -> SealedTurnDriver {
+            SealedTurnDriver {
+                verified_goal: None,
+                status_block: None,
+                codebase: PathBuf::from("/tmp/cb"),
+                inference_override: None,
+                explicit_inference_override: false,
+                resolved_inference: None,
+                allow_override: None,
+                agent_name: None,
+                result_schema: None,
+                auto: false,
+                sandbox_on: true,
+                cascade_group_arg: None,
+                deny: vec![],
+                max_iter: None,
+                fs_delegate: None,
+                allow_intree: false,
+                unlock,
+                last_error: None,
+            }
+        }
+
+        let mut config = gait_core::config::GaitConfig::default();
+        let err = driver(vec!["$CODEBASEfoo".into()])
+            .adjust_config(&mut config)
+            .expect_err("$CODEBASEfoo is not an anchored path and must be refused");
+        assert!(err.to_string().contains("$CODEBASEfoo"), "{err}");
+
+        let mut config = gait_core::config::GaitConfig::default();
+        driver(vec!["~".into(), "$CODEBASE".into()])
+            .adjust_config(&mut config)
+            .expect("bare ~ and $CODEBASE are anchored paths");
+        for path in ["~", "$CODEBASE"] {
+            assert!(
+                config.sandbox.writable.iter().any(|p| p == path),
+                "{path} must be writable: {:?}",
+                config.sandbox.writable
+            );
+        }
     }
 
     #[test]
