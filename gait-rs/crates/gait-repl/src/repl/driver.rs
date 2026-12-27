@@ -194,14 +194,6 @@ impl ReplSource {
             }
             (None, _) => vec![],
         };
-        // Read the pending items BEFORE `unlock` writes its reply: after the
-        // write the state is Idle, so `pending_unlock_items` would find
-        // nothing and the saved line would lose each item's config key.
-        let pending_keys: Vec<(String, Option<String>)> =
-            match gait_ops::permission::pending_unlock_items(&self.gait_dir, &self.session_id) {
-                Ok(items) => items.into_iter().map(|i| (i.id, i.config_key)).collect(),
-                Err(_) => vec![],
-            };
         // A parked turn holds the session lock in this process: route via
         // `unlock_auto` to the lock-proofed body.
         match gait_ops::permission::unlock_auto(gait_ops::permission::UnlockParams {
@@ -220,18 +212,12 @@ impl ReplSource {
                 }
                 if matches!(op_scope, gait_ops::permission::GrantScope::Global) {
                     // Only items whose grant was actually persisted get the
-                    // saved line; it names each item's own config key and
-                    // granted resource.
+                    // saved line; it names each item's granted resource.
                     for it in &outcome.reply_items {
                         if !outcome.persisted.iter().any(|p| p == &it.id) {
                             continue;
                         }
-                        let key = pending_keys
-                            .iter()
-                            .find(|(id, _)| id == &it.id)
-                            .and_then(|(_, key)| key.clone());
                         let line = crate::ui::unlock::saved_line(
-                            key.as_deref(),
                             it.resource.as_deref().unwrap_or_default(),
                         );
                         self.shared
@@ -2079,8 +2065,6 @@ mod command_tests {
             resource: "/tmp/a.txt".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         };
         gait_core::proto::wire::append(&tx_path, events::sandbox_unlock(&[item.clone()])).unwrap();
@@ -2193,37 +2177,6 @@ mod command_tests {
     /// nothing, so the key would be lost (the "saved to gait.jsonc: sandbox
     /// += ..." fallback).
     #[tokio::test]
-    async fn the_saved_line_names_the_config_key_in_the_repl() {
-        let d = temp_gait_dir();
-        std::fs::write(
-            d.path().join("gait.jsonc"),
-            r#"{ "allow": [], "sandbox": { "on": true, "readable": [], "writable": [], "network": false } }"#,
-        )
-        .unwrap();
-        let (mut src, _shared) = source_with(d.path(), &["/unlock global", "/q"]);
-        let tx_path = gait_core::session::live::log_path(d.path(), &src.session_id);
-        std::fs::create_dir_all(tx_path.parent().unwrap()).unwrap();
-        let item = gait_core::proto::gait::log::v1::SandboxUnlockItem {
-            id: "u1".into(),
-            tool_name: "write".into(),
-            resource: "/tmp/a.txt".into(),
-            dimension: "write".into(),
-            preview: None,
-            config_key: Some("sandbox.writable".into()),
-            config_value: Some("/tmp/a.txt".into()),
-            resources: vec![],
-        };
-        gait_core::proto::wire::append(&tx_path, events::sandbox_unlock(&[item])).unwrap();
-
-        assert!(matches!(src.next().await, Some(TurnStart::Resume)));
-        let out = _shared.borrow().builder.raw_output.join("");
-        assert!(
-            out.contains("saved to gait.jsonc: sandbox.writable"),
-            "the saved line must name the config key, got: {out}"
-        );
-    }
-
-    #[tokio::test]
     async fn r_declines_and_the_turn_ends() {
         let d = temp_gait_dir();
         let (mut src, shared) = source_with(d.path(), &["r", "/q"]);
@@ -2294,8 +2247,6 @@ mod command_tests {
             resource: "/tmp/a.txt".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         };
         wire::append(&tx_path, events::sandbox_unlock(&[item])).unwrap();

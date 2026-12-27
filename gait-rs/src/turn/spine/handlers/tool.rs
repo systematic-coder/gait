@@ -1552,8 +1552,6 @@ mod tests {
                 resource: resource.to_string_lossy().into_owned(),
                 dimension: dimension.to_string(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             }]),
         )
@@ -1887,8 +1885,6 @@ mod tests {
                 resource: granted.to_string_lossy().into_owned(),
                 dimension: "read".to_string(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             }]),
         )
@@ -2061,8 +2057,6 @@ mod tests {
                 resource: file_path.to_string_lossy().into_owned(),
                 dimension: dimension.to_string(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             }]),
         )

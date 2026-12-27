@@ -835,8 +835,6 @@ mod tests {
                 resource: "/a.txt".into(),
                 dimension: "write".into(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             },
             crate::proto::gait::log::v1::SandboxUnlockItem {
@@ -845,8 +843,6 @@ mod tests {
                 resource: "/b.txt".into(),
                 dimension: "write".into(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             },
         ]));

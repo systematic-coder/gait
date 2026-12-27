@@ -4,16 +4,13 @@
 
 use gait_core::proto::gait::log::v1::SandboxUnlockItem;
 
-/// One line for the REPL prompt: what was blocked, and the key it is not in.
+/// One line for the REPL prompt: what was blocked, and where.
 pub fn block_summary(item: &SandboxUnlockItem) -> String {
-    match item.config_key.as_deref() {
-        Some(key) => format!(
-            "sandbox blocked {dim} to {path} (not in {key})",
-            dim = item.dimension,
-            path = item.config_value.as_deref().unwrap_or(&item.resource),
-        ),
-        None => "sandbox blocked this command (path not identified)".to_string(),
-    }
+    format!(
+        "sandbox blocked {dim} to {resource}",
+        dim = item.dimension,
+        resource = item.resource,
+    )
 }
 
 /// The scope an unlock grant is recorded at.
@@ -85,14 +82,9 @@ pub fn parse_unlock_response(input: &str, n_options: usize) -> Option<UnlockAnsw
 }
 
 /// The confirmation line printed after a Global (`g`) answer, whose grant was
-/// persisted to `gait.jsonc`: the item's own config key and the granted
-/// resource.
-pub fn saved_line(config_key: Option<&str>, granted_resource: &str) -> String {
-    format!(
-        "saved to gait.jsonc: {} += {}",
-        config_key.unwrap_or("sandbox"),
-        granted_resource
-    )
+/// persisted to `gait.jsonc`: the granted resource.
+pub fn saved_line(granted_resource: &str) -> String {
+    format!("saved to gait.jsonc: sandbox += {granted_resource}")
 }
 
 /// The line printed when an unlock fails. With `check` (a session and its
@@ -123,8 +115,6 @@ mod tests {
             resource: "/opt/data/out.bin".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: Some("sandbox.writable".into()),
-            config_value: Some("/opt/data/out.bin".into()),
             resources: vec![],
         }
     }
@@ -167,10 +157,13 @@ mod tests {
                 scope: Session
             })
         );
-        // The summary wording matches the plan-A block_text module.
+    }
+
+    #[test]
+    fn the_prompt_names_the_blocked_path() {
         assert_eq!(
             block_summary(&item()),
-            "sandbox blocked write to /opt/data/out.bin (not in sandbox.writable)"
+            "sandbox blocked write to /opt/data/out.bin"
         );
     }
 
@@ -187,18 +180,8 @@ mod tests {
             "permission's `m` is not an unlock scope"
         );
         assert_eq!(parse_unlock_response("x", 3), None);
-        // A one-option prompt (the `(shell)` item) only accepts `1`.
+        // A one-option prompt (a single exact resource) only accepts `1`.
         assert_eq!(parse_unlock_response("2", 1), None);
         assert!(parse_unlock_response("1", 1).is_some());
-        // Unnamed block: no config key in the summary line.
-        let unnamed = SandboxUnlockItem {
-            config_key: None,
-            config_value: None,
-            ..item()
-        };
-        assert_eq!(
-            block_summary(&unnamed),
-            "sandbox blocked this command (path not identified)"
-        );
     }
 }

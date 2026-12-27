@@ -1128,8 +1128,6 @@ mod tests {
             resource: "/etc/secrets".into(),
             dimension: "write".into(),
             preview: Some("--- old\n+++ new".into()),
-            config_key: None,
-            config_value: None,
             resources: vec![],
         }];
         wire::append(&path, super::sandbox_unlock(&items)).expect("append unlock");
@@ -1148,56 +1146,6 @@ mod tests {
                 assert_eq!(item.resource, "/etc/secrets");
                 assert_eq!(item.dimension, "write");
                 assert_eq!(item.preview, Some("--- old\n+++ new".into()));
-            }
-            other => panic!("expected SandboxUnlock payload, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn the_new_config_fields_round_trip_and_old_events_still_read() {
-        use crate::proto::wire;
-        use tempfile::TempDir;
-
-        let dir = TempDir::new().unwrap();
-        let path = dir.path().join("log.jsonl");
-
-        // A named block carries its config key and value; an unnamed block
-        // (an event written before the fields existed reads the same way)
-        // carries neither.
-        let items = vec![
-            pb::SandboxUnlockItem {
-                id: "named".into(),
-                tool_name: "shell".into(),
-                resource: "/opt/data".into(),
-                dimension: "write".into(),
-                preview: None,
-                config_key: Some("sandbox.writable".into()),
-                config_value: Some("/opt/data".into()),
-                resources: vec![],
-            },
-            pb::SandboxUnlockItem {
-                id: "unnamed".into(),
-                tool_name: "shell".into(),
-                resource: "(shell)".into(),
-                dimension: "write".into(),
-                preview: None,
-                config_key: None,
-                config_value: None,
-                resources: vec![],
-            },
-        ];
-        wire::append(&path, super::sandbox_unlock(&items)).expect("append unlock");
-
-        let evs = wire::read_events(&path).expect("read events");
-        match evs[0].body.as_ref().and_then(|b| match b {
-            crate::proto::gait::log::v1::event::Body::Payload(p) => p.kind.as_ref(),
-            _ => None,
-        }) {
-            Some(pb::payload::Kind::SandboxUnlock(u)) => {
-                assert_eq!(u.items[0].config_key.as_deref(), Some("sandbox.writable"));
-                assert_eq!(u.items[0].config_value.as_deref(), Some("/opt/data"));
-                assert_eq!(u.items[1].config_key, None);
-                assert_eq!(u.items[1].config_value, None);
             }
             other => panic!("expected SandboxUnlock payload, got {other:?}"),
         }

@@ -1981,8 +1981,6 @@ fn active_unlock_folds_once_grants_and_clears_on_run_complete() {
         resource: "/external/path/foo.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2015,8 +2013,6 @@ fn active_unlock_session_grant_survives_run_complete() {
         resource: "/external/dir".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2052,8 +2048,6 @@ fn active_unlock_read_grant_admits_read_but_not_write() {
         resource: "/x/f.txt".to_string(),
         dimension: "read".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2092,8 +2086,6 @@ fn active_unlock_write_once_grant_admits_read_and_clears_on_run_complete() {
         resource: "/x/f.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2153,8 +2145,6 @@ fn active_unlock_deny_grants_nothing() {
         resource: "/x/f.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2193,8 +2183,6 @@ fn active_unlock_unparseable_dimension_grants_nothing() {
         resource: "/x/f.txt".to_string(),
         dimension: "bogus".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -2233,8 +2221,6 @@ fn a_directory_grant_covers_a_child_path() {
         resource: "/opt/data".to_string(),
         dimension: dimension.to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let unlock_item = make("write");
@@ -2287,8 +2273,6 @@ fn a_session_choice_with_parent_width_grants_the_directory_as_a_subpath() {
         resource: "/opt/data/file.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {
@@ -3332,8 +3316,6 @@ fn an_old_log_without_resources_replays_with_the_exact_resource() {
         resource: "/fixtures/outside/file.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     let reply_item = pb::SandboxUnlockReplyItem {

@@ -691,8 +691,6 @@ mod tests {
             resource: "/x".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         };
         let result = finalize(
@@ -734,8 +732,6 @@ mod tests {
             resource: "/x".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         }];
 
@@ -778,8 +774,6 @@ mod tests {
             resource: format!("{}/proj/src/main.rs", fx.session.codebase_path.display()),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         }];
         let resource = items[0].resource.clone();

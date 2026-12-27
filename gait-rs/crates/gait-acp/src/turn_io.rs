@@ -653,9 +653,8 @@ impl AcpTurnSource {
     /// Sends one `session/request_permission` for the pause. Single-item
     /// pauses offer an option per listed resource (from `item_resources`)
     /// for Once and Session at each rung; multi-item pauses are exact-only.
-    /// The dialog text names the resources and the `config_key` of the first
-    /// item. Returns the chosen scope and the chosen resource (`None` =
-    /// each item's own exact resource).
+    /// The dialog text names the resources. Returns the chosen scope and the
+    /// chosen resource (`None` = each item's own exact resource).
     async fn resume_sandbox_unlock(
         &self,
         items: &[gait_core::proto::gait::log::v1::SandboxUnlockItem],
@@ -670,10 +669,6 @@ impl AcpTurnSource {
         let resources: Vec<&str> = items.iter().map(|i| i.resource.as_str()).collect();
         let title = match items {
             [] => "Sandbox unlock requested".to_string(),
-            [item] => match item.config_key.as_deref() {
-                Some(key) => format!("Sandbox unlock requested: {} (not in {key})", item.resource),
-                None => format!("Sandbox unlock requested: {}", item.resource),
-            },
             _ => format!("Sandbox unlock requested: {}", resources.join(", ")),
         };
         let tool_call = ToolCallUpdate::new(
@@ -1595,8 +1590,6 @@ mod tests {
                     resource: "/etc".into(),
                     dimension: "write".into(),
                     preview: None,
-                    config_key: None,
-                    config_value: None,
                     resources: vec![],
                 },
             ]),
@@ -1852,8 +1845,6 @@ mod tests {
             resource: "/srv/data".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec!["/srv".into(), "/srv/data".into()],
         }];
         let choice = source.resume_sandbox_unlock(&items).await;
@@ -1866,9 +1857,9 @@ mod tests {
 
     #[tokio::test]
     async fn acp_multi_item_offers_exact_only() {
-        let mut a = unlock_item("/a/x", Some("sandbox.writable"));
+        let mut a = unlock_item("/a/x");
         a.resources = vec!["/a".into(), "/a/x".into()];
-        let mut b = unlock_item("/b/y", Some("sandbox.writable"));
+        let mut b = unlock_item("/b/y");
         b.id = "u2".into();
         let (req, choice) = unlock_request_seen_by_client(vec![a, b], 0).await;
         let names: Vec<String> = req.options.iter().map(|o| o.name.clone()).collect();
@@ -1888,18 +1879,13 @@ mod tests {
         );
     }
 
-    fn unlock_item(
-        resource: &str,
-        config_key: Option<&str>,
-    ) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
+    fn unlock_item(resource: &str) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
         gait_core::proto::gait::log::v1::SandboxUnlockItem {
             id: "u1".into(),
             tool_name: "shell".into(),
             resource: resource.into(),
             dimension: "write".into(),
             preview: None,
-            config_key: config_key.map(Into::into),
-            config_value: None,
             resources: vec![],
         }
     }
@@ -1989,15 +1975,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn acp_unlock_dialog_text_names_the_config_key() {
-        let (req, _) = unlock_request_seen_by_client(
-            vec![unlock_item("/etc/x/y", Some("sandbox.allow_paths"))],
-            0,
-        )
-        .await;
+    async fn acp_unlock_dialog_text_names_the_resource() {
+        let (req, _) = unlock_request_seen_by_client(vec![unlock_item("/etc/x/y")], 0).await;
         let title = req.tool_call.fields.title.clone().unwrap_or_default();
-        assert!(title.contains("/etc/x/y"), "{title}");
-        assert!(title.contains("sandbox.allow_paths"), "{title}");
+        assert_eq!(title, "Sandbox unlock requested: /etc/x/y", "{title}");
     }
 
     // ---- the locking fallbacks never sleep on a runtime thread ----

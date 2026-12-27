@@ -645,10 +645,8 @@ message SandboxUnlockItem {
   string resource        = 3;  // the path or host that exceeded scope
   string dimension       = 4;  // "write" | "read" | "network"
   optional string preview = 5; // rendered pending change (diff/content), tool-owned
-  // The gait.jsonc key that would allow this block, e.g. `sandbox.writable`, and the
-  // value to add to it. Unset when the block names no path (shell) or is not a config block.
-  optional string config_key   = 6;
-  optional string config_value = 7;
+  reserved 6, 7;
+  reserved "config_key", "config_value";
   // Resources a grant may name, broad → specific; the last equals `resource`.
   // Computed once when the pause is recorded, per `dimension`. Empty only in
   // logs written before this field: read as [resource].

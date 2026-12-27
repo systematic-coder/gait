@@ -298,8 +298,6 @@ mod tests {
             resource: "/built/example.txt".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         }
     }
@@ -854,8 +852,6 @@ mod tests {
                         resource: "/built/example.txt".into(),
                         dimension: "write".into(),
                         preview: None,
-                        config_key: None,
-                        config_value: None,
                         resources: vec![],
                     }]),
                 ],

@@ -297,15 +297,12 @@ impl ReplBuilder {
                 }
                 if scope == UnlockScope::Global {
                     // Only reply items whose grant was actually persisted get
-                    // the saved line, and it names the item's own config key
-                    // and granted resource.
+                    // the saved line, and it names the granted resource.
                     for it in &outcome.reply_items {
                         if !outcome.persisted.iter().any(|p| p == &it.id) {
                             continue;
                         }
-                        let item = items.iter().find(|i| i.id == it.id);
                         let line = crate::ui::unlock::saved_line(
-                            item.and_then(|i| i.config_key.as_deref()),
                             it.resource.as_deref().unwrap_or_default(),
                         );
                         self.write_raw(&format!("{line}\r\n"));
@@ -867,20 +864,13 @@ mod tests {
         }
     }
 
-    /// A sandbox-unlock item with a config key, as the door reports it.
-    fn unlock_item(
-        id: &str,
-        dimension: &str,
-        resource: &str,
-        config_key: &str,
-    ) -> pb::SandboxUnlockItem {
+    /// A sandbox-unlock item, as the door reports it.
+    fn unlock_item(id: &str, dimension: &str, resource: &str) -> pb::SandboxUnlockItem {
         pb::SandboxUnlockItem {
             id: id.into(),
             tool_name: "write".into(),
             resource: resource.into(),
             dimension: dimension.into(),
-            config_key: Some(config_key.into()),
-            config_value: Some(resource.into()),
             ..Default::default()
         }
     }
@@ -932,7 +922,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let gait_dir = tmp.path();
         let sid = "unl00001";
-        let item = unlock_item("u1", "write", "/opt/out/a.txt", "sandbox.writable");
+        let item = unlock_item("u1", "write", "/opt/out/a.txt");
         seed_unlock_pause(gait_dir, sid, std::slice::from_ref(&item));
         // Sabotage the save: a directory where `gait.jsonc` must be a file.
         std::fs::remove_file(gait_dir.join("gait.jsonc")).unwrap();
@@ -960,9 +950,9 @@ mod tests {
         let gait_dir = tmp.path();
         let sid = "unl00002";
         // Each item lists a wider parent; a multi-item pause must not offer it.
-        let mut a = unlock_item("u1", "write", "/a/x", "sandbox.writable");
+        let mut a = unlock_item("u1", "write", "/a/x");
         a.resources = vec!["/a".into(), "/a/x".into()];
-        let b = unlock_item("u2", "write", "/b/y", "sandbox.writable");
+        let b = unlock_item("u2", "write", "/b/y");
         seed_unlock_pause(gait_dir, sid, &[a.clone(), b.clone()]);
 
         // "2" (the widest entry of the first item) is refused; "1" grants
@@ -981,8 +971,8 @@ mod tests {
         let gait_dir = tmp.path();
         let sid = "unl00003";
         let items = vec![
-            unlock_item("u1", "write", "/a/x", "sandbox.writable"),
-            unlock_item("u2", "read", "/b/y", "sandbox.readable"),
+            unlock_item("u1", "write", "/a/x"),
+            unlock_item("u2", "read", "/b/y"),
         ];
         seed_unlock_pause(gait_dir, sid, &items);
 
@@ -991,11 +981,11 @@ mod tests {
 
         let out = builder.raw_output.join("");
         assert!(
-            out.contains("saved to gait.jsonc: sandbox.writable += /a/x"),
+            out.contains("saved to gait.jsonc: sandbox += /a/x"),
             "{out}"
         );
         assert!(
-            out.contains("saved to gait.jsonc: sandbox.readable += /b/y"),
+            out.contains("saved to gait.jsonc: sandbox += /b/y"),
             "{out}"
         );
     }
@@ -1006,7 +996,7 @@ mod tests {
         let gait_dir = tmp.path();
         let sid = "unl00004";
         // Broad → specific: `2` on a two-entry list is the widest, `/a`.
-        let mut item = unlock_item("u1", "write", "/a/x", "sandbox.writable");
+        let mut item = unlock_item("u1", "write", "/a/x");
         item.resources = vec!["/a".into(), "/a/x".into()];
         seed_unlock_pause(gait_dir, sid, std::slice::from_ref(&item));
 

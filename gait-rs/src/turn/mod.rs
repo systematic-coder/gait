@@ -873,8 +873,6 @@ fn check_own_tool_scope(
                 resource: unlock_key(codebase, &path).to_string_lossy().into_owned(),
                 dimension: dim.as_str().to_string(),
                 preview: None,
-                config_key: None,
-                config_value: None,
                 resources: vec![],
             });
         }

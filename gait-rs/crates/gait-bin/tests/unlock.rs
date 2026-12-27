@@ -30,8 +30,6 @@ fn gait_unlock_with_a_listed_resource_grants_it_and_an_unlisted_one_is_refused()
         resource: "/tmp/a/b.txt".into(),
         dimension: "write".into(),
         preview: None,
-        config_key: Some("sandbox.writable".into()),
-        config_value: Some("/tmp/a/b.txt".into()),
         resources: vec!["/tmp".into(), "/tmp/a".into(), "/tmp/a/b.txt".into()],
     };
 
@@ -117,8 +115,6 @@ fn unlock_with_several_items_and_no_resource_says_omit_resource() {
         resource: resource.into(),
         dimension: "write".into(),
         preview: None,
-        config_key: Some("sandbox.writable".into()),
-        config_value: Some(resource.into()),
         resources: vec![],
     };
 

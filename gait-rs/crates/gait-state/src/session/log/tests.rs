@@ -241,8 +241,6 @@ fn session_state_awaiting_unlock() {
         resource: "/path/to/file".into(),
         dimension: "write".into(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     }];
     wire::append(&path, events::sandbox_unlock(&items)).unwrap();
@@ -272,8 +270,6 @@ fn session_state_unlock_reply_returns_idle() {
         resource: "/path/to/file".into(),
         dimension: "write".into(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     }];
     wire::append(&path, events::sandbox_unlock(&items)).unwrap();
@@ -305,8 +301,6 @@ fn session_state_whitelist_match_after_unlock_still_awaiting() {
             resource: "/some/path".into(),
             dimension: "write".into(),
             preview: None,
-            config_key: None,
-            config_value: None,
             resources: vec![],
         }]),
     )
@@ -362,8 +356,6 @@ fn unlock_once_grant_round_trip_no_config_change() {
         resource: resource_path.to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     wire::append(&tx_path, events::sandbox_unlock(&[unlock_item])).unwrap();
@@ -438,8 +430,6 @@ fn write_unlock_reply_appends_and_state_becomes_idle() {
         resource: "/outside/path/foo.txt".to_string(),
         dimension: "write".to_string(),
         preview: None,
-        config_key: None,
-        config_value: None,
         resources: vec![],
     };
     wire::append(&tx_path, events::sandbox_unlock(&[unlock_item])).unwrap();
