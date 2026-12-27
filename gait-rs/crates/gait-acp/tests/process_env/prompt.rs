@@ -211,11 +211,6 @@ async fn prompt_streams_agent_message_and_ends_turn() {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo); // helper copied from tests/process_env/repl_live_render.rs (git2 init + empty commit)
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     // Resolve a model so ConfigResolver::resolve_checked passes; mock brain ignores it.
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
@@ -226,7 +221,7 @@ async fn prompt_streams_agent_message_and_ends_turn() {
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#).unwrap();
     bake_say_hi(&gait_dir);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -287,8 +282,8 @@ fn set_brain_exe() {
     });
 }
 
-/// A gait-init'd workspace under `root/<name>-home` (`.gaitref` pointing at it
-/// from `root/<name>-repo`), both git-initialized, with a minimal `gait.jsonc`
+/// A gait-init'd workspace under `root/<name>-home` with a `root/<name>-repo`
+/// codebase, both git-initialized, with a minimal `gait.jsonc`
 /// so `ConfigResolver::resolve_checked` passes (the mock brain ignores the
 /// model). Returns `(gait_dir, codebase)`. Shared setup for the concurrency /
 /// lock / drain tests below; `prompt_streams_agent_message_and_ends_turn`
@@ -303,11 +298,6 @@ fn make_workspace(root: &Path, name: &str) -> (std::path::PathBuf, std::path::Pa
     let repo = root.join(format!("{name}-repo"));
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -327,6 +317,17 @@ async fn two_sessions_make_independent_progress() {
     let (gait_dir_b, repo_b) = make_workspace(t.path(), "b");
     bake_say_hi(&gait_dir_a);
     bake_say_hi(&gait_dir_b);
+    // Two workspaces share one map, so this test keeps the `.gaitref` pointers.
+    std::fs::write(
+        repo_a.join(".gaitref"),
+        format!("gaitdir: {}\n", gait_dir_a.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        repo_b.join(".gaitref"),
+        format!("gaitdir: {}\n", gait_dir_b.display()),
+    )
+    .unwrap();
 
     let map = SessionMap::new();
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
@@ -375,7 +376,7 @@ async fn same_session_second_prompt_errors_on_lock() {
     // least that long (Task 6 hazard a).
     bake_hanging(&gait_dir, 300);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -426,7 +427,7 @@ async fn drain_reaps_in_flight_turn_on_teardown() {
     // long enough for `drain()` below to observe it live.
     bake_hanging(&gait_dir, 10_000);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     let server = tokio::spawn(server);
 
@@ -512,7 +513,7 @@ async fn cancel_after_rejected_concurrent_prompt_reaches_the_first_turns_real_st
     std::fs::write(gait_dir.join("mock_frames.bin"), frame(&event_sig)).unwrap();
     std::fs::write(gait_dir.join("mock_hang_ms"), HANG_MS.to_string()).unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
 

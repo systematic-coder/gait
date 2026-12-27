@@ -162,11 +162,6 @@ fn make_workspace(root: &Path, name: &str) -> (std::path::PathBuf, std::path::Pa
     let repo = root.join(format!("{name}-repo"));
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -185,7 +180,7 @@ async fn repeated_idempotency_key_is_rejected_not_rerun() {
     let (gait_dir, repo) = make_workspace(t.path(), "idem");
     bake_say_hi(&gait_dir);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -248,7 +243,7 @@ async fn distinct_idempotency_keys_both_succeed() {
     let (gait_dir, repo) = make_workspace(t.path(), "idem2");
     bake_say_hi(&gait_dir);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -306,7 +301,7 @@ async fn key_rejected_by_a_concurrent_turn_is_not_recorded() {
     let (gait_dir, repo) = make_workspace(t.path(), "idem3");
     bake_hanging(&gait_dir, 300);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
 

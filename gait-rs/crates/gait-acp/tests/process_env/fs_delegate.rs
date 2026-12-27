@@ -223,11 +223,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -300,7 +295,7 @@ async fn prompt_with_caps(read: bool, write: bool) -> Result<StopReason, String>
     }
     std::fs::write(gait_dir.join("mock_frames.bin"), blob).unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     Client

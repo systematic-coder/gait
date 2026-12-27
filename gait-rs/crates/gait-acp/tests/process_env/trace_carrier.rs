@@ -131,11 +131,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -189,7 +184,8 @@ async fn cancel_meta_parents_acp_cancel_and_links_from_acp_prompt() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let cancel_meta = meta_of(&sent);
     let stop = Client
@@ -259,7 +255,8 @@ async fn permission_answer_links_not_parents() {
             terminated(r#"{"permissions":{}}"#),
         ],
     );
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let answer_meta = meta_of(&sent);
     Client
@@ -362,7 +359,8 @@ async fn no_span_repeats_a_key_or_conflicts_with_a_label() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let (prompt_meta, cancel_meta) = (meta_of(&prompt_carrier), meta_of(&cancel_carrier));
     Client
@@ -475,7 +473,8 @@ async fn per_turn_causes_reach_each_turns_brain_env_and_never_go_stale() {
             terminated(r#"{"text":"ok"}"#),
         ],
     );
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let (meta1, meta2) = (meta_of(&carrier1), meta_of(&carrier2));
     Client
@@ -555,7 +554,8 @@ async fn a_prompt_without_causes_leaves_no_inherited_baggage_in_the_brain_env() 
             terminated(r#"{"text":"ok"}"#),
         ],
     );
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     unsafe {
         std::env::set_var("BAGGAGE", "action_id=STALE");

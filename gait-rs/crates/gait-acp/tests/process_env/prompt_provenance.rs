@@ -65,11 +65,6 @@ fn workspace(root: &Path) -> (tempfile::TempDir, std::path::PathBuf, std::path::
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", home.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(home.join("inferences/mock")).unwrap();
     std::fs::write(
         home.join("inferences/mock/inference.textproto"),
@@ -148,7 +143,7 @@ async fn gait_provenance_meta_key_is_ignored_as_plain_user_text() {
         serde_json::json!({"v": 2, "scheme": "ed25519"}),
     )]);
 
-    let map = gait_acp::session_map::SessionMap::new();
+    let map = gait_acp::session_map::SessionMap::with_gait_dir(home.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     let sid = Client
@@ -447,7 +442,7 @@ async fn invalid_multimatrix_attestation_is_logged_but_not_folded() {
         serde_json::json!("not-an-attestation-object"),
     )]);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(home.clone());
     let (channel, server) =
         gait_acp::handlers::build_agent_with_attestation(map, false, Some(fixture.attestor()))
             .into_channel_and_future();
@@ -502,7 +497,7 @@ async fn attested_delivery_uses_verified_body_text_never_the_differing_prompt() 
     let fixture = Fixture::new();
     let meta = fixture.meta(1, &["hello"]);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(home.clone());
     let (channel, server) =
         gait_acp::handlers::build_agent_with_attestation(map, false, Some(fixture.attestor()))
             .into_channel_and_future();
@@ -589,7 +584,7 @@ async fn confirm_not_called_when_append_fails() {
 
     // First attempt: a directory sits where this session's log file goes, so
     // the batch cannot be appended and the turn fails.
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(home.clone());
     let (channel, server) =
         gait_acp::handlers::build_agent_with_attestation(map, false, Some(attestor.clone()))
             .into_channel_and_future();
@@ -626,9 +621,12 @@ async fn confirm_not_called_when_append_fails() {
     // Second attempt: the log is writable again, and the same batch is accepted.
     let dir = gait_state::session::live::log_path(&home, &failed_sid.0);
     std::fs::remove_dir_all(&dir).unwrap();
-    let (channel, server) =
-        gait_acp::handlers::build_agent_with_attestation(SessionMap::new(), false, Some(attestor))
-            .into_channel_and_future();
+    let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
+        SessionMap::with_gait_dir(home.clone()),
+        false,
+        Some(attestor),
+    )
+    .into_channel_and_future();
     tokio::spawn(server);
     let sid = Client
         .connect_with(channel, async |cx| {
@@ -668,7 +666,7 @@ async fn idempotency_key_is_released_when_the_append_fails() {
         Value::String("retry-k1".into()),
     );
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(home.clone());
     let (channel, server) =
         gait_acp::handlers::build_agent_with_attestation(map.clone(), false, None)
             .into_channel_and_future();
@@ -791,7 +789,7 @@ async fn idempotency_key_is_kept_when_the_turn_fails_after_the_append() {
     );
     let prompt_text = "logged exactly once";
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(home.clone());
     let (channel, server) =
         gait_acp::handlers::build_agent_with_attestation(map.clone(), false, None)
             .into_channel_and_future();
@@ -885,6 +883,17 @@ async fn same_batch_to_two_sessions_is_accepted_once() {
     bake_say_hi(&home_a);
     let (_temp_b, home_b, repo_b) = workspace(Path::new("/tmp"));
     bake_say_hi(&home_b);
+    // Two workspaces share one map, so this test keeps the `.gaitref` pointers.
+    std::fs::write(
+        repo_a.join(".gaitref"),
+        format!("gaitdir: {}\n", home_a.display()),
+    )
+    .unwrap();
+    std::fs::write(
+        repo_b.join(".gaitref"),
+        format!("gaitdir: {}\n", home_b.display()),
+    )
+    .unwrap();
     let fixture = Fixture::new();
     let meta = fixture.meta(1, &["hello"]);
 
@@ -950,7 +959,7 @@ async fn replay_of_a_confirmed_batch_is_rejected() {
     let meta = fixture.meta(1, &["hello"]);
 
     let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
-        SessionMap::new(),
+        SessionMap::with_gait_dir(home.clone()),
         false,
         Some(fixture.attestor()),
     )
@@ -977,9 +986,12 @@ async fn replay_of_a_confirmed_batch_is_rejected() {
 
     // A new process: a fresh Attestor over the same identity directory.
     let restarted = fixture.attestor();
-    let (channel, server) =
-        gait_acp::handlers::build_agent_with_attestation(SessionMap::new(), false, Some(restarted))
-            .into_channel_and_future();
+    let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
+        SessionMap::with_gait_dir(home.clone()),
+        false,
+        Some(restarted),
+    )
+    .into_channel_and_future();
     tokio::spawn(server);
     let second = Client
         .connect_with(channel, async |cx| {
@@ -1011,9 +1023,12 @@ async fn deliver(attestor: Arc<Attestor>, meta: Map<String, Value>) -> Vec<Event
     set_brain_exe();
     let (_temp, home, repo) = workspace(Path::new("/tmp"));
     bake_say_hi(&home);
-    let (channel, server) =
-        gait_acp::handlers::build_agent_with_attestation(SessionMap::new(), false, Some(attestor))
-            .into_channel_and_future();
+    let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
+        SessionMap::with_gait_dir(home.clone()),
+        false,
+        Some(attestor),
+    )
+    .into_channel_and_future();
     tokio::spawn(server);
     let sid = Client
         .connect_with(channel, async |cx| {
@@ -1328,7 +1343,7 @@ async fn redeliver(
     let (_temp, home, repo) = workspace(Path::new("/tmp"));
     first_frames(&home);
     let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
-        SessionMap::new(),
+        SessionMap::with_gait_dir(home.clone()),
         false,
         Some(fixture.attestor()),
     )

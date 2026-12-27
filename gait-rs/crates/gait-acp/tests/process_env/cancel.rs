@@ -86,7 +86,8 @@ async fn a_cancel_returns_before_the_stop_grace() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let result = tokio::time::timeout(
         Duration::from_secs(60),
@@ -134,7 +135,8 @@ async fn a_delete_during_a_turn_does_not_hold_the_dispatch_loop() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let result = tokio::time::timeout(
         Duration::from_secs(60),
@@ -204,7 +206,8 @@ async fn a_session_being_deleted_rejects_other_requests() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "60000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -285,7 +288,8 @@ async fn a_session_being_closed_rejects_a_load() {
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "60000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     tokio::time::timeout(
         Duration::from_secs(60),
@@ -336,7 +340,7 @@ async fn drain_stops_all_sessions_together_and_kills_brains_that_ignore_sigterm(
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "60000").unwrap();
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
     tokio::time::timeout(
@@ -402,7 +406,7 @@ async fn dropping_the_settle_guard_kills_a_cancelled_brain_that_ignores_sigterm(
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "60000").unwrap();
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
     tokio::time::timeout(
@@ -563,11 +567,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -599,7 +598,7 @@ async fn cancel_while_awaiting_permission_overrides_allow() {
     // would run with no frames and the turn would end EndTurn (or hang) -> the
     // Cancelled assertion would fail. A working token abandons before the allow.
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -673,7 +672,7 @@ async fn cancel_running_brain_resolves_cancelled() {
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -710,8 +709,8 @@ async fn cancel_running_brain_resolves_cancelled() {
 #[tokio::test]
 #[serial]
 async fn cancel_unknown_session_is_noop() {
-    let (_t, _gait_dir, repo) = workspace();
-    let map = SessionMap::new();
+    let (_t, gait_dir, repo) = workspace();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -764,7 +763,7 @@ async fn delete_during_a_running_turn_kills_the_brain_cascade() {
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 
@@ -862,7 +861,8 @@ async fn cancel_hanging_turn(
         ))],
     );
     std::fs::write(gait_dir.join("mock_hang_ms"), "10000").unwrap();
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let (stop, sid) = Client
         .builder()
@@ -965,7 +965,8 @@ async fn a_permission_cancelled_by_policy_records_the_policy_cause() {
             terminated(r#"{"permissions":{}}"#),
         ],
     );
-    let (channel, server) = gait_acp::build_agent(SessionMap::new()).into_channel_and_future();
+    let (channel, server) = gait_acp::build_agent(SessionMap::with_gait_dir(gait_dir.clone()))
+        .into_channel_and_future();
     tokio::spawn(server);
     let (stop, sid) = Client
         .builder()

@@ -35,7 +35,7 @@ fn init_git_repo(dir: &Path) {
 }
 
 /// gait-dir (its own git repo, session branches live under it) + a separate
-/// codebase dir pointing at it via `.gaitref`. Returns (tempdir, gait_dir, codebase).
+/// codebase dir. Returns (tempdir, gait_dir, codebase).
 fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let t = tempfile::TempDir::new().unwrap();
     let gait_dir = t.path().join("home");
@@ -43,11 +43,6 @@ fn workspace() -> (tempfile::TempDir, PathBuf, PathBuf) {
     init_git_repo(&gait_dir);
     let codebase = t.path().join("repo");
     std::fs::create_dir_all(&codebase).unwrap();
-    std::fs::write(
-        codebase.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "model": "mock/model" }"#).unwrap();
     (t, gait_dir, codebase)
 }
@@ -113,7 +108,7 @@ async fn initialize_advertises_session_lifecycle_capabilities() {
 async fn session_list_returns_minted_session_and_honors_cwd_filter() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -127,7 +122,7 @@ async fn session_list_returns_minted_session_and_honors_cwd_filter() {
 
     persist_session_fixture(&gait_dir, &session_id, &codebase);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let (all, filtered_match, filtered_miss) = drive(map, async |cx| {
@@ -169,7 +164,7 @@ async fn session_list_returns_minted_session_and_honors_cwd_filter() {
 async fn session_close_merges_idle_session_then_prompt_errors_unknown() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -183,7 +178,7 @@ async fn session_close_merges_idle_session_then_prompt_errors_unknown() {
 
     persist_session_fixture(&gait_dir, &session_id, &codebase);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let (close_ok, prompt_err) = drive(map, async |cx| {
@@ -220,7 +215,7 @@ async fn session_close_merges_idle_session_then_prompt_errors_unknown() {
 async fn session_delete_removes_idle_session_without_merging() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -234,7 +229,7 @@ async fn session_delete_removes_idle_session_without_merging() {
 
     persist_session_fixture(&gait_dir, &session_id, &codebase);
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let delete_ok = drive(map, async |cx| {
@@ -265,7 +260,7 @@ async fn session_delete_emits_session_disposed() {
     let capture = concord_telemetry::testing::capture_exclusive();
     let (_t, gait_dir, codebase) = workspace();
 
-    let session_id = drive(SessionMap::new(), async |cx| {
+    let session_id = drive(SessionMap::with_gait_dir(gait_dir.clone()), async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
             .block_task()
@@ -285,7 +280,7 @@ async fn session_delete_emits_session_disposed() {
     .unwrap()
     .id;
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
     drive(map, async |cx| {
         cx.send_request(DeleteSessionRequest::new(session_id.clone()))
@@ -314,7 +309,7 @@ async fn session_delete_emits_session_disposed() {
 async fn session_delete_refuses_a_running_session_as_classify_bulk_says() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -345,7 +340,7 @@ async fn session_delete_refuses_a_running_session_as_classify_bulk_says() {
         plan
     );
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let delete_err = drive(map, async |cx| {
@@ -379,7 +374,7 @@ async fn session_delete_refuses_a_running_session_as_classify_bulk_says() {
 async fn session_close_succeeds_on_a_never_prompted_session() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -398,7 +393,7 @@ async fn session_close_succeeds_on_a_never_prompted_session() {
     ))
     .unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let close_ok = drive(map, async |cx| {
@@ -430,7 +425,7 @@ async fn session_close_succeeds_on_a_never_prompted_session() {
 async fn session_delete_succeeds_on_a_never_prompted_session() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -449,7 +444,7 @@ async fn session_delete_succeeds_on_a_never_prompted_session() {
     ))
     .unwrap();
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let delete_ok = drive(map, async |cx| {
@@ -485,7 +480,7 @@ async fn session_delete_succeeds_on_a_never_prompted_session() {
 async fn session_close_succeeds_on_a_mint_only_session() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -497,7 +492,7 @@ async fn session_close_succeeds_on_a_mint_only_session() {
     .await
     .expect("session/new should succeed");
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let (close_ok, prompt_err, second_close_err) = drive(map, async |cx| {
@@ -543,7 +538,7 @@ async fn session_close_succeeds_on_a_mint_only_session() {
 async fn session_delete_succeeds_on_a_mint_only_session() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -555,7 +550,7 @@ async fn session_delete_succeeds_on_a_mint_only_session() {
     .await
     .expect("session/new should succeed");
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let (delete_ok, second_delete_err) = drive(map, async |cx| {
@@ -592,7 +587,7 @@ async fn session_delete_succeeds_on_a_mint_only_session() {
 async fn a_second_close_of_a_mint_only_session_answers_session_unknown() {
     let (_t, gait_dir, codebase) = workspace();
 
-    let mint_map = SessionMap::new();
+    let mint_map = SessionMap::with_gait_dir(gait_dir.clone());
     let session_id = drive(mint_map, async |cx| {
         Ok(cx
             .send_request(NewSessionRequest::new(codebase.clone()))
@@ -604,7 +599,7 @@ async fn a_second_close_of_a_mint_only_session_answers_session_unknown() {
     .await
     .expect("session/new should succeed");
 
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     map.insert(gait_dir.clone(), session_id.clone(), codebase.clone());
 
     let (first, second) = drive(map, async |cx| {

@@ -43,11 +43,6 @@ fn workspace(root: &Path) -> (tempfile::TempDir, std::path::PathBuf, std::path::
     let repo = temp.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", home.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(home.join("inferences/mock")).unwrap();
     std::fs::write(
         home.join("inferences/mock/inference.textproto"),
@@ -126,7 +121,7 @@ async fn prompt_with_meta_traceparent_parents_its_events() {
         serde_json::json!("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"),
     )]);
 
-    let map = gait_acp::session_map::SessionMap::new();
+    let map = gait_acp::session_map::SessionMap::with_gait_dir(home.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     Client

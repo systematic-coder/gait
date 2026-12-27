@@ -107,11 +107,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -140,11 +135,12 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 /// instead, leaving `.expect("connection stays alive")` to guard only actual
 /// connection failures (e.g. `new_session` itself failing).
 async fn run_prompt_with_client(
+    gait_dir: std::path::PathBuf,
     repo: std::path::PathBuf,
     seen: Arc<Mutex<Vec<Vec<PermissionOption>>>>,
     pick: impl Fn(&[PermissionOption]) -> RequestPermissionResponse + Send + Sync + 'static,
 ) -> (Result<StopReason, String>, String) {
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir);
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     let pick = Arc::new(pick);
@@ -238,6 +234,7 @@ fn unlock_item(id: &str) -> gait_core::proto::gait::log::v1::SandboxUnlockItem {
 }
 
 async fn run_elicitation_prompt(
+    gait_dir: std::path::PathBuf,
     repo: std::path::PathBuf,
     pick: impl Fn(
         &agent_client_protocol::schema::v1::CreateElicitationRequest,
@@ -249,7 +246,7 @@ async fn run_elicitation_prompt(
     use agent_client_protocol::schema::v1::{
         CreateElicitationRequest, CreateElicitationResponse, NewSessionRequest, PromptRequest,
     };
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir);
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     let pick = Arc::new(pick);
@@ -301,6 +298,7 @@ fn accepted_answer(answer: &str) -> agent_client_protocol::schema::v1::CreateEli
 }
 
 async fn run_permission_prompt(
+    gait_dir: std::path::PathBuf,
     repo: std::path::PathBuf,
 ) -> (
     Result<StopReason, String>,
@@ -308,7 +306,7 @@ async fn run_permission_prompt(
     Arc<Mutex<Vec<Vec<PermissionOption>>>>,
 ) {
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let result = run_prompt_with_client(repo, seen.clone(), |opts| {
+    let result = run_prompt_with_client(gait_dir.clone(), repo, seen.clone(), |opts| {
         // Option ids are opaque ordinals: pick the session grant by its kind.
         let option = opts
             .iter()
@@ -346,7 +344,8 @@ async fn clarify_resumes_and_completes() {
             terminated_for("done"),
         ],
     );
-    let (result, sid) = run_elicitation_prompt(repo, |_| accepted_answer("postgres")).await;
+    let (result, sid) =
+        run_elicitation_prompt(gait_dir.clone(), repo, |_| accepted_answer("postgres")).await;
     assert_eq!(result, Ok(StopReason::EndTurn));
     let log = std::fs::read_to_string(gait_core::session::live::log_path(&gait_dir, &sid)).unwrap();
     assert!(
@@ -379,7 +378,8 @@ async fn inform_resumes_and_completes() {
             terminated_for("done"),
         ],
     );
-    let (result, sid) = run_elicitation_prompt(repo, |_| accepted_answer("postgres")).await;
+    let (result, sid) =
+        run_elicitation_prompt(gait_dir.clone(), repo, |_| accepted_answer("postgres")).await;
     assert_eq!(result, Ok(StopReason::EndTurn));
     let log = std::fs::read_to_string(gait_core::session::live::log_path(&gait_dir, &sid)).unwrap();
     assert!(
@@ -411,7 +411,7 @@ async fn sandbox_unlock_resumes_and_completes() {
             terminated_for("done"),
         ],
     );
-    let (result, sid, seen) = run_permission_prompt(repo).await;
+    let (result, sid, seen) = run_permission_prompt(gait_dir.clone(), repo).await;
     assert_eq!(result, Ok(StopReason::EndTurn));
     assert_eq!(seen.lock().unwrap()[0].len(), 2);
     let log = std::fs::read_to_string(gait_core::session::live::log_path(&gait_dir, &sid)).unwrap();
@@ -436,7 +436,8 @@ async fn clarify_multi_item_batch_surfaces_as_error() {
             terminated_for("clarify"),
         ],
     );
-    let (result, _sid) = run_elicitation_prompt(repo, |_| accepted_answer("postgres")).await;
+    let (result, _sid) =
+        run_elicitation_prompt(gait_dir.clone(), repo, |_| accepted_answer("postgres")).await;
     assert!(
         result.is_err(),
         "multi-item clarify must surface an error: {result:?}"

@@ -41,12 +41,6 @@ fn persisted_session() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
 
     let cwd = temp.path().join("repo");
     std::fs::create_dir_all(&cwd).unwrap();
-    std::fs::write(
-        cwd.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
-
     let id = "sload123".to_string();
     gait_state::git::Repos::production()
         .traces
@@ -80,7 +74,7 @@ fn persisted_session() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
 #[tokio::test]
 async fn load_replays_history_and_attaches_a_persisted_session() {
     let (_temp, gait_dir, cwd, id) = persisted_session();
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
     let updates = Arc::new(Mutex::new(Vec::new()));
@@ -129,7 +123,7 @@ async fn load_replays_history_and_attaches_a_persisted_session() {
 #[tokio::test]
 async fn resume_attaches_without_replaying_history() {
     let (_temp, gait_dir, cwd, id) = persisted_session();
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map.clone()).into_channel_and_future();
     tokio::spawn(server);
     let updates = Arc::new(Mutex::new(Vec::new()));

@@ -40,11 +40,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "model": "mock/model" }"#).unwrap();
     let md = gait_dir.join("modes").join("plan");
     std::fs::create_dir_all(&md).unwrap();
@@ -58,8 +53,8 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 
 #[tokio::test]
 async fn set_mode_advertises_activates_and_confirms() {
-    let (_t, _gait_dir, repo) = workspace();
-    let map = SessionMap::new();
+    let (_t, gait_dir, repo) = workspace();
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 

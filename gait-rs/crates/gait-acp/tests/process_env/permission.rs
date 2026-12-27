@@ -139,11 +139,6 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),
@@ -172,11 +167,12 @@ fn workspace() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
 /// instead, leaving `.expect("connection stays alive")` to guard only actual
 /// connection failures (e.g. `new_session` itself failing).
 async fn run_prompt_with_client(
+    gait_dir: std::path::PathBuf,
     repo: std::path::PathBuf,
     seen: Arc<Mutex<Vec<Vec<PermissionOption>>>>,
     pick: impl Fn(&[PermissionOption]) -> RequestPermissionResponse + Send + Sync + 'static,
 ) -> (Result<StopReason, String>, String) {
-    let map = SessionMap::new();
+    let map = SessionMap::with_gait_dir(gait_dir);
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
     let pick = Arc::new(pick);
@@ -249,7 +245,7 @@ async fn permission_allow_once_resumes_and_completes() {
     );
 
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (result, sid) = run_prompt_with_client(repo, seen.clone(), |opts| {
+    let (result, sid) = run_prompt_with_client(gait_dir.clone(), repo, seen.clone(), |opts| {
         // Pick the Allow-once option.
         let once = opts
             .iter()
@@ -301,7 +297,7 @@ async fn permission_cancelled_finalizes_without_reply() {
     // mock_frames.bin (absent) and emit nothing -> the test would hang/err. The
     // Cancelled outcome must instead finalize immediately.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (result, sid) = run_prompt_with_client(repo, seen.clone(), |_opts| {
+    let (result, sid) = run_prompt_with_client(gait_dir.clone(), repo, seen.clone(), |_opts| {
         RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled)
     })
     .await;
@@ -348,7 +344,7 @@ async fn permission_two_distinct_calls_two_requests() {
     let seen = Arc::new(Mutex::new(Vec::new()));
     // Allow the first, reject the second — honored because distinct ids resume
     // independently (differential works across distinct tool calls).
-    let (result, _sid) = run_prompt_with_client(repo, seen.clone(), |opts| {
+    let (result, _sid) = run_prompt_with_client(gait_dir.clone(), repo, seen.clone(), |opts| {
         let kind = if !opts.is_empty() {
             PermissionOptionKind::AllowOnce
         } else {
@@ -386,7 +382,7 @@ async fn permission_unknown_option_errors_no_reply() {
     );
     // No step-1 frames: an unknown option must NOT cause a resume.
     let seen = Arc::new(Mutex::new(Vec::new()));
-    let (result, sid) = run_prompt_with_client(repo.clone(), seen, |_opts| {
+    let (result, sid) = run_prompt_with_client(gait_dir.clone(), repo.clone(), seen, |_opts| {
         RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
             SelectedPermissionOutcome::new(
                 agent_client_protocol::schema::v1::PermissionOptionId::new("bogus"),
