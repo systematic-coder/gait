@@ -40,7 +40,7 @@ pub enum NetworkPolicy {
 /// from its own local SandboxConfig, never from the wire (see build_scope_from_impulse).
 ///
 /// The hand is the one owner of the deny rule: [`DenyPaths::covering`] answers
-/// it for the file tools and the shell denial hint. The kernel layers
+/// it for the file tools. The kernel layers
 /// (`build_sbpl`, `landlock_plan`) take the same entries in resolved form via
 /// [`DenyPaths::resolved`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
