@@ -117,11 +117,30 @@ fn for_platform(scope: &SandboxScope, platform: Platform) -> EnforcedLimits {
         }
         Platform::MacOs => {
             let (reads, writes, allows_in_deny) = sbpl::file_grants(scope);
-            let mut writable = writes;
+            use crate::landlock_plan::{deny_set, is_denied};
+            let read_deny_set = deny_set(&read_deny);
+            let write_deny_set = deny_set(&write_deny);
+            // Seatbelt denies reads and writes under read_deny, and writes only under write_deny.
+            let mut writable = Vec::new();
+            let mut moved_to_readable = Vec::new();
+            for w in writes {
+                if is_denied(&w, &read_deny_set) {
+                    continue;
+                }
+                if is_denied(&w, &write_deny_set) {
+                    moved_to_readable.push(w);
+                } else {
+                    writable.push(w);
+                }
+            }
             writable.extend(allows_in_deny);
             writable.sort();
             writable.dedup();
-            let mut readable = reads;
+            let mut readable: Vec<PathBuf> = reads
+                .into_iter()
+                .filter(|p| !is_denied(p, &read_deny_set))
+                .collect();
+            readable.extend(moved_to_readable);
             readable.extend(
                 crate::sandbox::MACOS_READ_DEFAULTS
                     .iter()
@@ -217,5 +236,35 @@ mod tests {
         assert!(got.readable.contains(&PathBuf::from("/usr")));
         assert!(!got.readable.contains(&PathBuf::from("/")));
         assert!(!got.writable.contains(&unrelated));
+    }
+
+    #[test]
+    fn macos_limits_follow_seatbelt_under_denies() {
+        let (_d, r) = tmp();
+        let repo = r.join("repo");
+        let gait_inner = r.join("repo/gait/inner");
+        let secret_inner = r.join("secret/inner");
+        let secret_docs = r.join("secret/docs");
+        let outputs = r.join("repo/gait/outputs");
+        for p in [&repo, &gait_inner, &secret_inner, &secret_docs, &outputs] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        let scope = SandboxScope {
+            writable: vec![repo.clone(), gait_inner.clone(), secret_inner.clone()],
+            readable: vec![secret_docs.clone()],
+            write_deny: deny(&r.join("repo/gait")),
+            read_deny: deny(&r.join("secret")),
+            write_allow_in_deny: vec![outputs.clone()],
+            read_all: false,
+            ..Default::default()
+        };
+        let got = for_platform(&scope, Platform::MacOs);
+        assert!(got.writable.contains(&repo));
+        assert!(got.writable.contains(&outputs));
+        assert!(!got.writable.contains(&gait_inner));
+        assert!(!got.writable.contains(&secret_inner));
+        assert!(got.readable.contains(&gait_inner));
+        assert!(!got.readable.contains(&secret_inner));
+        assert!(!got.readable.contains(&secret_docs));
     }
 }

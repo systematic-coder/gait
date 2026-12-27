@@ -106,7 +106,7 @@ fn carve(path: &Path, denies: &BTreeSet<PathBuf>, rights: Rights, out: &mut Vec<
 
 /// Is `path` itself a denied path or inside one? A sorted-set lookup over the
 /// path's own parents, so N denies do not cost entries x N.
-fn is_denied(path: &Path, denies: &BTreeSet<PathBuf>) -> bool {
+pub(crate) fn is_denied(path: &Path, denies: &BTreeSet<PathBuf>) -> bool {
     let mut cur = path;
     loop {
         if denies.contains(cur) {
@@ -127,7 +127,7 @@ fn has_deny_beneath(path: &Path, denies: &BTreeSet<PathBuf>) -> bool {
         .is_some_and(|d| d.starts_with(path))
 }
 
-fn deny_set(denies: &[PathBuf]) -> BTreeSet<PathBuf> {
+pub(crate) fn deny_set(denies: &[PathBuf]) -> BTreeSet<PathBuf> {
     denies.iter().cloned().collect()
 }
 
