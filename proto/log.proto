@@ -283,7 +283,8 @@ message StepTokenUsage  { uint64 input = 1; uint64 output = 2; uint64 cache_read
 message TurnTokenUsage  { uint64 input = 1; uint64 output = 2; uint64 cache_read = 3; uint64 cache_write = 4; }
 message RunTokenUsage   { uint64 input = 1; uint64 output = 2; uint64 cache_read = 3; uint64 cache_write = 4; }
 message CompactionTokenUsage { uint64 input = 1; uint64 output = 2; uint64 cache_read = 3; uint64 cache_write = 4; }
-message ProcessResult   { int32 exit_code = 1; }
+// set only on a failed sandboxed command: the id of its SandboxApplied event
+message ProcessResult   { int32 exit_code = 1; optional string sandbox_event_id = 2; }
 message ConvergenceItem { string id = 1; string proposal = 2; optional string response = 3; bool consistent = 4; }
 
 

@@ -424,7 +424,10 @@ fn tool_result_checkpoint_field_round_trips() {
         call_id: "call-1".into(),
         output: "ok".into(),
         duration: None,
-        process: Some(ProcessResult { exit_code: 0 }),
+        process: Some(ProcessResult {
+            exit_code: 0,
+            sandbox_event_id: None,
+        }),
         checkpoint: Some("deadbeef".into()),
     };
     let bytes = prost::Message::encode_to_vec(&tr);

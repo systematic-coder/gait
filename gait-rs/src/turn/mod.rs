@@ -57,6 +57,7 @@ mod exec;
 mod execute;
 mod finalize;
 pub(crate) mod hand;
+mod limits_note;
 pub mod nerve;
 mod persist;
 mod prompt;

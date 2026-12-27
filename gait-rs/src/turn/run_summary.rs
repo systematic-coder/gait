@@ -110,7 +110,10 @@ mod tests {
                 "s1".into(),
                 "ok".into(),
                 None,
-                Some(pb::ProcessResult { exit_code: 0 }),
+                Some(pb::ProcessResult {
+                    exit_code: 0,
+                    sandbox_event_id: None,
+                }),
             ),
             EventScope::Step {
                 run: 0,

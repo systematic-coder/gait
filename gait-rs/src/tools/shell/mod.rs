@@ -79,7 +79,7 @@ pub(crate) enum CwdError {
 impl From<CwdError> for ToolError {
     fn from(refused: CwdError) -> Self {
         let error = refused.to_string();
-        let model = serde_json::json!({ "output": error, "exit_code": 1 });
+        let model = serde_json::json!({ "output": error, "exit_code": 1, "not_run": true });
         ToolError::Failed { model, error }
     }
 }

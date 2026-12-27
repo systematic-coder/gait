@@ -18,6 +18,7 @@ use crate::types::{
 };
 
 use super::curate::apply_curate_filter;
+use super::limits_note::limits_note;
 
 /// Output of one tool execution: the parts for the in-memory message, the
 /// in-memory result, and the log event ID so a Replace can target it later.
@@ -41,6 +42,29 @@ pub(super) struct RawExecOutcome {
     /// `code-mode`) — see the matching `cfg_attr` there.
     #[cfg_attr(not(any(feature = "mcp", feature = "code-mode")), allow(dead_code))]
     pub sandbox_denied: Option<pb::SandboxDenied>,
+    /// The logged id and body of the `SandboxApplied` that bounded a failed
+    /// sealed shell command. Set only when the command ran and exited non-zero
+    /// under active kernel enforcement; see `failed_sealed_limits`.
+    pub failed_limits: Option<(String, pb::SandboxApplied)>,
+}
+
+/// The replayed sandbox that bounds a failed sealed shell command, if this
+/// call is one: a shell-shaped result with a non-zero exit that was not
+/// refused before it ran, under active kernel enforcement.
+fn failed_sealed_limits(
+    value: &serde_json::Value,
+    sandbox: Option<(String, pb::SandboxApplied)>,
+) -> Option<(String, pb::SandboxApplied)> {
+    let (Some(_), Some(exit_code)) = (value.get("output"), value.get("exit_code")) else {
+        return None;
+    };
+    if process_exit_code(exit_code) == 0 {
+        return None;
+    }
+    if value.get("not_run").and_then(serde_json::Value::as_bool) == Some(true) {
+        return None;
+    }
+    sandbox.filter(|(_, applied)| applied.enforcement == pb::SandboxEnforcement::Active as i32)
 }
 
 /// Tools the brain cannot run itself: under a spine they are fired through it
@@ -63,6 +87,8 @@ pub(super) async fn execute_capability_raw(
     let started = std::time::Instant::now();
     let is_relay_spawn = runs_in_spine(tool.name()) && relay.is_some();
     let via_hand = tool.access().touches_world() || is_relay_spawn;
+    // The logged id and body of the hand's `SandboxApplied` event, if it sent one.
+    let mut replayed_sandbox: Option<(String, pb::SandboxApplied)> = None;
     let (res, sandbox_denied): (
         Result<serde_json::Value, crate::tools::ToolError>,
         Option<pb::SandboxDenied>,
@@ -89,7 +115,17 @@ pub(super) async fn execute_capability_raw(
             Ok((value, events, whitelist_items, sandbox_denied_item)) => {
                 for event in events {
                     if let Some(body) = event.body {
-                        emitter.record(body)?;
+                        let applied = match &body {
+                            pb::event::Body::Payload(pb::Payload {
+                                kind: Some(pb::payload::Kind::SandboxApplied(applied)),
+                                ..
+                            }) => Some(applied.clone()),
+                            _ => None,
+                        };
+                        let recorded = emitter.record(body)?;
+                        if let Some(applied) = applied {
+                            replayed_sandbox = Some((recorded.id, applied));
+                        }
                     }
                 }
                 if !whitelist_items.is_empty() {
@@ -134,11 +170,16 @@ pub(super) async fn execute_capability_raw(
         seconds: elapsed.as_secs() as i64,
         nanos: elapsed.subsec_nanos() as i32,
     });
+    let failed_limits = res
+        .as_ref()
+        .ok()
+        .and_then(|value| failed_sealed_limits(value, replayed_sandbox));
     Ok(RawExecOutcome {
         value: res.map_err(anyhow::Error::from)?,
         duration,
         via_hand,
         sandbox_denied,
+        failed_limits,
     })
 }
 
@@ -232,6 +273,7 @@ pub(super) async fn execute_tool_call(
     // and process exit live in `ToolResult.process`. We measure the full
     // tool.execute() call so the timing matches what the model observed.
     let outer_started = std::time::Instant::now();
+    let mut failed_limits: Option<(String, pb::SandboxApplied)> = None;
     let (raw, duration, process, full_output) = match tools
         .iter()
         .find(|t| t.name() == tc.tool_name)
@@ -250,6 +292,7 @@ pub(super) async fn execute_tool_call(
                     let v = outcome.value;
                     let duration = outcome.duration;
                     let via_hand = outcome.via_hand;
+                    failed_limits = outcome.failed_limits;
                     let (v, full_output) = if via_hand && relay.is_some() {
                         let full_output =
                             crate::tools::full_output_ref_from_value(&v, gait_dir, session_id)
@@ -292,7 +335,10 @@ pub(super) async fn execute_tool_call(
                         (
                             output,
                             duration,
-                            Some(pb::ProcessResult { exit_code }),
+                            Some(pb::ProcessResult {
+                                exit_code,
+                                sandbox_event_id: None,
+                            }),
                             full_output,
                         )
                     } else if v.is_string() {
@@ -399,6 +445,17 @@ pub(super) async fn execute_tool_call(
         }
         (Some(prefix), None) => format!("{prefix}\n{raw}"),
         (None, _) => raw,
+    };
+    // After the output bound, so the note always reaches the model whole.
+    let (output, process) = match failed_limits {
+        Some((event_id, applied)) => (
+            format!("{output}\n{}", limits_note(&applied)),
+            process.map(|process| pb::ProcessResult {
+                sandbox_event_id: Some(event_id),
+                ..process
+            }),
+        ),
+        None => (output, process),
     };
     let tr_event = emitter.record(events::tool_result(
         id.clone(),
@@ -599,7 +656,10 @@ pub(super) async fn dispatch_verifier(
             if let (Some(output), Some(exit_code)) =
                 (outcome.value.get("output"), outcome.value.get("exit_code"))
             {
-                let output_str = output.as_str().unwrap_or("").to_string();
+                let mut output_str = output.as_str().unwrap_or("").to_string();
+                if let Some((_, applied)) = &outcome.failed_limits {
+                    output_str = format!("{output_str}\n{}", limits_note(applied));
+                }
                 let exit_code_i32 = process_exit_code(exit_code);
                 Ok(VerifierDispatchOutcome::Executed(ShellExecution {
                     exit_code: Some(exit_code_i32),
@@ -1030,6 +1090,250 @@ mod synapse_routing_tests {
                 }))
             )
         }));
+    }
+
+    /// Runs one shell-shaped call through a fake spine that answers with `result`
+    /// and replays one `SandboxApplied` event of `enforcement`. Returns the text
+    /// the model sees and the durable log of the session.
+    async fn shell_call_through_fake_spine(
+        result: serde_json::Value,
+        enforcement: &'static str,
+    ) -> (String, Vec<pb::Event>) {
+        use crate::turn::nerve;
+        use gait_proto::gait::sandbox::v1::{signal, Feedback};
+
+        let dir = tempdir().unwrap();
+        let id = "stest-sealed";
+        std::fs::create_dir_all(
+            crate::session::live::log_path(dir.path(), id)
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rec = crate::proto::Recorder::for_session(dir.path(), id, tx);
+        let footer = format!(
+            "[full output: {} (4 bytes)]",
+            crate::session::live::outputs_dir(dir.path(), id)
+                .join("tools")
+                .join("boom.txt")
+                .display()
+        );
+        let mut result = result;
+        if let Some(output) = result.get_mut("output") {
+            let text = format!("{}\n\n{footer}", output.as_str().unwrap_or_default());
+            *output = serde_json::Value::String(text);
+        }
+
+        let (brain_read, spine_write_half) = tokio::io::duplex(64 * 1024);
+        let (spine_read_half, brain_write) = tokio::io::duplex(64 * 1024);
+        let (writer, _handle) = nerve::start_nerve(brain_read, brain_write);
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let sig = nerve::read_signal(&mut r).await.unwrap();
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(Feedback {
+                    result: Some(serde_json::from_value(result).unwrap()),
+                    events: vec![crate::proto::envelope::mint(
+                        crate::proto::events::sandbox_applied(enforcement, vec![], None, None),
+                        None,
+                        crate::proto::envelope::EventScope::Session,
+                    )],
+                    final_content: None,
+                    whitelist_match_items: vec![],
+                    sandbox_denied: None,
+                    is_error: None,
+                })),
+            };
+            nerve::write_signal(&mut w, &canned).await.unwrap();
+        });
+
+        let tools: Vec<Arc<dyn Tool>> = vec![Arc::new(TouchTool)];
+        let tc = ToolCall {
+            tool_call_id: "c1".into(),
+            tool_name: "touch".into(),
+            args: serde_json::json!({}),
+        };
+        let out = execute_tool_call(
+            &tc,
+            &tools,
+            &rec,
+            None,
+            dir.path(),
+            dir.path(),
+            id,
+            Some(&writer),
+        )
+        .await
+        .unwrap();
+        let log = crate::proto::wire::read_events(&rec.tx_path).unwrap();
+        (out.result.result.as_str().unwrap().to_string(), log)
+    }
+
+    /// The `sandbox_event_id` the logged `ToolResult` carries, if any.
+    fn logged_sandbox_event_id(log: &[pb::Event]) -> Option<String> {
+        log.iter().find_map(|event| match &event.body {
+            Some(pb::event::Body::Payload(pb::Payload {
+                kind: Some(pb::payload::Kind::ToolResult(result)),
+                ..
+            })) => result
+                .process
+                .as_ref()
+                .and_then(|process| process.sandbox_event_id.clone()),
+            _ => None,
+        })
+    }
+
+    /// The id of the logged `SandboxApplied` event.
+    fn logged_sandbox_applied_id(log: &[pb::Event]) -> String {
+        log.iter()
+            .find(|event| {
+                matches!(
+                    event.body,
+                    Some(pb::event::Body::Payload(pb::Payload {
+                        kind: Some(pb::payload::Kind::SandboxApplied(_)),
+                        ..
+                    }))
+                )
+            })
+            .expect("a SandboxApplied event is logged")
+            .id
+            .clone()
+    }
+
+    const LIMITS_LAST_LINE: &str =
+        "The command failed. Gait can't tell whether the sandbox was the cause.";
+
+    #[tokio::test]
+    async fn a_failed_sealed_shell_result_states_its_limits() {
+        let (text, log) = shell_call_through_fake_spine(
+            serde_json::json!({"output": "boom", "exit_code": 1}),
+            "active",
+        )
+        .await;
+        assert!(text.starts_with("boom\n"), "got: {text}");
+        assert!(text.contains("[sandbox] This command ran in a sandbox."));
+        assert!(text.ends_with(LIMITS_LAST_LINE), "got: {text}");
+        assert_eq!(
+            logged_sandbox_event_id(&log),
+            Some(logged_sandbox_applied_id(&log))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_or_unsealed_shell_result_states_nothing() {
+        for (exit_code, enforcement) in [(0, "noop"), (1, "noop")] {
+            let (text, log) = shell_call_through_fake_spine(
+                serde_json::json!({"output": "boom", "exit_code": exit_code}),
+                enforcement,
+            )
+            .await;
+            assert!(!text.contains("[sandbox]"), "got: {text}");
+            assert!(!text.contains("Gait can't tell"), "got: {text}");
+            assert_eq!(logged_sandbox_event_id(&log), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_shell_call_refused_for_its_directory_states_nothing() {
+        let (text, log) = shell_call_through_fake_spine(
+            serde_json::json!({
+                "output": "cd: no such directory: nope",
+                "exit_code": 1,
+                "not_run": true
+            }),
+            "active",
+        )
+        .await;
+        assert!(!text.contains("[sandbox]"), "got: {text}");
+        assert_eq!(logged_sandbox_event_id(&log), None);
+    }
+
+    #[tokio::test]
+    async fn the_verifier_output_carries_the_note() {
+        use crate::turn::nerve;
+        use gait_proto::gait::sandbox::v1::{signal, Feedback};
+
+        let dir = tempdir().unwrap();
+        let id = "svg-note";
+        std::fs::create_dir_all(
+            crate::session::live::log_path(dir.path(), id)
+                .parent()
+                .unwrap(),
+        )
+        .unwrap();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let rec = crate::proto::Recorder::for_session(dir.path(), id, tx);
+        let shell_tool = crate::tools::ShellTool::new(crate::tools::ToolCtx::new(
+            dir.path().to_path_buf(),
+            dir.path().to_path_buf(),
+            id.to_string(),
+        ));
+
+        let (brain_read, spine_write_half) = tokio::io::duplex(64 * 1024);
+        let (spine_read_half, brain_write) = tokio::io::duplex(64 * 1024);
+        let (writer, _handle) = nerve::start_nerve(brain_read, brain_write);
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let sig = nerve::read_signal(&mut r).await.unwrap();
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(Feedback {
+                    result: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "output": "boom", "exit_code": 1
+                        }))
+                        .unwrap(),
+                    ),
+                    events: vec![crate::proto::envelope::mint(
+                        crate::proto::events::sandbox_applied("active", vec![], None, None),
+                        None,
+                        crate::proto::envelope::EventScope::Session,
+                    )],
+                    final_content: None,
+                    whitelist_match_items: vec![],
+                    sandbox_denied: None,
+                    is_error: None,
+                })),
+            };
+            nerve::write_signal(&mut w, &canned).await.unwrap();
+        });
+
+        let outcome = dispatch_verifier(
+            "printf boom; exit 1",
+            &shell_tool as &dyn Tool,
+            &rec,
+            Some(&writer),
+            &[],
+            &[],
+            true,
+            &super::super::execute::DisabledClassifier,
+            None,
+            &mut 0u32,
+            false,
+        )
+        .await
+        .unwrap();
+
+        match outcome {
+            VerifierDispatchOutcome::Executed(execution) => {
+                assert_eq!(execution.exit_code, Some(1));
+                assert!(
+                    execution.output.starts_with("boom\n"),
+                    "{}",
+                    execution.output
+                );
+                assert!(
+                    execution.output.ends_with(LIMITS_LAST_LINE),
+                    "{}",
+                    execution.output
+                );
+            }
+            other => panic!("expected Executed, got {:?}", other),
+        }
     }
 
     struct FailingRec;

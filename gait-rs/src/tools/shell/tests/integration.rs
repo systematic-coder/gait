@@ -526,6 +526,30 @@ async fn cwd_nonexistent_errors_without_emitting() {
     );
 }
 
+#[tokio::test]
+async fn a_refused_directory_says_the_command_did_not_run() {
+    let dir = TempDir::new().unwrap();
+    let tool = make_tool(&dir);
+    let model = match tool
+        .execute(
+            serde_json::json!({
+                "cmd": "touch ran", "reason": "test", "cwd": "nope"
+            }),
+            &crate::Recorder::detached(),
+        )
+        .await
+    {
+        Err(crate::tools::ToolError::Failed { model, .. }) => model,
+        other => panic!("expected failed tool result, got {other:?}"),
+    };
+    assert_eq!(model["exit_code"], serde_json::json!(1), "got: {model}");
+    assert_eq!(model["not_run"], serde_json::json!(true), "got: {model}");
+    assert!(
+        !dir.path().join("ran").exists(),
+        "a refused command must not run"
+    );
+}
+
 /// stdin=null: `cat` reads from stdin and should get EOF immediately, not hang.
 #[tokio::test]
 async fn stdin_closed_cat_returns_promptly() {

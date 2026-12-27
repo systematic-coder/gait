@@ -403,14 +403,20 @@ return "ok";
     );
     assert_eq!(
         replace_variables(&cwd, &run),
-        "cd: no such directory: nope\n{\"exit_code\":1.0,\"output\":\"cd: no such directory: nope\"}\n\n[full output: <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt (56 bytes)]",
+        "cd: no such directory: nope\n{\"exit_code\":1.0,\"not_run\":true,\"output\":\"cd: no such directory: nope\"}\n\n[full output: <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt (71 bytes)]",
         "cwd tool text was {cwd:?}; {}",
         details()
     );
-    assert_eq!(
-        replace_variables(&timeout, &run),
-        "[shell: killed after 1s — command exceeded the configured timeout. If this command is expected to run long, re-run with detached:true to run it as a background process; partial output (if any) at <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt] [cwd: <CODE_DIR>]\npartial-line\n\n\n[full output: <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt (13 bytes)]",
-        "timeout tool text was {timeout:?}; {}",
+    let timeout_text = replace_variables(&timeout, &run);
+    assert!(
+        timeout_text.starts_with("[shell: killed after 1s — command exceeded the configured timeout. If this command is expected to run long, re-run with detached:true to run it as a background process; partial output (if any) at <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt] [cwd: <CODE_DIR>]\npartial-line\n\n\n[full output: <GAIT_DIR>/.active/<SESSION_ID>/outputs/tools/<OUTPUT_ID>/shell.txt (13 bytes)]\n[sandbox] This command ran in a sandbox.\n"),
+        "timeout tool text was {timeout_text:?}; {}",
+        details()
+    );
+    assert!(
+        timeout_text
+            .ends_with("The command failed. Gait can't tell whether the sandbox was the cause."),
+        "timeout tool text was {timeout_text:?}; {}",
         details()
     );
 

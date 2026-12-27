@@ -286,7 +286,8 @@ fn shell_with_a_missing_cwd() {
         false,
         None,
     );
-    let expected = serde_json::json!({"output":"cd: no such directory: nope","exit_code":1.0});
+    let expected =
+        serde_json::json!({"output":"cd: no such directory: nope","exit_code":1.0,"not_run":true});
     let s = run(
         gait.path(),
         code.path(),
@@ -345,7 +346,7 @@ fn shell_with_a_cwd_outside_the_scope() {
     assert_pair(
         &m,
         &s,
-        serde_json::json!({"output":expected,"exit_code":1.0}),
+        serde_json::json!({"output":expected,"exit_code":1.0,"not_run":true}),
         &expected,
     );
     assert!(!outside.path().join("must-not-run").exists());

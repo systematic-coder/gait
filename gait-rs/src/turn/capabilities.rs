@@ -289,7 +289,19 @@ impl CapabilityDispatcher {
                         sd.resource
                     ));
                 }
-                Ok(outcome.value)
+                let mut value = outcome.value;
+                // A failed sealed command tells the script what the sandbox
+                // limited; `output` and `exit_code` stay as the tool returned them.
+                if let (Some((_, applied)), Some(object)) =
+                    (&outcome.failed_limits, value.as_object_mut())
+                {
+                    object.insert("sandbox_limits".to_string(), serde_json::to_value(applied)?);
+                    object.insert(
+                        "sandbox_note".to_string(),
+                        Value::String(super::limits_note::limits_note(applied)),
+                    );
+                }
+                Ok(value)
             }
             CapabilityAddress::Mcp { server, tool } => {
                 let client = self.mcp.get(&server).ok_or_else(|| {
@@ -628,6 +640,73 @@ mod tests {
         assert!(msg.contains("write"), "message: {msg}");
         assert!(msg.contains("touch"), "message: {msg}");
         assert!(msg.contains("/etc/shadow"), "message: {msg}");
+    }
+
+    #[tokio::test]
+    async fn a_failed_sealed_nested_shell_returns_its_limits_to_the_script() {
+        use crate::turn::nerve;
+        use gait_proto::gait::sandbox::v1::{signal, Feedback};
+
+        let (brain_read, spine_write_half) = tokio::io::duplex(4096);
+        let (spine_read_half, brain_write) = tokio::io::duplex(4096);
+        let (writer, _handle) = nerve::start_nerve(brain_read, brain_write);
+
+        tokio::spawn(async move {
+            let mut r = spine_read_half;
+            let mut w = spine_write_half;
+            let sig = nerve::read_signal(&mut r).await.unwrap();
+            let canned = gait_proto::gait::sandbox::v1::Signal {
+                corr_id: sig.corr_id,
+                body: Some(signal::Body::Feedback(Feedback {
+                    result: Some(
+                        serde_json::from_value(serde_json::json!({
+                            "output": "boom", "exit_code": 1
+                        }))
+                        .unwrap(),
+                    ),
+                    events: vec![crate::proto::envelope::mint(
+                        crate::proto::events::sandbox_applied("active", vec![], None, None),
+                        None,
+                        crate::proto::envelope::EventScope::Session,
+                    )],
+                    final_content: None,
+                    whitelist_match_items: vec![],
+                    is_error: None,
+                    sandbox_denied: None,
+                })),
+            };
+            nerve::write_signal(&mut w, &canned).await.unwrap();
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let rec = recorder(dir.path(), "slimits1");
+        let dispatcher = CapabilityDispatcher::new(
+            vec![Arc::new(TouchTool) as Arc<dyn crate::types::Tool>],
+            Vec::new(),
+            HashMap::new(),
+            std::iter::empty::<String>(),
+            Some(writer),
+            Vec::new(),
+        );
+        let value = dispatcher
+            .invoke(
+                CapabilityInvocation {
+                    address: CapabilityAddress::Native {
+                        tool: "touch".into(),
+                    },
+                    args: serde_json::json!({}),
+                },
+                &rec,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(value["output"], serde_json::json!("boom"));
+        assert_eq!(value["exit_code"], serde_json::json!(1.0));
+        assert!(value["sandbox_limits"].is_object(), "got: {value}");
+        let note = value["sandbox_note"].as_str().expect("sandbox_note");
+        assert!(note.starts_with("[sandbox] This command ran in a sandbox."));
+        assert!(note.ends_with("Gait can't tell whether the sandbox was the cause."));
     }
 
     #[tokio::test]
