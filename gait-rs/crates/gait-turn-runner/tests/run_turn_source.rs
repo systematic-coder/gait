@@ -15,7 +15,7 @@
 // they flow anywhere.
 //
 // Requires `--features dev-harness` to build (wires up `mock_brain_turn_runner` and
-// `env!(\"CARGO_BIN_EXE_mock_brain_turn_runner\")`), same as Task 1 found for
+// `env!("CARGO_BIN_EXE_mock_brain_turn_runner")`), same as Task 1 found for
 // `gait-cli`/`gait-repl`.
 
 use std::path::PathBuf;
