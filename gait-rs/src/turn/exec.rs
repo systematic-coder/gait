@@ -1037,10 +1037,7 @@ mod synapse_routing_tests {
                         kind: Some(pbjson_types::value::Kind::StringValue("boom".into())),
                     }),
                     events: vec![event(crate::proto::events::sandbox_applied(
-                        "active",
-                        vec![],
-                        None,
-                        None,
+                        "active", None, None,
                     ))],
                     final_content: None,
                     whitelist_match_items: vec![pb::SandboxWhitelistMatchItem {
@@ -1093,11 +1090,12 @@ mod synapse_routing_tests {
     }
 
     /// Runs one shell-shaped call through a fake spine that answers with `result`
-    /// and replays one `SandboxApplied` event of `enforcement`. Returns the text
-    /// the model sees and the durable log of the session.
+    /// and replays one `SandboxApplied` event of `enforcement` carrying `limits`.
+    /// Returns the text the model sees and the durable log of the session.
     async fn shell_call_through_fake_spine(
         result: serde_json::Value,
         enforcement: &'static str,
+        limits: Option<crate::limits::EnforcedLimits>,
     ) -> (String, Vec<pb::Event>) {
         use crate::turn::nerve;
         use gait_proto::gait::sandbox::v1::{signal, Feedback};
@@ -1137,7 +1135,7 @@ mod synapse_routing_tests {
                 body: Some(signal::Body::Feedback(Feedback {
                     result: Some(serde_json::from_value(result).unwrap()),
                     events: vec![crate::proto::envelope::mint(
-                        crate::proto::events::sandbox_applied(enforcement, vec![], None, None),
+                        crate::proto::events::sandbox_applied(enforcement, None, limits),
                         None,
                         crate::proto::envelope::EventScope::Session,
                     )],
@@ -1211,6 +1209,7 @@ mod synapse_routing_tests {
         let (text, log) = shell_call_through_fake_spine(
             serde_json::json!({"output": "boom", "exit_code": 1}),
             "active",
+            None,
         )
         .await;
         assert!(text.starts_with("boom\n"), "got: {text}");
@@ -1223,11 +1222,50 @@ mod synapse_routing_tests {
     }
 
     #[tokio::test]
+    async fn a_failing_command_under_filled_limits_states_each_limit() {
+        let dir = tempdir().unwrap();
+        let limits = crate::limits::EnforcedLimits {
+            read_all: false,
+            readable: vec![std::path::PathBuf::from("/usr")],
+            writable: vec![dir.path().to_path_buf()],
+            read_deny: vec![std::path::PathBuf::from("/secret")],
+            write_deny: vec![std::path::PathBuf::from("/locked")],
+            network: crate::limits::EnforcedNetwork::Off,
+            listen: crate::limits::EnforcedListen::None,
+            deny_ancestors_list_only: true,
+        };
+        let (text, log) = shell_call_through_fake_spine(
+            serde_json::json!({"output": "boom", "exit_code": 1}),
+            "active",
+            Some(limits),
+        )
+        .await;
+        let expected_tail = format!(
+            "[sandbox] This command ran in a sandbox.\n\
+             \x20 can write: {}\n\
+             \x20 can read:  the above, plus /usr\n\
+             \x20 cannot read or write: /secret\n\
+             \x20 cannot write: /locked (unless listed above)\n\
+             \x20 network:   off\n\
+             \x20 local ports: cannot listen\n\
+             \x20 also: nothing directly in a folder that leads to a blocked path can be made, removed or renamed\n\
+             {LIMITS_LAST_LINE}",
+            dir.path().display()
+        );
+        assert!(text.ends_with(&expected_tail), "got: {text}");
+        assert_eq!(
+            logged_sandbox_event_id(&log),
+            Some(logged_sandbox_applied_id(&log))
+        );
+    }
+
+    #[tokio::test]
     async fn a_successful_or_unsealed_shell_result_states_nothing() {
         for (exit_code, enforcement) in [(0, "noop"), (1, "noop")] {
             let (text, log) = shell_call_through_fake_spine(
                 serde_json::json!({"output": "boom", "exit_code": exit_code}),
                 enforcement,
+                None,
             )
             .await;
             assert!(!text.contains("[sandbox]"), "got: {text}");
@@ -1245,6 +1283,7 @@ mod synapse_routing_tests {
                 "not_run": true
             }),
             "active",
+            None,
         )
         .await;
         assert!(!text.contains("[sandbox]"), "got: {text}");
@@ -1289,7 +1328,7 @@ mod synapse_routing_tests {
                         .unwrap(),
                     ),
                     events: vec![crate::proto::envelope::mint(
-                        crate::proto::events::sandbox_applied("active", vec![], None, None),
+                        crate::proto::events::sandbox_applied("active", None, None),
                         None,
                         crate::proto::envelope::EventScope::Session,
                     )],

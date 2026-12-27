@@ -665,7 +665,7 @@ mod tests {
                         .unwrap(),
                     ),
                     events: vec![crate::proto::envelope::mint(
-                        crate::proto::events::sandbox_applied("active", vec![], None, None),
+                        crate::proto::events::sandbox_applied("active", None, None),
                         None,
                         crate::proto::envelope::EventScope::Session,
                     )],

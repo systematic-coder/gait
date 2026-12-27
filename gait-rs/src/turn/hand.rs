@@ -503,11 +503,6 @@ fn record_sandbox_applied(
     status: &crate::sandbox::SandboxStatus,
     scope: &SandboxScope,
 ) {
-    let writable_paths: Vec<String> = scope
-        .writable
-        .iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
     let (enforcement_str, reason, limits) = match status {
         crate::sandbox::SandboxStatus::Active => {
             ("active", None, Some(crate::limits::enforced_limits(scope)))
@@ -524,7 +519,6 @@ fn record_sandbox_applied(
     };
     rec.record(crate::proto::events::sandbox_applied(
         enforcement_str,
-        writable_paths,
         reason,
         limits,
     ))

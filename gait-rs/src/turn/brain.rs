@@ -232,8 +232,7 @@ pub async fn run_brain(config: BrainConfig, gait_dir: PathBuf, codebase_path: Pa
             crate::sandbox::SandboxStatus::ActiveWithNotes { notes } => Some(notes.join("; ")),
             _ => None,
         };
-        let evt_body =
-            crate::proto::events::sandbox_applied(_seal_enforcement, vec![], reason, None);
+        let evt_body = crate::proto::events::sandbox_applied(_seal_enforcement, reason, None);
         let evt =
             gait_proto::envelope::mint(evt_body, None, gait_proto::envelope::EventScope::Session);
         let _ = event_tx.send(evt);

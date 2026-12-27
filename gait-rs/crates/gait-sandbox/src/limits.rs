@@ -34,7 +34,11 @@ pub struct EnforcedLimits {
 
 #[derive(Debug, Clone, Copy)]
 enum Platform {
-    Linux { abi: i32 },
+    Linux {
+        abi: i32,
+    },
+    // Built only off Linux by `enforced_limits`; the tests build it on every platform.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     MacOs,
 }
 
@@ -71,18 +75,9 @@ fn for_platform(scope: &SandboxScope, platform: Platform) -> EnforcedLimits {
             writable.sort();
             writable.dedup();
             let readable = if scope.read_all {
-                // Under read_all the kernel grants `/`; report the system
-                // reads the planner would add, so the list names what is readable.
-                granted_roots(
-                    &crate::sandbox::platform_system_reads()
-                        .iter()
-                        .map(PathBuf::from)
-                        .collect::<Vec<_>>(),
-                    &read_deny,
-                )
-                .into_iter()
-                .filter(|p| !writable.contains(p))
-                .collect()
+                // Under read_all the kernel grants everything; the note says so
+                // via `read_all`, so the explicit list stays empty.
+                Vec::new()
             } else {
                 let eff = effective_scope(scope);
                 granted_roots(&eff.readable, &read_deny)

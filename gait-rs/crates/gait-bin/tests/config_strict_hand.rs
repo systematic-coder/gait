@@ -1103,8 +1103,8 @@ fn a_sealed_hand_records_the_limits_it_ran_under() {
         applied.writable_paths
     );
     assert!(
-        applied.readable_paths.iter().any(|p| p == "/usr"),
-        "/usr must be a readable path: {:?}",
+        applied.read_all && applied.readable_paths.is_empty(),
+        "the fixture reads everything, so readable_paths is empty: {:?}",
         applied.readable_paths
     );
     assert_ne!(

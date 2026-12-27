@@ -1719,7 +1719,6 @@ pub(crate) mod sbpl {
     //! construction), not here. We emit paths verbatim.
 
     use super::{NetworkPolicy, SandboxScope};
-    use crate::sandbox::MACOS_READ_DEFAULTS;
     use std::fmt::Write;
     use std::path::PathBuf;
 
@@ -1761,7 +1760,12 @@ pub(crate) mod sbpl {
     /// - `/private/var/db/dyld` no longer exists on macOS Sequoia; kept as comment only.
     #[cfg(target_os = "macos")]
     fn platform_read_defaults() -> &'static [&'static str] {
-        MACOS_READ_DEFAULTS
+        super::MACOS_READ_DEFAULTS
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn platform_read_defaults() -> &'static [&'static str] {
+        &[]
     }
 
     /// Escape a path string for embedding in an SBPL double-quoted literal.
@@ -1881,6 +1885,7 @@ pub(crate) mod sbpl {
         // Reads. Phase 2b blanket-allows reads when read_all=true.
         // Phase 2d (confined-read): when read_all=false, emit per-path subpath
         // rules for platform defaults + scope.readable instead of a blanket allow.
+        let (reads, writes, allows_in_deny) = file_grants(scope);
         if scope.read_all {
             writeln!(s, "(allow file-read*)").unwrap();
         } else {
@@ -1888,7 +1893,7 @@ pub(crate) mod sbpl {
             // resolve DNS, and do TLS. Empty on non-macOS (SBPL never applied there).
             // Entries prefixed with "@" are emitted as (literal …) instead of (subpath …).
             // Currently only "@/" uses this — root directory must be a literal, not subpath.
-            for root in MACOS_READ_DEFAULTS {
+            for root in platform_read_defaults() {
                 if let Some(path) = root.strip_prefix('@') {
                     writeln!(s, r#"(allow file-read* (literal "{path}"))"#).unwrap();
                 } else {
@@ -1896,10 +1901,9 @@ pub(crate) mod sbpl {
                 }
             }
             // Explicit scope paths, resolved through the one resolver
-            // ([`resolve_links`]) so the kernel sees the real path.
-            for p in &scope.readable {
-                let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
-                writeln!(s, r#"(allow file-read* (subpath "{}"))"#, sbpl_escape(&c)).unwrap();
+            // ([`file_grants`]) so the kernel sees the real path.
+            for c in &reads {
+                writeln!(s, r#"(allow file-read* (subpath "{}"))"#, sbpl_escape(c)).unwrap();
             }
             // Broad stat/readdir — needed by many tools even when read content is restricted.
             writeln!(s, "(allow file-read-metadata)").unwrap();
@@ -1908,12 +1912,11 @@ pub(crate) mod sbpl {
         // Writes (and reads under writable, so tools can read what they write).
         // Resolve writable paths so symlinks in the path (e.g. /var → /private/var
         // on macOS) are resolved to the kernel-visible path before embedding in the profile.
-        for p in &scope.writable {
-            let c = super::resolve_links(p).unwrap_or_else(|| p.clone());
+        for c in &writes {
             writeln!(
                 s,
                 r#"(allow file-write* file-read* (subpath "{}"))"#,
-                sbpl_escape(&c)
+                sbpl_escape(c)
             )
             .unwrap();
         }
@@ -1934,12 +1937,11 @@ pub(crate) mod sbpl {
         }
 
         // Allows inside a write deny come after every deny (last match wins).
-        let (_, _, allows_in_deny) = file_grants(scope);
-        for p in allows_in_deny {
+        for p in &allows_in_deny {
             writeln!(
                 s,
                 r#"(allow file-write* file-read* (subpath "{}"))"#,
-                sbpl_escape(&p)
+                sbpl_escape(p)
             )
             .unwrap();
         }

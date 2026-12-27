@@ -101,4 +101,26 @@ mod tests {
 The command failed. Gait can't tell whether the sandbox was the cause.";
         assert_eq!(note, expected);
     }
+
+    #[test]
+    fn the_note_says_nothing_writable_everything_readable_and_the_also_line() {
+        let applied = pb::SandboxApplied {
+            enforcement: pb::SandboxEnforcement::Active as i32,
+            read_all: true,
+            network: pb::SandboxNetwork::WebPorts as i32,
+            listen: pb::SandboxListen::Loopback as i32,
+            deny_ancestors_list_only: true,
+            ..Default::default()
+        };
+        let note = limits_note(&applied);
+        let expected = "\
+[sandbox] This command ran in a sandbox.
+  can write: nothing
+  can read:  everything
+  network:   outgoing TCP to ports 80 and 443 only (hosts are not limited)
+  local ports: can listen on localhost only
+  also: nothing directly in a folder that leads to a blocked path can be made, removed or renamed
+The command failed. Gait can't tell whether the sandbox was the cause.";
+        assert_eq!(note, expected);
+    }
 }

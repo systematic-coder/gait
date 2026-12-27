@@ -421,52 +421,64 @@ pub fn run_failed(result: pb::RunFailed) -> pb::event::Body {
 /// the kernel grants; `None` leaves the limit fields unspecified.
 pub fn sandbox_applied(
     enforcement: &str,
-    writable_paths: Vec<String>,
     reason: Option<String>,
     limits: Option<gait_sandbox::limits::EnforcedLimits>,
 ) -> pb::event::Body {
     use gait_sandbox::limits::{EnforcedListen, EnforcedNetwork};
     let deny_enforced = limits.is_some();
-    let (readable_paths, read_all, read_deny_paths, write_deny_paths, network, listen, ancestors) =
-        match limits {
-            Some(l) => (
-                l.readable
-                    .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-                l.read_all,
-                l.read_deny
-                    .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-                l.write_deny
-                    .iter()
-                    .map(|p| p.to_string_lossy().into_owned())
-                    .collect(),
-                match l.network {
-                    EnforcedNetwork::Off => pb::SandboxNetwork::Off,
-                    EnforcedNetwork::TcpOff => pb::SandboxNetwork::TcpOff,
-                    EnforcedNetwork::WebPortsOnly => pb::SandboxNetwork::WebPorts,
-                    EnforcedNetwork::On => pb::SandboxNetwork::On,
-                } as i32,
-                match l.listen {
-                    EnforcedListen::Any => pb::SandboxListen::Any,
-                    EnforcedListen::Loopback => pb::SandboxListen::Loopback,
-                    EnforcedListen::NoTcp => pb::SandboxListen::NoTcp,
-                    EnforcedListen::None => pb::SandboxListen::None,
-                } as i32,
-                l.deny_ancestors_list_only,
-            ),
-            None => (
-                Vec::new(),
-                false,
-                Vec::new(),
-                Vec::new(),
-                pb::SandboxNetwork::Unspecified as i32,
-                pb::SandboxListen::Unspecified as i32,
-                false,
-            ),
-        };
+    let (
+        writable_paths,
+        readable_paths,
+        read_all,
+        read_deny_paths,
+        write_deny_paths,
+        network,
+        listen,
+        ancestors,
+    ) = match limits {
+        Some(l) => (
+            l.writable
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            l.readable
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            l.read_all,
+            l.read_deny
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            l.write_deny
+                .iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            match l.network {
+                EnforcedNetwork::Off => pb::SandboxNetwork::Off,
+                EnforcedNetwork::TcpOff => pb::SandboxNetwork::TcpOff,
+                EnforcedNetwork::WebPortsOnly => pb::SandboxNetwork::WebPorts,
+                EnforcedNetwork::On => pb::SandboxNetwork::On,
+            } as i32,
+            match l.listen {
+                EnforcedListen::Any => pb::SandboxListen::Any,
+                EnforcedListen::Loopback => pb::SandboxListen::Loopback,
+                EnforcedListen::NoTcp => pb::SandboxListen::NoTcp,
+                EnforcedListen::None => pb::SandboxListen::None,
+            } as i32,
+            l.deny_ancestors_list_only,
+        ),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            false,
+            Vec::new(),
+            Vec::new(),
+            pb::SandboxNetwork::Unspecified as i32,
+            pb::SandboxListen::Unspecified as i32,
+            false,
+        ),
+    };
     wire::body(pb::payload::Kind::SandboxApplied(pb::SandboxApplied {
         enforcement: sandbox_enforcement(enforcement),
         writable_paths,

@@ -164,12 +164,21 @@ local ports), followed by this note text, copied from `src/turn/limits_note.rs`:
 
 ```
 [sandbox] This command ran in a sandbox.
-  can write: <paths>
-  can read:  <paths>
-  network:   <setting>
-  local ports: <setting>
+  can write: A, B
+  can read:  the above, plus C, D
+  cannot read or write: E
+  cannot write: F (unless listed above)
+  network:   off
+  local ports: cannot listen
+  also: nothing directly in a folder that leads to a blocked path can be made, removed or renamed
 The command failed. Gait can't tell whether the sandbox was the cause.
 ```
+
+`can write: nothing` when nothing is writable; `can read:  everything` when
+`sandbox.read_all` is set. The `cannot` lines appear only when something is
+denied, and an `also:` line before the last line appears when a folder that leads
+to a blocked path is writable. The values shown are examples; each line is filled
+from the `SandboxApplied` limits the command ran under.
 
 The note never says the sandbox caused the failure; it says gait cannot tell.
 The limits are what the kernel enforces, so they differ by platform. The log
