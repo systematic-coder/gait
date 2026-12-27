@@ -283,14 +283,10 @@ impl CapabilityDispatcher {
                 .await?;
                 if let Some(sd) = &outcome.sandbox_denied {
                     return Err(anyhow::anyhow!(
-                        "sandbox denied {} on {} ({}){}",
+                        "sandbox denied {} on {} ({})",
                         sd.dimension,
                         sd.tool_name,
-                        sd.resource,
-                        sd.hint
-                            .as_ref()
-                            .map(|h| format!(": {h}"))
-                            .unwrap_or_default()
+                        sd.resource
                     ));
                 }
                 Ok(outcome.value)
@@ -635,10 +631,6 @@ mod tests {
         assert!(msg.contains("write"), "message: {msg}");
         assert!(msg.contains("touch"), "message: {msg}");
         assert!(msg.contains("/etc/shadow"), "message: {msg}");
-        assert!(
-            msg.contains("add a shell_whitelist pattern"),
-            "message: {msg}"
-        );
     }
 
     #[tokio::test]

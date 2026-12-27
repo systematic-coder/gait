@@ -202,13 +202,6 @@ impl Fixture {
     }
 }
 
-fn denied_of(outcome: &HandOutcome) -> Option<gait_proto::gait::log::v1::SandboxDenied> {
-    match outcome {
-        HandOutcome::Feedback(feedback) => feedback.sandbox_denied.clone(),
-        other => panic!("expected feedback, got {other:?}"),
-    }
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn a_sealed_hand_cannot_reach_a_denied_socket() {
@@ -219,14 +212,11 @@ fn a_sealed_hand_cannot_reach_a_denied_socket() {
         r#"{{"sandbox":{{"deny":{{"connect":["{}"]}}}}}}"#,
         sock.display()
     ));
-    let (spooled, outcome) = f.call(&f.docker_cmd(&sock), true, false);
+    let (spooled, _outcome) = f.call(&f.docker_cmd(&sock), true, false);
     assert!(
         !spooled.contains("DOCKER-OK"),
         "the sealed hand must not reach the denied socket: {spooled}"
     );
-    let denied = denied_of(&outcome)
-        .unwrap_or_else(|| panic!("a denied connect must be a sandbox denial: {outcome:?}"));
-    assert_eq!(denied.dimension, "connect", "{denied:?}");
 }
 
 #[cfg(target_os = "linux")]
@@ -245,10 +235,6 @@ fn a_hand_started_with_unix_connect_reaches_it() {
     assert!(
         spooled.contains("DOCKER-OK"),
         "the sockets grant must reach the denied socket: {spooled} / {outcome:?}"
-    );
-    assert!(
-        denied_of(&outcome).is_none(),
-        "a granted connect must not be a sandbox denial: {outcome:?}"
     );
 }
 
@@ -291,17 +277,12 @@ fn another_socket_in_another_directory_stays_reachable() {
         spooled.contains("DOCKER-OK"),
         "a socket outside every deny must stay connectable: {spooled} / {outcome:?}"
     );
-    assert!(
-        denied_of(&outcome).is_none(),
-        "an allowed connect must not be a sandbox denial: {outcome:?}"
-    );
     // And the denied one is still denied in the same hand session.
-    let (spooled, outcome) = f.call(&f.docker_cmd(&sock), true, false);
+    let (spooled, _outcome) = f.call(&f.docker_cmd(&sock), true, false);
     assert!(
         !spooled.contains("DOCKER-OK"),
         "the denied socket must stay denied: {spooled}"
     );
-    assert!(denied_of(&outcome).is_some(), "{outcome:?}");
 }
 
 #[cfg(target_os = "linux")]
@@ -320,9 +301,5 @@ fn a_socket_beside_the_denied_one_stays_connectable() {
         spooled.contains("DOCKER-OK"),
         "the sibling socket in the same directory must stay connectable \
          (file rules must work on this kernel): {spooled} / {outcome:?}"
-    );
-    assert!(
-        denied_of(&outcome).is_none(),
-        "the sibling connect must not be a sandbox denial: {outcome:?}"
     );
 }

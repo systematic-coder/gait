@@ -330,7 +330,7 @@ fn failed_hand_feedback(
     };
     let message = killed_message(
         signal,
-        &crate::turn::denial_hint::read_spool_tail(capture.path()),
+        &crate::turn::spool_tail::read_spool_tail(capture.path()),
     );
     // The message already embeds the capture's tail, so the message itself is
     // archived (passing the capture would replace it with the capture file's
@@ -1113,7 +1113,7 @@ mod tests {
             error_feedback(
                 &killed_message(
                     15,
-                    &crate::turn::denial_hint::read_spool_tail(capture.path()),
+                    &crate::turn::spool_tail::read_spool_tail(capture.path()),
                 ),
                 caller,
             ),

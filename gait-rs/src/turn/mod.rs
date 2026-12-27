@@ -46,7 +46,6 @@ struct InformArg {
 }
 
 pub(crate) mod agent_event;
-pub(crate) mod block_path;
 pub(crate) mod block_text;
 pub(crate) mod brain;
 pub(crate) mod capabilities;
@@ -54,7 +53,6 @@ pub(crate) mod command_runner;
 mod compaction;
 mod completion_poll;
 mod curate;
-mod denial_hint;
 mod exec;
 mod execute;
 mod finalize;
@@ -68,6 +66,7 @@ pub(crate) mod run_machine;
 mod run_summary;
 mod setup;
 pub(crate) mod spine;
+pub(crate) mod spool_tail;
 mod state;
 mod stream;
 pub(crate) mod synapse;

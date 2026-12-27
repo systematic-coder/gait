@@ -18,10 +18,7 @@ use std::path::{Path, PathBuf};
 
 use prost::Message as _;
 
-use super::denial_hint::{denial_scan_text, first_denied_line_dimension};
-use super::unlock_key;
 use crate::git::Repos;
-use crate::proto::gait::log::v1::SandboxUnlockItem;
 use crate::proto::Recorder;
 use crate::sandbox::{DenyPaths, NetworkPolicy, SandboxScope};
 use crate::tools::fs_backend::{BufferedFs, FsBackend, LocalFs};
@@ -428,97 +425,6 @@ async fn hand_body(config: HandConfig) -> HandEnd {
         name_hook_setting(&mut result_json);
     }
 
-    // Phase 2c Task 6: detect kernel-level permission denial from sealed `shell`
-    // commands. Scan the combined output for POSIX error strings that indicate
-    // EACCES or EPERM. Best-effort — false positives are low-harm in supervised
-    // mode (the user sees an unlock prompt they can decline).
-    //
-    // Output source: in production the shell tool runs in spool mode, so
-    // `result_json["output"]` is only the `[exit N] [cwd: ..]` line — stdout
-    // and stderr live in the spool file named by `config.output_spool`. When
-    // a spool is configured AND the exit code is non-zero, scan the LAST
-    // 16 KiB of the spool file instead; a failed read simply means no claim
-    // (the error is dropped, never stringified into the model text).
-    let scanned_output = denial_scan_text(&result_json, config.output_spool.as_deref());
-    let output_str = scanned_output.as_str();
-
-    let fs_signature = super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
-        .iter()
-        .find(|sig| output_str.contains(*sig));
-
-    let network_denied = impulse
-        .requested
-        .as_ref()
-        .and_then(|s| s.network.as_ref())
-        .map(|n| n.mode == gait_proto::gait::sandbox::v1::network_scope::Mode::Deny as i32)
-        .unwrap_or(true);
-    let shell_cmd = impulse
-        .args
-        .as_ref()
-        .and_then(|s| s.fields.get("cmd"))
-        .and_then(|v| match &v.kind {
-            Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.clone()),
-            _ => None,
-        })
-        .unwrap_or_default();
-    let network_signature = if network_denied {
-        super::denial_hint::NETWORK_DENIAL_SIGNATURES
-            .iter()
-            .find(|sig| output_str.contains(*sig))
-    } else {
-        None
-    };
-    let shell_cwd = impulse
-        .args
-        .as_ref()
-        .and_then(|s| s.fields.get("cwd"))
-        .and_then(|v| match &v.kind {
-            Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.clone()),
-            _ => None,
-        })
-        .map(PathBuf::from)
-        .unwrap_or_else(|| config.codebase.clone());
-    // The unlock item names the block when the output names one path: the
-    // grant is that path (or its parent, see `grant_resource`), the dimension
-    // is the operation's, and the config key is where the user would add it.
-    // A block the scope already covers offers no unlock. Without a named path
-    // the item keeps the unnamed `(shell)` resource and no config key.
-    let denied: Option<SandboxUnlockItem> = if config.tool == "shell" && fs_signature.is_some() {
-        let named = super::block_path::named_block(
-            output_str,
-            &shell_cmd,
-            &config.codebase.join(&shell_cwd),
-        );
-        match named {
-            Some(block) => super::block_path::unlock_target(&block, |p, d| {
-                super::denial_hint::path_is_granted(p, &seal_scope, d)
-            })
-            .map(|target| SandboxUnlockItem {
-                id: uuid::Uuid::new_v4().to_string(),
-                tool_name: "shell".to_string(),
-                resource: unlock_key(&config.codebase, &target.resource)
-                    .to_string_lossy()
-                    .into_owned(),
-                dimension: target.dimension.to_string(),
-                preview: None,
-                config_key: Some(target.config_key.to_string()),
-                config_value: Some(target.resource.to_string_lossy().into_owned()),
-                resources: vec![],
-            }),
-            None => Some(SandboxUnlockItem {
-                id: uuid::Uuid::new_v4().to_string(),
-                tool_name: "shell".to_string(),
-                resource: "(shell)".to_string(),
-                dimension: "write".to_string(),
-                preview: None,
-                config_key: None,
-                config_value: None,
-                resources: vec![],
-            }),
-        }
-    } else {
-        None
-    };
     let sandbox_denied = if let Some(ref d) = proactive_denial {
         // read/write/apply_patch: this IS the deny policy firing (check-before-
         // serve, not react-after-fail) — matched_deny_pattern is always known
@@ -530,86 +436,6 @@ async fn hand_body(config: HandConfig) -> HandEnd {
             matched_signature: String::new(),
             hint: None,
             matched_deny_pattern: Some(d.pattern.clone()),
-        })
-    } else if config.tool == "shell" && config.seal {
-        // Precedence: (1) a claimable path, (2) network (existing hint), (3)
-        // the old generic denial with no hint. Path claims use the seal scope:
-        // classify_denial_by_path is the same deny owner the file tools use.
-        super::denial_hint::classify_shell_denial(
-            &super::denial_hint::denied_paths_in_output(output_str, &shell_cmd, &shell_cwd),
-            &seal_scope,
-            first_denied_line_dimension(output_str, &shell_cmd),
-        )
-        .map(|(path, rule)| {
-            let dimension = first_denied_line_dimension(output_str, &shell_cmd);
-            let hint = super::denial_hint::path_denial_hint(&path, dimension, &rule);
-            let signature = super::denial_hint::FILESYSTEM_DENIAL_SIGNATURES
-                .iter()
-                .find(|sig| output_str.contains(**sig))
-                .unwrap_or(&"Permission denied")
-                .to_string();
-            crate::proto::gait::log::v1::SandboxDenied {
-                tool_name: "shell".to_string(),
-                resource: path.to_string_lossy().into_owned(),
-                dimension: dimension.to_string(),
-                matched_signature: signature,
-                hint: Some(hint),
-                matched_deny_pattern: Some(rule),
-            }
-        })
-        .or_else(|| {
-            // Bind refusal: after a path claim, before network. Only when the
-            // scope has local_bind false — with the switch on, the sandbox is
-            // not the explanation for the port refusal.
-            super::denial_hint::bind_denial_claim(output_str, &shell_cmd, seal_scope.local_bind)
-                .map(|line| crate::proto::gait::log::v1::SandboxDenied {
-                    tool_name: "shell".to_string(),
-                    resource: shell_cmd.clone(),
-                    dimension: "bind".to_string(),
-                    matched_signature: super::denial_hint::BIND_DENIAL_SIGNATURES
-                        .iter()
-                        .find(|sig| line.contains(**sig))
-                        .unwrap_or(&"Permission denied")
-                        .to_string(),
-                    hint: Some(super::denial_hint::bind_denial_hint()),
-                    matched_deny_pattern: None,
-                })
-        })
-        .or_else(|| {
-            network_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
-                tool_name: "shell".to_string(),
-                resource: shell_cmd.clone(),
-                dimension: "network".to_string(),
-                matched_signature: (*sig).to_string(),
-                hint: build_network_denial_hint(&shell_cmd, &impulse.shell_whitelist_patterns),
-                matched_deny_pattern: None,
-            })
-        })
-        .or_else(|| {
-            // Connect refusal: the kernel answers a denied unix-socket connect
-            // with the same EACCES text as a file write, so the command naming
-            // a `sandbox.deny.connect` socket is what marks it as a connect.
-            let sig = fs_signature?;
-            let path = connect_denied_in_command(&shell_cmd, &seal_scope)?;
-            let resource = path.to_string_lossy().into_owned();
-            Some(crate::proto::gait::log::v1::SandboxDenied {
-                tool_name: "shell".to_string(),
-                resource: resource.clone(),
-                dimension: "connect".to_string(),
-                matched_signature: (*sig).to_string(),
-                hint: None,
-                matched_deny_pattern: Some(resource),
-            })
-        })
-        .or_else(|| {
-            fs_signature.map(|sig| crate::proto::gait::log::v1::SandboxDenied {
-                tool_name: "shell".to_string(),
-                resource: shell_cmd.clone(),
-                dimension: "write".to_string(),
-                matched_signature: (*sig).to_string(),
-                hint: None,
-                matched_deny_pattern: None,
-            })
         })
     } else {
         None
@@ -644,7 +470,7 @@ async fn hand_body(config: HandConfig) -> HandEnd {
     let feedback = Feedback {
         result: Some(result_proto),
         events: rec.take_buffer(),
-        denied,
+        denied: None,
         final_content,
         whitelist_match_items: vec![],
         sandbox_denied,
@@ -990,10 +816,8 @@ struct ProactiveDenial {
 /// paths out of the grants and on macOS the SBPL deny rules are emitted too,
 /// but this check runs before the tool touches disk.
 ///
-/// `shell` is deliberately NOT covered here — a shell command can touch
-/// arbitrary paths gait can't enumerate without parsing shell syntax, which is
-/// out of scope. This is a documented gap, not an oversight: `cat .env` run
-/// via the `shell` tool is not blocked by this check.
+/// Only `read`, `write` and `apply_patch` are covered: a shell command can
+/// touch arbitrary paths gait can't enumerate without parsing shell syntax.
 fn classify_proactive_denial(
     tool: &str,
     impulse: &Impulse,
@@ -1122,50 +946,6 @@ pub fn build_scope_from_impulse(
         },
         write_allow_in_deny: gait_dir_write_allow(gait_dir, session),
     })
-}
-
-/// The first `sandbox.deny.connect` path (as configured) that the shell
-/// command names, if any: the socket a refused connect was aimed at.
-fn connect_denied_in_command(cmd: &str, scope: &SandboxScope) -> Option<PathBuf> {
-    scope
-        .connect_deny
-        .paths
-        .iter()
-        .find(|p| cmd.contains(p.to_string_lossy().as_ref()))
-        .cloned()
-}
-
-/// Build the coaching hint for a network-denied shell command: if it's
-/// compound (cd/&&/pipe) and its first segment alone would match a
-/// shell_whitelist pattern, name that pattern explicitly. Otherwise a
-/// generic no-match message. Filesystem denials get no whitelist-specific
-/// hint (there's no filesystem whitelist mechanism).
-fn build_network_denial_hint(cmd: &str, shell_whitelist_patterns: &[String]) -> Option<String> {
-    use gait_state::permissions::matching::{split_commands, wildcard_match};
-
-    // The network denial is coded: every hint starts with the
-    // `error[gait.sandbox.denied_network]: ` prefix.
-    let prefix = super::denial_hint::SandboxDenial::DeniedNetwork.prefix();
-    let segments = split_commands(cmd);
-    if segments.len() > 1 {
-        if let Some(first) = segments.first() {
-            if let Some(pattern) = shell_whitelist_patterns
-                .iter()
-                .find(|p| wildcard_match(p, first))
-            {
-                return Some(format!(
-                    "{prefix}sandbox denied network for this command; pattern \"{pattern}\" would grant it, but shell_whitelist grants cover one simple command only (yours has {} segments: \"{cmd}\"). Try running \"{first}\" verbatim, or use the shell tool's cwd param instead of \"cd &&\".",
-                    segments.len(),
-                ));
-            }
-        }
-        return Some(format!(
-            "{prefix}sandbox denied network for this command; no shell_whitelist entry matches any segment of \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
-        ));
-    }
-    Some(format!(
-        "{prefix}sandbox denied network for this command; no shell_whitelist entry matches \"{cmd}\" — only the user can add a sandbox.shell_whitelist entry. Do not retry it; if the task needs network access, say so in your result."
-    ))
 }
 
 /// Pick the fs backend for this hand call: `BufferedFs` when the spine supplied a
@@ -2261,54 +2041,5 @@ mod tests {
         assert!(select_fs(&without)
             .read_to_string(std::path::Path::new("/ws/a.rs"))
             .is_err());
-    }
-
-    #[test]
-    fn network_denial_hint_names_matching_whitelist_pattern_for_compound_command() {
-        // split_commands does no "cd"-stripping — the first segment here is
-        // "flutter test --coverage" itself, which matches the pattern; the
-        // compound shape (a trailing "&& echo done") is still what triggers
-        // the "doesn't match compound commands" coaching branch.
-        let hint = build_network_denial_hint(
-            "flutter test --coverage && echo done",
-            &["flutter test *".to_string()],
-        )
-        .expect("expected a hint");
-        assert!(
-            hint.contains("flutter test *"),
-            "hint should name the matching pattern: {hint}"
-        );
-        assert!(
-            hint.starts_with("error[gait.sandbox.denied_network]: "),
-            "the network hint must carry its coded prefix: {hint}"
-        );
-        assert!(
-            hint.contains("cwd"),
-            "hint should point at the cwd param: {hint}"
-        );
-    }
-
-    #[test]
-    fn network_denial_hint_is_generic_when_no_pattern_matches() {
-        let hint =
-            build_network_denial_hint("cd /tmp && curl example.com", &[]).expect("expected a hint");
-        assert!(
-            hint.contains("no shell_whitelist entry matches"),
-            "hint should be the generic no-match message: {hint}"
-        );
-        assert!(
-            !hint.contains("add one to"),
-            "the model can't edit sandbox config, so the hint must not tell it to: {hint}"
-        );
-    }
-
-    #[test]
-    fn network_denial_hint_for_single_segment_command_is_generic() {
-        let hint = build_network_denial_hint("curl example.com", &["flutter test *".to_string()])
-            .expect("expected a hint");
-        assert!(
-            hint.contains("no shell_whitelist entry matches \"curl example.com\""),
-            "single-segment miss should be the generic message: {hint}"
-        );
     }
 }

@@ -904,7 +904,7 @@ fn python3_present() -> bool {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn a_sealed_shell_write_outside_the_roots_names_the_missing_root() {
+fn a_sealed_shell_failure_claims_no_cause() {
     let f = Fixture::new();
     let outside = tempfile::tempdir().unwrap();
     let target = outside.path().join("new-file");
@@ -917,52 +917,11 @@ fn a_sealed_shell_write_outside_the_roots_names_the_missing_root() {
         }),
         true,
     );
-    let denied = sandbox_denied_of(&outcome).unwrap_or_else(|| {
-        panic!("a write outside the roots must be a sandbox denial: {outcome:?}")
-    });
-    assert_eq!(denied.dimension, "write", "{denied:?}");
     assert!(
-        denied.resource.contains(&target.display().to_string()),
-        "the resource must name the path: {denied:?}"
-    );
-    assert_eq!(
-        denied.matched_deny_pattern.as_deref(),
-        Some("outside the granted roots"),
-        "{denied:?}"
-    );
-    assert!(
-        denied
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.contains("Only the user can change the sandbox config")),
-        "the hint must tell the agent only the user can change the config: {denied:?}"
+        sandbox_denied_of(&outcome).is_none(),
+        "a failed sealed shell command must claim no sandbox cause: {outcome:?}"
     );
     assert!(!target.exists(), "the write must not have happened");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_sealed_shell_bind_without_local_bind_names_the_switch() {
-    if !python3_present() {
-        eprintln!("skipping: python3 is not installed");
-        return;
-    }
-    let f = Fixture::new();
-    let outcome = f.call(
-        "shell",
-        serde_json::json!({"cmd": PYTHON_BIND, "reason": "bind a local port", "cwd": "."}),
-        true,
-    );
-    let denied = sandbox_denied_of(&outcome)
-        .unwrap_or_else(|| panic!("a bind refusal must be a sandbox denial: {outcome:?}"));
-    assert_eq!(denied.dimension, "bind", "{denied:?}");
-    assert!(
-        denied
-            .hint
-            .as_deref()
-            .is_some_and(|h| h.contains("sandbox.tools.shell.local_bind")),
-        "the hint must name the switch: {denied:?}"
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -984,37 +943,6 @@ fn a_sealed_shell_bind_with_local_bind_succeeds() {
         "with local_bind on, the bind must not be a sandbox denial: {outcome:?}"
     );
     assert!(format!("{outcome:?}").contains("[exit 0]"), "{outcome:?}");
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn a_sealed_shell_read_of_a_name_denied_file_names_the_pattern() {
-    let f = Fixture::new();
-    // The absolute path: a relative path in the output is not claimed.
-    let secret = f.codebase.path().join(".env");
-    std::fs::write(&secret, "MARKER-NAMED-SECRET").unwrap();
-    f.config(r#"{"sandbox":{"deny":{"read":["$CODEBASE/.env"]}}}"#);
-    let outcome = f.call(
-        "shell",
-        serde_json::json!({
-            "cmd": format!("cat {}", secret.display()),
-            "reason": "read a denied name",
-            "cwd": "."
-        }),
-        true,
-    );
-    assert!(
-        !f.spooled("shell").contains("MARKER-NAMED-SECRET"),
-        "the secret must not be printed: {outcome:?}"
-    );
-    let denied = sandbox_denied_of(&outcome)
-        .unwrap_or_else(|| panic!("a denied read must be a sandbox denial: {outcome:?}"));
-    assert_eq!(denied.dimension, "read", "{denied:?}");
-    assert_eq!(
-        denied.matched_deny_pattern.as_deref(),
-        Some(secret.to_string_lossy().as_ref()),
-        "{denied:?}"
-    );
 }
 
 #[cfg(target_os = "linux")]
@@ -1077,8 +1005,7 @@ fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
         "the denied patch must not have changed the file"
     );
 
-    // shell: the kernel carve refuses the read, and the denial names the
-    // expanded deny entry as configured.
+    // shell: the kernel carve refuses the read; gait claims no cause for it.
     let shell = f.call(
         "shell",
         serde_json::json!({
@@ -1092,13 +1019,9 @@ fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
         !f.spooled("shell").contains("MARKER-AGREE-SECRET"),
         "the shell must not surface the denied file's content: {shell:?}"
     );
-    let shell_denied = sandbox_denied_of(&shell)
-        .unwrap_or_else(|| panic!("a denied shell read must be a sandbox denial: {shell:?}"));
-    assert_eq!(shell_denied.dimension, "read", "{shell_denied:?}");
-    assert_eq!(
-        shell_denied.matched_deny_pattern.as_deref(),
-        Some(denied.to_string_lossy().as_ref()),
-        "the shell must name the deny entry as configured and expanded: {shell_denied:?}"
+    assert!(
+        sandbox_denied_of(&shell).is_none(),
+        "a failed sealed shell command must claim no sandbox cause: {shell:?}"
     );
 
     // Control: `.env.example` next to it is allowed by all four.
