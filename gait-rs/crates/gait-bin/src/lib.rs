@@ -56,19 +56,20 @@ pub async fn run_registry(
 
 /// The value of `--identity-dir` in the raw command line, as `--identity-dir PATH` or
 /// `--identity-dir=PATH`; the last one wins, and nothing after a bare `--` counts.
-pub fn identity_dir_arg(raw: &[String]) -> Option<std::path::PathBuf> {
+pub fn identity_dir_arg(raw: &[String], flag: &str) -> Option<std::path::PathBuf> {
     let args = raw.get(1..).unwrap_or_default();
     let end = args.iter().position(|a| a == "--").unwrap_or(args.len());
     let args = &args[..end];
+    let inline = format!("{flag}=");
     let mut found = None;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--identity-dir" {
+        if args[i] == flag {
             if let Some(value) = args.get(i + 1) {
                 found = Some(std::path::PathBuf::from(value));
                 i += 1;
             }
-        } else if let Some(value) = args[i].strip_prefix("--identity-dir=") {
+        } else if let Some(value) = args[i].strip_prefix(inline.as_str()) {
             found = Some(std::path::PathBuf::from(value));
         }
         i += 1;
@@ -82,8 +83,18 @@ pub fn identity_dir_arg(raw: &[String]) -> Option<std::path::PathBuf> {
 /// process is single-threaded: `main` calls this on the raw arguments before
 /// any thread exists.
 pub fn apply_identity_dir_flag(raw: &[String]) {
-    if let Some(dir) = identity_dir_arg(raw) {
+    if let Some(dir) = identity_dir_arg(raw, "--identity-dir") {
         std::env::set_var("GAIT_IDENTITY_DIR", dir);
+    }
+}
+
+/// Makes `--gait-dir` the gait dir of this process and of every child it spawns by
+/// setting `GAIT_DIR` to it, so a stale inherited `GAIT_DIR` cannot win. Like
+/// [`apply_identity_dir_flag`], it runs before any thread exists.
+pub fn apply_gait_dir_flag(raw: &[String]) {
+    let flag = identity_dir_arg(raw, "--gait-dir");
+    if let Some(dir) = gait_state::gait_dir::from_flag_or_env(flag) {
+        std::env::set_var("GAIT_DIR", dir);
     }
 }
 
@@ -248,18 +259,35 @@ mod tests {
         };
         let path = |p: &str| Some(std::path::PathBuf::from(p));
         assert_eq!(
-            identity_dir_arg(&raw(&["--identity-dir", "/a", "task"])),
+            identity_dir_arg(&raw(&["--identity-dir", "/a", "task"]), "--identity-dir"),
             path("/a")
         );
         assert_eq!(
-            identity_dir_arg(&raw(&["sessions", "--identity-dir=/b"])),
+            identity_dir_arg(&raw(&["sessions", "--identity-dir=/b"]), "--identity-dir"),
             path("/b")
         );
         assert_eq!(
-            identity_dir_arg(&raw(&["--", "--identity-dir", "/c"])),
+            identity_dir_arg(&raw(&["--", "--identity-dir", "/c"]), "--identity-dir"),
             None
         );
-        assert_eq!(identity_dir_arg(&raw(&["task"])), None);
+        assert_eq!(identity_dir_arg(&raw(&["task"]), "--identity-dir"), None);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn the_exported_gait_dir_is_the_flags_not_the_inherited_one() {
+        let previous = std::env::var_os("GAIT_DIR");
+        std::env::set_var("GAIT_DIR", "/b");
+        let raw: Vec<String> = ["gait", "workflow", "run", "w", "--gait-dir", "/a"]
+            .map(String::from)
+            .to_vec();
+        apply_gait_dir_flag(&raw);
+        let observed = std::env::var_os("GAIT_DIR");
+        match previous {
+            Some(v) => std::env::set_var("GAIT_DIR", v),
+            None => std::env::remove_var("GAIT_DIR"),
+        }
+        assert_eq!(observed.as_deref(), Some(std::ffi::OsStr::new("/a")));
     }
 
     #[test]
