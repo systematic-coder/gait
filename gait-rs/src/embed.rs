@@ -184,9 +184,11 @@ pub fn user_turn_events(
 }
 
 /// Refuse a gait dir inside the codebase (whatever the sandbox state), unless
-/// `allow_intree`. "Inside" compares component-wise, on the path as written
-/// (absolute, `..` removed) and on its resolved form (links followed; a missing
-/// tail is appended to the nearest existing parent's resolution).
+/// `allow_intree`. "Inside" compares component-wise on three forms of each path:
+/// as written (absolute, `..` removed lexically), its resolved form (links
+/// followed, then `..` removed), and the resolution of the path before `..` is
+/// removed (links followed, then `..` applied as the OS does). A missing tail is
+/// appended to the nearest existing parent's resolution.
 pub(crate) fn refuse_gait_dir_in_codebase(
     gait_dir: &Path,
     codebase: &Path,
@@ -200,6 +202,9 @@ pub(crate) fn refuse_gait_dir_in_codebase(
         let lexical = gait_sandbox::sandbox::normalize_lexical(&abs);
         let mut out = vec![lexical.clone()];
         if let Some(resolved) = gait_sandbox::sandbox::resolve_links(&lexical) {
+            out.push(resolved);
+        }
+        if let Some(resolved) = gait_sandbox::sandbox::resolve_links(&abs) {
             out.push(resolved);
         }
         out
@@ -998,6 +1003,32 @@ mod tests {
         std::os::unix::fs::symlink(&outside, codebase.join("link")).unwrap();
         assert!(refuse_gait_dir_in_codebase(&codebase.join("link"), &codebase, false).is_err());
         assert!(refuse_gait_dir_in_codebase(&outside, &codebase, false).is_ok());
+    }
+
+    #[test]
+    fn a_gait_dir_reached_through_dotdot_after_a_link_is_refused() {
+        let t = tempfile::TempDir::new().unwrap();
+        let codebase = t.path().join("repo");
+        let sub = codebase.join("sub");
+        let out = t.path().join("out");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&sub, out.join("l")).unwrap();
+        let gd = out.join("l").join("..").join("gd");
+        assert!(refuse_gait_dir_in_codebase(&gd, &codebase, false).is_err());
+    }
+
+    #[test]
+    fn an_outside_link_into_the_codebase_is_refused() {
+        let t = tempfile::TempDir::new().unwrap();
+        let codebase = t.path().join("repo");
+        let sub = codebase.join("sub");
+        let out = t.path().join("out");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::create_dir_all(&out).unwrap();
+        std::os::unix::fs::symlink(&sub, out.join("l")).unwrap();
+        assert!(refuse_gait_dir_in_codebase(&out.join("l"), &codebase, false).is_err());
+        assert!(refuse_gait_dir_in_codebase(&out.join("l").join("gd"), &codebase, false).is_err());
     }
 
     #[tokio::test]
