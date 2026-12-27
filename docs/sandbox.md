@@ -9,7 +9,7 @@ The threat model and the brain/spine/hand process layout that makes the kernel s
 
 ## Three-layer config model
 
-A call blocked by one of gait's own deny rules or file-tool scope checks gets a `SandboxDenied` event naming the cause. A failed sealed `shell` command gets no cause, no hint and no unlock pause; the transcript shows only the command's own error output. The three layers below are the config that decides what a sealed call may do:
+A call blocked by one of gait's own deny rules or file-tool scope checks gets a `SandboxDenied` event naming the cause. A failed sealed `shell` command gets no cause, no hint and no unlock pause. When it exits non-zero, gait appends to its output the limits it ran under (can write, can read, network, local ports) and says it cannot tell whether the sandbox was the cause. The three layers below are the config that decides what a sealed call may do:
 
 1. **The global ceiling is closed** (`sandbox.on = false` or the dimension not granted by `readable` / `writable` / `network`).
 2. **The per-tool floor is `false`** for that dimension (`sandbox.tools.<tool>.<dim>`).
