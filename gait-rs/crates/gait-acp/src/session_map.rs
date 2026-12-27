@@ -47,6 +47,7 @@ pub struct SessionMap(
     Arc<Mutex<HashMap<String, SessionEntry>>>,
     Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     Arc<Mutex<()>>,
+    Option<PathBuf>,
 );
 
 #[must_use]
@@ -89,6 +90,26 @@ fn join_thread(join: std::thread::JoinHandle<()>) {
 impl SessionMap {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// A map whose sessions all live in `dir`, instead of a gait-dir found by
+    /// walking up from each session's cwd.
+    pub fn with_gait_dir(dir: PathBuf) -> Self {
+        Self(
+            Default::default(),
+            Default::default(),
+            Default::default(),
+            Some(dir),
+        )
+    }
+
+    /// The gait-dir for a session rooted at `cwd`: the map's own directory when
+    /// one was set, else the walk-up discovery from `cwd`.
+    pub fn gait_dir_for_cwd(&self, cwd: &Path) -> anyhow::Result<PathBuf> {
+        match &self.3 {
+            Some(dir) => Ok(dir.clone()),
+            None => discover_gait_dir_for_cwd(cwd),
+        }
     }
 
     pub fn settle_on_drop(&self) -> SettleOnDrop {

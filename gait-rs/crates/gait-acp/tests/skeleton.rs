@@ -81,6 +81,31 @@ async fn session_new_in_gait_workspace_returns_session_id_and_records_it() {
 }
 
 #[tokio::test]
+async fn session_new_uses_the_gait_dir_the_map_holds() {
+    let t = tempfile::TempDir::new().unwrap();
+    let gait_dir = t.path().join("gait");
+    std::fs::create_dir_all(&gait_dir).unwrap();
+    let repo = t.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
+    let (channel, server_future) = gait_acp::build_agent(map.clone()).into_channel_and_future();
+    tokio::spawn(server_future);
+    let cwd = repo.clone();
+    let session_id = Client
+        .connect_with(channel, async |cx| {
+            let resp = cx
+                .send_request(NewSessionRequest::new(cwd))
+                .block_task()
+                .await?;
+            Ok(resp.session_id.to_string())
+        })
+        .await
+        .expect("session/new should succeed");
+    assert!(map.contains(&gait_dir, &session_id));
+}
+
+#[tokio::test]
 async fn session_new_without_gait_dir_errors_not_panics() {
     let t = tempfile::TempDir::new().unwrap(); // no `.gaitref`/`.gait/` anywhere above
 

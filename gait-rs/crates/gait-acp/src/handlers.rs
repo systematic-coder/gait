@@ -25,7 +25,7 @@ use tracing::Instrument;
 use crate::attestation::Attestor;
 use crate::error::{self, PromptError};
 use crate::lifecycle;
-use crate::session_map::{SessionMap, discover_gait_dir_for_cwd};
+use crate::session_map::SessionMap;
 use crate::turn_io::{
     AcpTurnSink, AcpTurnSource, content_blocks_to_text, emit_prompt_accepted,
     turn_result_to_stop_reason,
@@ -236,7 +236,7 @@ pub fn build_agent_with_attestation(
                     );
                     let recorded = span.clone();
                     tracing::Instrument::instrument(async move {
-                        let gait_dir = match discover_gait_dir_for_cwd(&req.cwd) {
+                        let gait_dir = match map.gait_dir_for_cwd(&req.cwd) {
                             Ok(dir) => dir,
                             Err(e) => return responder.respond_with_error(error::acp_error(&anyhow::anyhow!(e), error::NEW_SESSION)),
                         };

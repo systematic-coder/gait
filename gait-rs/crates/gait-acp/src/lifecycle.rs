@@ -20,7 +20,7 @@ use agent_client_protocol::{Client, ConnectionTo, Responder};
 use gait_ops::session::BulkVerb;
 
 use crate::error::{self, PromptError};
-use crate::session_map::{SessionMap, discover_gait_dir_for_cwd};
+use crate::session_map::SessionMap;
 use crate::turn_io::replay_updates;
 
 /// Resolve a persisted session against the request's claimed workspace.
@@ -28,12 +28,12 @@ use crate::turn_io::replay_updates;
 /// Unlike lifecycle operations carrying only an id, load/resume must prove the
 /// session belongs to the supplied cwd before it is attached to this
 /// connection's live coordination map.
-fn persisted_session_for_cwd(id: &str, cwd: &Path) -> anyhow::Result<PathBuf> {
+fn persisted_session_for_cwd(map: &SessionMap, id: &str, cwd: &Path) -> anyhow::Result<PathBuf> {
     let invalid = |why: String| coded_error::into_anyhow(PromptError::InvalidRequest(why));
     if !cwd.is_absolute() {
         return Err(invalid("session cwd must be absolute".to_string()));
     }
-    let gait_dir = discover_gait_dir_for_cwd(cwd)?;
+    let gait_dir = map.gait_dir_for_cwd(cwd)?;
     let ps = gait_ops::session::ps(&gait_dir)?;
     if !ps.rows.iter().any(|row| row.session_id == id) {
         return Err(invalid(format!("unknown active session: {id}")));
@@ -109,7 +109,7 @@ pub fn load_session(
             error::LOAD_SESSION,
         ));
     }
-    let gait_dir = match persisted_session_for_cwd(&sid, &req.cwd) {
+    let gait_dir = match persisted_session_for_cwd(map, &sid, &req.cwd) {
         Ok(dir) => dir,
         Err(e) => return responder.respond_with_error(error::acp_error(&e, error::LOAD_SESSION)),
     };
@@ -169,7 +169,7 @@ pub fn resume_session(
             error::RESUME_SESSION,
         ));
     }
-    let gait_dir = match persisted_session_for_cwd(&sid, &req.cwd) {
+    let gait_dir = match persisted_session_for_cwd(map, &sid, &req.cwd) {
         Ok(dir) => dir,
         Err(e) => return responder.respond_with_error(error::acp_error(&e, error::RESUME_SESSION)),
     };
@@ -220,7 +220,7 @@ pub fn list_sessions(
     responder: Responder<ListSessionsResponse>,
 ) -> Result<(), agent_client_protocol::Error> {
     let gait_dirs: Vec<PathBuf> = match &req.cwd {
-        Some(cwd) => match discover_gait_dir_for_cwd(cwd) {
+        Some(cwd) => match map.gait_dir_for_cwd(cwd) {
             Ok(dir) => vec![dir],
             // A cwd with no linked gait-dir is not an error: it has no sessions.
             Err(_) => return responder.respond(ListSessionsResponse::new(vec![])),
@@ -372,7 +372,8 @@ mod tests {
             "gait.acp.prompt.invalid_request"
         );
 
-        let err = persisted_session_for_cwd("s", Path::new("relative/dir")).unwrap_err();
+        let err = persisted_session_for_cwd(&SessionMap::new(), "s", Path::new("relative/dir"))
+            .unwrap_err();
         let wire = error::acp_error(&err, error::RESUME_SESSION);
         assert_eq!(wire.message, "session cwd must be absolute");
     }
