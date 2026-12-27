@@ -290,7 +290,7 @@ fn gait_dir_before_and_after() {
 }
 
 #[test]
-fn gait_dir_falls_back_to_env_and_gaitref_for_the_turn() {
+fn the_flag_wins_over_the_env() {
     let (dir, cwd) = workspace();
     let out = gait()
         .args(["--inference", "nosuch-inf", "x"])
@@ -311,17 +311,29 @@ fn gait_dir_falls_back_to_env_and_gaitref_for_the_turn() {
         .output()
         .unwrap();
     assert_turn(&out, dir.path(), "flag over env");
+}
 
-    // `.gaitref` found walking up from a subdirectory.
+#[test]
+fn the_repo_chooses_no_gait_dir() {
+    let (dir, cwd) = workspace();
     std::fs::write(
         cwd.path().join(".gaitref"),
         format!("gaitdir: {}\n", dir.path().display()),
     )
     .unwrap();
-    let sub = cwd.path().join("a/b");
-    std::fs::create_dir_all(&sub).unwrap();
-    let out = run(&sub, &["--inference", "nosuch-inf", "x"]);
-    assert_turn(&out, dir.path(), ".gaitref");
+    std::fs::create_dir_all(cwd.path().join(".gait")).unwrap();
+    let out = gait()
+        .args(["--inference", "nosuch-inf", "x"])
+        .env_remove("GAIT_DIR")
+        .current_dir(cwd.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(65), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("no gait dir: pass --gait-dir"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[test]

@@ -286,9 +286,9 @@ guides:
     repl_cmds: []
     body: |
       `--gait-dir` and `--codebase` resolve in this order: the explicit flag, then the
-      `GAIT_DIR` / `CODEBASE` environment variable, then a `.gaitref` file found by walking
-      up from the current directory, then the current directory.
-      If no gait-dir is found, commands that need one exit 65 with `no gait dir: pass
+      `GAIT_DIR` / `CODEBASE` environment variable. Nothing is searched for: no `.gaitref`
+      file and no `.gait/` directory are read from the current directory or its parents.
+      If no gait-dir is given, commands that need one exit 65 with `no gait dir: pass
       --gait-dir <path> or set $GAIT_DIR`.
 
       `--identity-dir <path>` names the agent identity directory whose keys sign direct events.

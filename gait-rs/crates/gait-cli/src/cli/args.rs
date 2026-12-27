@@ -7,8 +7,7 @@ pub fn extract_path_arg(args: &[String], flag: &str) -> Option<std::path::PathBu
         .map(|w| std::path::PathBuf::from(&w[1]))
 }
 
-/// Resolve gait dir: `--gait-dir`/`$GAIT_DIR` > walk up for `.gait/` or `.gaitref`
-/// > error. See `gait_core::gait_dir`.
+/// Resolve gait dir: `--gait-dir`, else `$GAIT_DIR`, else error. See `gait_core::gait_dir`.
 pub fn resolve_gait_dir(args: &[String]) -> anyhow::Result<std::path::PathBuf> {
     let explicit = extract_path_arg(args, "--gait-dir");
     resolve_gait_dir_from(explicit)
@@ -18,8 +17,7 @@ pub fn resolve_gait_dir(args: &[String]) -> anyhow::Result<std::path::PathBuf> {
 pub fn resolve_gait_dir_from(
     explicit: Option<std::path::PathBuf>,
 ) -> anyhow::Result<std::path::PathBuf> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
-    gait_core::gait_dir::resolve(explicit, &cwd)
+    gait_core::gait_dir::resolve(explicit)
 }
 
 /// Resolve codebase: --codebase arg > current working directory.
@@ -51,8 +49,7 @@ pub fn resolve_codebase(args: &[String]) -> std::path::PathBuf {
 // involved for an ordinary turn.
 
 pub async fn cmd_run(argv: &[String]) -> anyhow::Result<u8> {
-    let gait_dir = resolve_gait_dir(argv)
-        .map_err(|e| crate::cli::error::CliError::not_found(format!("[gait] {e}")))?;
+    let gait_dir = resolve_gait_dir(argv)?;
     let codebase = resolve_codebase(argv);
     crate::cli::run::cmd_run(argv, gait_dir, codebase).await
 }

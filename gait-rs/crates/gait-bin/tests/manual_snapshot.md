@@ -350,7 +350,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
 
           [env: GAIT_DIR]
 
@@ -388,9 +388,9 @@ into the same turn so the model can fix it. The command is fixed at session star
 ### Where things live
 
 `--gait-dir` and `--codebase` resolve in this order: the explicit flag, then the
-`GAIT_DIR` / `CODEBASE` environment variable, then a `.gaitref` file found by walking
-up from the current directory, then the current directory.
-If no gait-dir is found, commands that need one exit 65 with `no gait dir: pass
+`GAIT_DIR` / `CODEBASE` environment variable. Nothing is searched for: no `.gaitref`
+file and no `.gait/` directory are read from the current directory or its parents.
+If no gait-dir is given, commands that need one exit 65 with `no gait dir: pass
 --gait-dir <path> or set $GAIT_DIR`.
 
 `--identity-dir <path>` names the agent identity directory whose keys sign direct events.
@@ -648,7 +648,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -688,7 +688,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -726,7 +726,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -767,7 +767,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -808,7 +808,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -855,7 +855,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -914,7 +914,7 @@ Options:
           Show what would be acted on and change nothing.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -964,7 +964,7 @@ Options:
           Show what would be acted on and change nothing.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1020,7 +1020,7 @@ Options:
           - mode:    Saved to the active mode's MODE.md
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1061,7 +1061,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1114,7 +1114,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1161,7 +1161,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1199,7 +1199,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1244,7 +1244,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1292,7 +1292,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1343,7 +1343,7 @@ Options:
           Override that tool's home directory.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1391,7 +1391,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1439,7 +1439,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1484,7 +1484,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1529,7 +1529,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1574,7 +1574,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1611,7 +1611,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1656,7 +1656,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1707,7 +1707,7 @@ Options:
           Begin compacting the conversation when it reaches this many tokens.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1779,7 +1779,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1824,7 +1824,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1866,7 +1866,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1911,7 +1911,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1962,7 +1962,7 @@ Options:
           A tool pattern the mode denies (repeatable).
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2016,7 +2016,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2061,7 +2061,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2106,7 +2106,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2154,7 +2154,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2196,7 +2196,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2241,7 +2241,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2286,7 +2286,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2328,7 +2328,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2390,7 +2390,7 @@ Options:
           The program that starts an MCP server.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2490,7 +2490,7 @@ Options:
           The agent config to change, for `--scope agent`: its name for `unlock`, the path of its `.md` file for `register` and `unregister`.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2546,7 +2546,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2599,7 +2599,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2655,7 +2655,7 @@ Options:
           The session id the change applies to.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2711,7 +2711,7 @@ Options:
           The session id the change applies to.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2756,7 +2756,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2804,7 +2804,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2844,7 +2844,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 

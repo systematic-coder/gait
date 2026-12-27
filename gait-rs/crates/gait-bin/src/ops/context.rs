@@ -6,9 +6,7 @@ use std::path::{Path, PathBuf};
 /// Process settings: the flags every command accepts, before or after the verb.
 #[derive(OpGlobals, Debug, Clone, Default)]
 pub struct Globals {
-    /// The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/`
-    /// directory or `.gaitref` file found walking up from the current
-    /// directory are used.
+    /// The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
     #[op(env = "GAIT_DIR")]
     pub gait_dir: Option<PathBuf>,
     /// Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every
@@ -31,17 +29,9 @@ impl GaitContext {
         self.gait_dir_flag.as_deref()
     }
 
-    /// The gait directory: the flag (which also carries `$GAIT_DIR`), else the
-    /// `.gaitref` / `.gait/` walk-up from the current directory.
+    /// The gait directory: the flag (which also carries `$GAIT_DIR`).
     pub fn gait_dir(&self) -> anyhow::Result<PathBuf> {
-        let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        self.gait_dir_from(&cwd)
-    }
-
-    /// Like [`GaitContext::gait_dir`], walking up from `start` instead of the
-    /// current directory.
-    pub fn gait_dir_from(&self, start: &Path) -> anyhow::Result<PathBuf> {
-        gait_state::gait_dir::resolve(self.gait_dir_flag.clone(), start)
+        gait_state::gait_dir::resolve(self.gait_dir_flag.clone())
     }
 }
 

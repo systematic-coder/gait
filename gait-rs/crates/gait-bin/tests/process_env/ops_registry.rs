@@ -103,44 +103,26 @@ fn exit_code_is_2_for_a_usage_error() {
     assert!(value["error"]["code"].is_string(), "{last}");
 }
 
-fn write_gaitref(dir: &Path, target: &Path) {
-    std::fs::write(
-        dir.join(".gaitref"),
-        format!("gaitdir: {}\n", target.display()),
-    )
-    .unwrap();
-}
-
 #[test]
 #[serial]
-fn gait_dir_resolves_from_flag_env_and_gaitref() {
+fn gait_dir_resolves_from_flag_then_env() {
     let work = tempfile::tempdir().unwrap();
     let flag_dir = work.path().join("flag");
     let env_dir = work.path().join("env");
-    let ref_dir = work.path().join("ref");
-    std::fs::create_dir_all(&ref_dir).unwrap();
-    write_gaitref(work.path(), &ref_dir);
 
     // The flag wins over the environment.
     std::env::set_var("GAIT_DIR", &env_dir);
     let both = globals_from(&["gait", "--gait-dir", flag_dir.to_str().unwrap()]);
     let ctx = <GaitContext as op_registry::CliContext>::from_globals(&both).unwrap();
-    assert_eq!(ctx.gait_dir_from(work.path()).unwrap(), flag_dir);
+    assert_eq!(ctx.gait_dir().unwrap(), flag_dir);
 
     // The environment is read through the global when the flag is absent.
     let env_only = globals_from(&["gait"]);
     assert_eq!(env_only.gait_dir, Some(env_dir.clone()));
     let ctx = <GaitContext as op_registry::CliContext>::from_globals(&env_only).unwrap();
-    assert_eq!(ctx.gait_dir_from(work.path()).unwrap(), env_dir);
+    assert_eq!(ctx.gait_dir().unwrap(), env_dir);
 
-    // Neither: the .gaitref walk-up from a subdirectory.
     std::env::remove_var("GAIT_DIR");
-    let sub: PathBuf = work.path().join("a/b");
-    std::fs::create_dir_all(&sub).unwrap();
-    let none = globals_from(&["gait"]);
-    assert_eq!(none.gait_dir, None);
-    let ctx = <GaitContext as op_registry::CliContext>::from_globals(&none).unwrap();
-    assert_eq!(ctx.gait_dir_from(&sub).unwrap(), ref_dir);
 }
 
 #[test]
