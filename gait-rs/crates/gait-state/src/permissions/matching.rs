@@ -97,7 +97,7 @@ fn is_above_ceiling(candidate: &std::path::Path, home: Option<&std::path::Path>)
 ///     ancestors give fewer entries.
 pub fn unlock_resources(
     resource: &str,
-    dimension: &str,
+    _dimension: &str,
     home: Option<&std::path::Path>,
 ) -> Vec<String> {
     let path = std::path::Path::new(resource);

@@ -2171,11 +2171,6 @@ mod command_tests {
         );
     }
 
-    /// The saved line after a `/unlock global` must name the item's own
-    /// config key. The items are read BEFORE `unlock` writes its reply —
-    /// after the write the state is Idle and `pending_unlock_items` finds
-    /// nothing, so the key would be lost (the "saved to gait.jsonc: sandbox
-    /// += ..." fallback).
     #[tokio::test]
     async fn r_declines_and_the_turn_ends() {
         let d = temp_gait_dir();
