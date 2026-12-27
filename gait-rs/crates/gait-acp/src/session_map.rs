@@ -853,6 +853,21 @@ mod tests {
     }
 
     #[test]
+    fn resolve_returns_gait_dir_and_codebase() {
+        let m = SessionMap::new();
+        m.insert(
+            PathBuf::from("/g/.gait"),
+            "sess-1".into(),
+            PathBuf::from("/code"),
+        );
+        assert_eq!(
+            m.resolve("sess-1"),
+            Some((PathBuf::from("/g/.gait"), PathBuf::from("/code")))
+        );
+        assert_eq!(m.resolve("missing"), None);
+    }
+
+    #[test]
     fn attach_existing_inserts_then_is_idempotent() {
         let m = SessionMap::new();
         let gait_dir = PathBuf::from("/g/.gait");
