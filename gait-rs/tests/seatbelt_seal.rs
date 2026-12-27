@@ -456,15 +456,58 @@ mod parent_swap_tests {
 
     /// A sealed shell cannot rename a parent of a denied gait dir away.
     /// The gait dir is `<root>/gh/gd`; the seal allows writes under `<root>`
-    /// and denies the gait dir. Temp dirs only. macOS only (Seatbelt); it does
-    /// not run on Linux.
+    /// and denies the gait dir. The parent test creates the temp root and runs
+    /// this same test in a child process, so the seal never touches the shared
+    /// test process. macOS only (Seatbelt); it does not run on Linux.
     #[test]
     #[ignore = "seals the process — run with: cargo test --test seatbelt_seal -- --ignored --test-threads=1"]
     fn a_sealed_shell_cannot_swap_a_denied_parent() {
-        let tmp = tempfile::tempdir().expect("temp root");
-        let root = tmp.path();
+        match std::env::var("GAIT_SEATBELT_CHILD_ROOT") {
+            Err(_) => {
+                let tmp = tempfile::tempdir().expect("temp root");
+                let root = tmp.path();
+                std::fs::create_dir_all(root.join("gh").join("gd")).unwrap();
+                std::fs::create_dir_all(root.join("sibling")).unwrap();
+                let exe = std::env::current_exe().expect("current test exe");
+                let out = Command::new(exe)
+                    .args([
+                        "--exact",
+                        "parent_swap_tests::a_sealed_shell_cannot_swap_a_denied_parent",
+                        "--ignored",
+                        "--nocapture",
+                        "--test-threads=1",
+                    ])
+                    .env("GAIT_SEATBELT_CHILD_ROOT", root)
+                    .output()
+                    .expect("spawn child test process");
+                print!("{}", String::from_utf8_lossy(&out.stdout));
+                eprint!("{}", String::from_utf8_lossy(&out.stderr));
+                assert!(out.status.success(), "child test process failed");
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                assert!(
+                    stdout.contains("1 passed"),
+                    "child must run exactly one test — got stdout: {stdout}"
+                );
+                assert!(
+                    root.join("sibling2").exists(),
+                    "positive control: sibling must have been renamed to sibling2"
+                );
+                assert!(
+                    root.join("gh").join("gd").exists(),
+                    "the gait dir must still be in place"
+                );
+                assert!(
+                    !root.join("x").exists(),
+                    "the denied parent must not have been moved to x"
+                );
+            }
+            Ok(root) => child_body(std::path::PathBuf::from(root)),
+        }
+    }
+
+    fn child_body(root: std::path::PathBuf) {
+        let root = root.as_path();
         let gait_dir = root.join("gh").join("gd");
-        std::fs::create_dir_all(&gait_dir).unwrap();
         let scope = gait_core::sandbox::SandboxScope {
             read_all: true,
             writable: vec![root.to_path_buf()],
@@ -479,6 +522,20 @@ mod parent_swap_tests {
         assert!(
             matches!(status, gait_core::sandbox::SandboxStatus::Active),
             "Expected Active, got: {status:?}"
+        );
+        let control = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "mv {} {}",
+                root.join("sibling").display(),
+                root.join("sibling2").display()
+            ))
+            .output()
+            .unwrap();
+        eprint!("{}", String::from_utf8_lossy(&control.stderr));
+        assert!(
+            control.status.success(),
+            "positive control: renaming the sibling must succeed under the seal"
         );
         let out = Command::new("/bin/sh")
             .arg("-c")
