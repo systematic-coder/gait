@@ -26,7 +26,9 @@ impl GaitContext {
     /// The `--gait-dir` flag (or `$GAIT_DIR`) as given, without resolving it:
     /// the directory `init` acts on.
     pub fn gait_dir_flag(&self) -> Option<&Path> {
-        self.gait_dir_flag.as_deref()
+        self.gait_dir_flag
+            .as_deref()
+            .filter(|dir| !dir.as_os_str().is_empty())
     }
 
     /// The gait directory: the flag (which also carries `$GAIT_DIR`).
