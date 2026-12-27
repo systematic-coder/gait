@@ -119,7 +119,7 @@ Files git ignores (`.gitignore`, `.git/info/exclude`) are not snapshotted and un
 
 Plus subcommands (`gait <subcommand>`) for everything else. See the [manual](docs/manual.md) for the full command reference.
 
-Flags (`--session`, `--inference`, `--allow`, `--unlock`, `--result-schema`, and the rest) are in the [manual](docs/manual.md), which is generated from the live `--help` and checked by a test. `gait manual install` writes the same manual into a gait-dir for a model driving gait.
+Flags (`--session`, `--inference`, `--allow`, `--result-schema`, and the rest) are in the [manual](docs/manual.md), which is generated from the live `--help` and checked by a test. `gait manual install` writes the same manual into a gait-dir for a model driving gait.
 
 ---
 
@@ -129,7 +129,7 @@ Flags (`--session`, `--inference`, `--allow`, `--unlock`, `--result-schema`, and
 - **[docs/providers.md](docs/providers.md)** — provider registry, model strings, local models, named inference profiles.
 - **[docs/hooks.md](docs/hooks.md)** — lifecycle hooks, the `GAIT_*` env vars they see, event semantics.
 - **[docs/workflows.md](docs/workflows.md)** — JavaScript workflows: the script API, shell steps, gates, resume.
-- **[docs/sandbox.md](docs/sandbox.md)** — the three-layer sandbox config, `--unlock`, `awaiting-unlock`, shell whitelist.
+- **[docs/sandbox.md](docs/sandbox.md)** — the three-layer sandbox config, `awaiting-unlock`, shell whitelist.
 - **[gait-rs/docs/sandbox-security.md](gait-rs/docs/sandbox-security.md)** — brain/spine/hand process model, threat model, what's enforced vs. not.
 - **[gait-rs/docs/architecture.md](gait-rs/docs/architecture.md)** — engine internals: crate layout, event log, projections, ops boundary, embedding API.
 - **[gait-rs/docs/gait-min.md](gait-rs/docs/gait-min.md)** — the `gait-min` compile-time composition: what's in, what's out, and how it's verified.

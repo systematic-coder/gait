@@ -9,7 +9,7 @@ The threat model and the brain/spine/hand process layout that makes the kernel s
 
 ## Three-layer config model
 
-A tool call is denied for exactly one of three reasons, and whichever it is, the transcript gets a `SandboxDenied` event naming it instead of a bare "operation not permitted" from the tool:
+A call blocked by one of gait's own deny rules or file-tool scope checks gets a `SandboxDenied` event naming the cause. A failed sealed `shell` command gets no cause, no hint and no unlock pause; the transcript shows only the command's own error output. The three layers below are the config that decides what a sealed call may do:
 
 1. **The global ceiling is closed** (`sandbox.on = false` or the dimension not granted by `readable` / `writable` / `network`).
 2. **The per-tool floor is `false`** for that dimension (`sandbox.tools.<tool>.<dim>`).
@@ -47,9 +47,9 @@ A tool call is denied for exactly one of three reasons, and whichever it is, the
 
 A whitelist match never pauses the turn — it auto-grants the listed dimension and emits a `SandboxWhitelistMatch` event recording which command, which pattern, and which dimension was granted. Distinct from a human-driven `gait unlock` decision; the two paths never conflate in the log.
 
-## `--unlock` (CLI / REPL) — granting more at runtime
+## Unlock (CLI / REPL) — granting more at runtime
 
-A turn can pause in `awaiting-unlock` state if a tool call exceeds the granted scope. The CLI form:
+In supervised mode, a file tool (`read`, `write`, `apply_patch` and friends) whose target is outside the sandbox scope pauses the turn in `awaiting-unlock` state with a `SandboxUnlock` event. A failed sealed `shell` command does not pause. The CLI form:
 
 ```bash
 gait unlock <session-id> [--scope once|session|global|agent] [--agent <name>] [--resource <entry>] --gait-dir <path> [--json]
@@ -65,8 +65,6 @@ gait unlock <session-id> [--scope once|session|global|agent] [--agent <name>] [-
 | `agent` | Writes the grant into the named agent's frontmatter (requires `--agent`). |
 
 In the REPL, `/unlock` does the same thing with the current session pre-filled.
-
-You can also pre-grant scope at the start of a turn with `--unlock <path>` (repeatable) on the top-level flags — those paths are added to the writable/readable list for the whole turn.
 
 ## `--sandbox` and `--no-sandbox`
 

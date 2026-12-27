@@ -95,17 +95,18 @@ invoke-time defense in depth. A nested native call routes through
 `execute_capability_raw`, the same hand/relay/sandbox path an outer tool
 call uses: world-touching tools still go through the hand, still get
 sandbox-routed, and durable side-channel events (tool-emitted events,
-`sandbox_whitelist_match`, `sandbox_denied`) are still recorded — there is
-no ToolCall/ToolResult pair and no supervised-unlock pause (that pause
+`sandbox_whitelist_match`, and `sandbox_denied` for gait's own deny rules) are still
+recorded — there is no ToolCall/ToolResult pair and no supervised-unlock pause (that pause
 point only exists at the outer turn loop, between model steps). When the
 raw result comes back already archived (the relay path — the spine
 archives world-tool output before the hand→brain boundary), the real
 content is read back from disk via `read_archived_or_raw`, bounded by Code
 Mode's output limit and validated against the file's actual size via
 `std::fs::metadata` — never a marker's claimed byte count, which is
-untrusted and could be stale. A nested sandbox denial surfaces to guest JS
+untrusted and could be stale. A nested sandbox denial from gait's own deny rules surfaces to guest JS
 as a catchable error built from `SandboxDenied`'s fields, not the
-supervised-unlock pause. Duplicate tool names (none observed in practice)
+supervised-unlock pause. A failed sealed shell command records no sandbox denial
+and never pauses; only file-tool scope checks pause. Duplicate tool names (none observed in practice)
 resolve differently by design between the two paths — the outer `Vec`
 lookup keeps the first match, the dispatcher's `HashMap` construction keeps
 the last inserted — a pre-existing latent inconsistency this refactor

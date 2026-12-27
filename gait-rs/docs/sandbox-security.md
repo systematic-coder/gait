@@ -117,8 +117,8 @@ The seals above are enforced by the kernel; what they enforce is configured in
 opaque tool-native error. A call is denied for exactly one of three reasons —
 the global ceiling is closed, the per-tool floor is `false` for that dimension,
 or (for `shell`) no `shell_whitelist` entry matched — and whichever it is, the
-transcript gets a `SandboxDenied` event naming it, instead of a bare "operation
-not permitted" bubbling up from the tool.
+transcript gets a `SandboxDenied` event naming it when the cause is gait's own
+deny rule or file-tool scope check.
 
 ```jsonc
 "sandbox": {
@@ -144,8 +144,9 @@ not permitted" bubbling up from the tool.
   // newlines, $(..), backticks, <(..), >(..), a leading VAR=x, a redirect to
   // or from a file, and text that does not lex all run without it (`2>&1` and
   // `>/dev/null` are fine). Use the shell tool's cwd param instead of `cd &&`.
-  // A miss here surfaces as a SandboxDenied transcript event naming the
-  // closest-matching pattern, not a silent generic failure.
+  // A miss here is not named by gait: a shell command that fails under the
+  // seal gets no SandboxDenied event and no unlock pause. Only gait's own
+  // deny rules and file-tool scope checks record a SandboxDenied event.
   "shell_whitelist": [
     { "pattern": "flutter test *",    "grants": ["network"] },
     { "pattern": "flutter pub get *", "grants": ["network"] }
@@ -155,25 +156,14 @@ not permitted" bubbling up from the tool.
 
 ## When a call is blocked
 
-A sealed `shell` call that the kernel or the deny policy refuses gives the
-agent a coded hint in the tool text, and the transcript gets a `SandboxDenied`
-record with the same content. The hint names:
-
-- the **dimension**: `read`, `write`, `bind` or `network`;
-- the **path** (for read and write denials), as the agent typed it or as the
-  command printed it;
-- the **rule** that blocked it: the deny *path* that covers it — one exact
-  entry from `sandbox.deny.read` or `sandbox.deny.write`, expanded (`~/`,
-  `$CODEBASE`) and quoted as configured, since denies are exact file or
-  directory paths and never globs — or `outside the granted roots` when the
-  path is not under any granted root;
-- for a bind refusal, the **switch** `sandbox.tools.shell.local_bind`.
-
-Every hint starts with its coded prefix (`error[gait.sandbox.denied_path_read]`,
-`denied_path_write`, `denied_bind` or `denied_network`) and ends with the same
-tail: only the user can change the sandbox config, do not retry, tell the user
-which rule blocked the call and ask. The agent cannot edit `gait.jsonc` or the
-request scope, so the hint never tells it to.
+A call denied by gait's own deny rules or file-tool scope checks gets a
+`SandboxDenied` event naming the cause. A failed sealed `shell` command gets no
+cause, no hint and no unlock pause: the agent sees only the command's own error
+output. File tools (`read`, `write`, `apply_patch` and friends) whose target is
+outside the sandbox scope pause in `awaiting-unlock` state with a `SandboxUnlock`
+event in supervised mode. Only the user can widen the sandbox, by editing
+`sandbox.readable`, `writable`, `network`, `shell_whitelist` or
+`tools.shell.local_bind` in `gait.jsonc`.
 
 **Bind is a separate switch from network.** Landlock's network rules cover TCP
 by port in two directions: `connect` and `bind`. The sealed shell is denied
@@ -182,21 +172,6 @@ the network is allowed for outgoing connections. `sandbox.tools.shell.local_bind
 grants only the bind direction; it does not open `connect` to any host. The
 network setting governs the connect direction, so turning `local_bind` on never
 widens what the agent can reach outside the machine.
-
-**Known gaps.** The claim is made from the command's error output, and only for
-paths the agent could have meant:
-
-- A path the command prints relative (`cat: .env: Permission denied`) or in a
-  format the extractor does not match is not claimed. The call then gets the
-  generic write denial with no path and no rule.
-- Only absolute paths the agent typed in the command, or paths under the shell's
-  cwd, are claimed. A path from a listing (for example `ls -R` output) that the
-  agent never wrote is not named.
-- The dimension follows the operation named on the error line, or the command
-  when the line names none. A read verb (`cat`, `head`, `tail`, `less`, `more`,
-  `grep`, `rg`, `stat`, `wc`, `diff`) at the front of a pipeline or `&&` segment
-  is a read. Any other command whose error line names no operation is reported
-  as `write`, so a read-only rule is not matched for it.
 
 ## End state of the seals
 

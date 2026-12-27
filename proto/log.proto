@@ -613,10 +613,12 @@ message SandboxWhitelistMatchItem {
   string pattern = 4;
 }
 
-// Emitted whenever a tool call's failure is attributed to a sandbox
-// restriction — in BOTH supervised and auto mode, unlike SandboxUnlock
-// which only fires when there's a human to pause for. Not paired with a
+// Emitted when gait's own deny rules or file-tool scope checks refuse a
+// call — in BOTH supervised and auto mode, unlike SandboxUnlock which only
+// fires when there's a human to pause for. Written only for those checks: a
+// failed sealed shell command gets no SandboxDenied record. Not paired with a
 // reply message; this is a same-step, unconditional record, not an ask.
+// Carries the tool, the resource, the dimension, and the deny path that matched.
 message SandboxDenied {
   string tool_name         = 1;  // the tool whose call was denied
   string resource          = 2;  // command or path that hit the wall

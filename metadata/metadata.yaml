@@ -34,7 +34,6 @@ facts:
   - gait-rs/docs/sandbox-security.md
   - gait-rs/crates/gait-sandbox/src/sandbox.rs
   - gait-rs/src/turn/brain.rs
-  - gait-rs/src/turn/hand.rs
   - gait-rs/src/turn/spine/relay.rs
   - gait-rs/src/turn/spine/handlers/tool.rs
   - gait-rs/tests/seatbelt_seal.rs
@@ -109,7 +108,6 @@ facts:
   state: partial
   evidence:
   - gait-rs/crates/gait-sandbox/src/sandbox.rs
-  - gait-rs/src/turn/hand.rs
   - gait-rs/src/turn/brain.rs
   - gait-rs/src/turn/spine/handlers/tool.rs
   - gait-rs/tests/seatbelt_seal.rs
@@ -148,14 +146,12 @@ facts:
   - gait-rs/src/turn/hand.rs
   - proto/log.proto
 - id: sandbox-unlock-flow
-  assertion: In supervised mode (not --auto-approve), when a shell tool fails with a "Permission denied"
-    or "Operation not permitted" signature (or a network-failure signature with network denied), the turn
-    pauses with a SandboxUnlock event and the session shows state awaiting-unlock. The user answers with
-    gait unlock or the REPL /unlock, or pre-grants paths with --unlock <path>. Detection for the shell
-    tool is by matching error text, so it is heuristic. In auto mode the failure is logged and the turn
-    continues.
+  assertion: In supervised mode (not --auto-approve), a file tool (read, write, apply_patch and friends)
+    whose target is outside the sandbox scope pauses with a SandboxUnlock event (state awaiting-unlock).
+    The user answers with gait unlock or the REPL /unlock. A failed sealed shell command does not pause,
+    and gait names no cause for it.
   evidence:
-  - gait-rs/src/turn/hand.rs
+  - gait-rs/src/turn/mod.rs
   - gait-rs/src/turn/execute.rs
   - gait-rs/crates/gait-cli/src/cli/session.rs
   - gait-rs/crates/gait-ops/src/session.rs
