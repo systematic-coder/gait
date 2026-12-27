@@ -7,13 +7,6 @@ use std::time::{Duration, Instant};
 
 const SETTLE_LIMIT: Duration = Duration::from_secs(10);
 
-/// Discover a gait-dir from an ACP `cwd` by pure walk-up. `$GAIT_DIR` is
-/// intentionally NOT consulted (that is `resolve`'s job for the single-cwd CLI):
-/// the adapter is a multi-cwd process, so each session resolves from its own cwd.
-pub fn discover_gait_dir_for_cwd(cwd: &Path) -> anyhow::Result<PathBuf> {
-    gait_core::gait_dir::discover(cwd)
-}
-
 /// Per-session bookkeeping: the resolved workspace + the in-flight turn's kill
 /// handle and joinable thread (present only while a turn runs; the cascade is
 /// taken on completion/cancel, the join handle drained at connection teardown).
@@ -103,12 +96,14 @@ impl SessionMap {
         )
     }
 
-    /// The gait-dir for a session rooted at `cwd`: the map's own directory when
-    /// one was set, else the walk-up discovery from `cwd`.
-    pub fn gait_dir_for_cwd(&self, cwd: &Path) -> anyhow::Result<PathBuf> {
+    /// The gait dir this process serves: the one it was started with
+    /// (`--gait-dir` or `$GAIT_DIR`). Never discovered from a session's cwd.
+    pub fn gait_dir(&self) -> anyhow::Result<PathBuf> {
         match &self.3 {
             Some(dir) => Ok(dir.clone()),
-            None => discover_gait_dir_for_cwd(cwd),
+            None => Err(coded_error::into_anyhow(
+                gait_state::gait_dir::GaitDirError::NotSet,
+            )),
         }
     }
 
@@ -510,23 +505,6 @@ impl SessionMap {
         }
     }
 
-    /// The distinct gait-dirs this connection has touched (one per workspace the
-    /// client opened a session in). Used by `session/list` when the request omits
-    /// a cwd filter, and by close/delete to locate a session's gait-dir.
-    pub fn known_gait_dirs(&self) -> Vec<PathBuf> {
-        let mut dirs: Vec<PathBuf> = self
-            .0
-            .lock()
-            .unwrap()
-            .values()
-            .filter(|e| !e.closing)
-            .map(|e| e.gait_dir.clone())
-            .collect();
-        dirs.sort();
-        dirs.dedup();
-        dirs
-    }
-
     /// Cancel any in-flight turn, join its thread, and drop the entry. Idempotent:
     /// a session not in the map (already closed, or persisted by a prior
     /// connection) is a no-op. Returns the entry's gait_dir if it was present.
@@ -875,21 +853,6 @@ mod tests {
     }
 
     #[test]
-    fn resolve_returns_gait_dir_and_codebase() {
-        let m = SessionMap::new();
-        m.insert(
-            PathBuf::from("/g/.gait"),
-            "sess-1".into(),
-            PathBuf::from("/code"),
-        );
-        assert_eq!(
-            m.resolve("sess-1"),
-            Some((PathBuf::from("/g/.gait"), PathBuf::from("/code")))
-        );
-        assert_eq!(m.resolve("missing"), None);
-    }
-
-    #[test]
     fn attach_existing_inserts_then_is_idempotent() {
         let m = SessionMap::new();
         let gait_dir = PathBuf::from("/g/.gait");
@@ -986,58 +949,9 @@ mod tests {
     }
 
     #[test]
-    fn resolve_follows_gaitref_pointer() {
-        // The shipped convention: `.gaitref` is the pointer FILE (not `.gait`).
-        let t = tempfile::TempDir::new().unwrap();
-        let gait_dir = t.path().join("home");
-        std::fs::write(
-            t.path().join(".gaitref"),
-            format!("gaitdir: {}\n", gait_dir.display()),
-        )
-        .unwrap();
-        let got = discover_gait_dir_for_cwd(t.path()).unwrap();
-        assert_eq!(got, gait_dir);
-    }
-
-    #[test]
-    fn resolve_finds_dot_gait_directory() {
-        // `.gait/` is a directory in the shipped convention.
-        let t = tempfile::TempDir::new().unwrap();
-        std::fs::create_dir(t.path().join(".gait")).unwrap();
-        assert_eq!(
-            discover_gait_dir_for_cwd(t.path()).unwrap(),
-            t.path().join(".gait")
-        );
-    }
-
-    #[test]
-    fn resolve_errors_when_no_workspace_above() {
-        let t = tempfile::TempDir::new().unwrap(); // no .gait/ or .gaitref anywhere
-        assert!(discover_gait_dir_for_cwd(t.path()).is_err());
-    }
-
-    #[test]
     fn map_is_send_sync_clone() {
         fn assert_bounds<T: Send + Sync + Clone>() {}
         assert_bounds::<SessionMap>();
-    }
-
-    #[test]
-    fn known_gait_dirs_dedups_and_sorts() {
-        let m = SessionMap::new();
-        m.insert(PathBuf::from("/b/.gait"), "s1".into(), PathBuf::from("/b"));
-        m.insert(PathBuf::from("/a/.gait"), "s2".into(), PathBuf::from("/a"));
-        m.insert(PathBuf::from("/a/.gait"), "s3".into(), PathBuf::from("/a"));
-        assert_eq!(
-            m.known_gait_dirs(),
-            vec![PathBuf::from("/a/.gait"), PathBuf::from("/b/.gait")]
-        );
-    }
-
-    #[test]
-    fn known_gait_dirs_empty_map_is_empty() {
-        let m = SessionMap::new();
-        assert!(m.known_gait_dirs().is_empty());
     }
 
     #[test]
@@ -1046,7 +960,6 @@ mod tests {
         m.insert(PathBuf::from("/g/.gait"), "s".into(), PathBuf::from("/c"));
         assert_eq!(m.remove("s"), Some(PathBuf::from("/g/.gait")));
         assert!(!m.contains(Path::new("/g/.gait"), "s"));
-        assert_eq!(m.known_gait_dirs(), Vec::<PathBuf>::new());
     }
 
     #[test]

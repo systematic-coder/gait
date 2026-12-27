@@ -265,13 +265,51 @@ fn git_repo(path: &Path, home: &Path) {
     );
 }
 
+/// Writes the sign-in credential to `gait_home/auth.json`, expiring `expires_in_s`
+/// seconds from now. An existing entry is removed first: the sign-in writer refuses
+/// to overwrite one.
+fn write_sign_in_credential(gait_home: &Path, expires_in_s: u64) {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let expires_at = now + expires_in_s;
+    let secret = SignInSecret {
+        client_id: Some("test-client".into()),
+        host_id: "test-host".into(),
+        subject: Some("test-subject".into()),
+        tokens: Some(SignInTokens {
+            access_token: "test-access".into(),
+            refresh_token: "test-refresh".into(),
+            id_token: "test-id".into(),
+            scopes: vec!["openid".into()],
+            expires_at_unix_s: expires_at,
+            earliest_refresh_at_unix_s: None,
+        }),
+    };
+    let credential = SubscriptionCredential {
+        provider_id: "openai-signin".into(),
+        method_id: "chatgpt-signin".into(),
+        version: 1,
+        expires_at_unix_s: Some(expires_at),
+        account_label: None,
+        secret: serde_json::to_value(secret).unwrap(),
+    };
+    let auth = gait_home.join("auth.json");
+    if auth.exists() {
+        fs::remove_file(&auth).unwrap();
+    }
+    gait_state::auth::write_subscription_credential_to(&auth, "openai-signin", &credential)
+        .unwrap();
+}
+
 struct Run {
     _tmp: tempfile::TempDir,
     tool_tmp: PathBuf,
     fixture: Fixture,
+    gait_home: PathBuf,
     gait_dir: PathBuf,
     repo: PathBuf,
-    gait_b: PathBuf,
     repo_b: PathBuf,
     child: Child,
     brain_pid: Option<i32>,
@@ -293,7 +331,6 @@ impl Run {
         let gait_home = tmp.path().join("gait-home");
         let gait_dir = tmp.path().join("gait");
         let repo = tmp.path().join("repo");
-        let gait_b = tmp.path().join("gait_b");
         let repo_b = tmp.path().join("repo_b");
         fs::create_dir_all(&home).unwrap();
         fs::create_dir_all(&gait_home).unwrap();
@@ -303,31 +340,12 @@ impl Run {
         fs::set_permissions(&gait_dir, fs::Permissions::from_mode(0o700)).unwrap();
         git_repo(&gait_dir, &home);
         git_repo(&repo, &home);
-        git_repo(&gait_b, &home);
         git_repo(&repo_b, &home);
-        fs::write(
-            repo.join(".gaitref"),
-            format!("gaitdir: {}\n", gait_dir.display()),
-        )
-        .unwrap();
-        fs::write(
-            repo_b.join(".gaitref"),
-            format!("gaitdir: {}\n", gait_b.display()),
-        )
-        .unwrap();
-        fs::set_permissions(&gait_b, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::create_dir_all(gait_b.join("inferences/mock")).unwrap();
-        fs::write(
-            gait_b.join("inferences/mock/inference.textproto"),
-            "model: \"mock/model\"\ncompaction_threshold_tokens: 128000\n",
-        )
-        .unwrap();
-        fs::write(gait_b.join("gait.jsonc"), r#"{ "inference": "mock" }"#).unwrap();
         if let Some(bytes) = frames {
-            fs::write(gait_b.join("mock_frames.bin"), bytes).unwrap();
+            fs::write(gait_dir.join("mock_frames.bin"), bytes).unwrap();
         }
         if let Some(bytes) = frames_on_term {
-            fs::write(gait_b.join("mock_frames_on_term.bin"), bytes).unwrap();
+            fs::write(gait_dir.join("mock_frames_on_term.bin"), bytes).unwrap();
         }
         fs::create_dir_all(gait_dir.join("inferences/signin")).unwrap();
         fs::write(
@@ -336,37 +354,9 @@ impl Run {
         )
         .unwrap();
         fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "signin" }"#).unwrap();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let secret = SignInSecret {
-            client_id: Some("test-client".into()),
-            host_id: "test-host".into(),
-            subject: Some("test-subject".into()),
-            tokens: Some(SignInTokens {
-                access_token: "test-access".into(),
-                refresh_token: "test-refresh".into(),
-                id_token: "test-id".into(),
-                scopes: vec!["openid".into()],
-                expires_at_unix_s: now + 10,
-                earliest_refresh_at_unix_s: None,
-            }),
-        };
-        let credential = SubscriptionCredential {
-            provider_id: "openai-signin".into(),
-            method_id: "chatgpt-signin".into(),
-            version: 1,
-            expires_at_unix_s: Some(now + 10),
-            account_label: None,
-            secret: serde_json::to_value(secret).unwrap(),
-        };
-        gait_state::auth::write_subscription_credential_to(
-            &gait_home.join("auth.json"),
-            "openai-signin",
-            &credential,
-        )
-        .unwrap();
+        // Long-lived: session B's turn must not refresh. `start_a_sign_in_refresh`
+        // rewrites it near expiry, just before session A's refresh.
+        write_sign_in_credential(&gait_home, 3600);
         let proxy = Proxy::start();
         let stderr = tmp.path().join("stderr");
         let mut command = Command::new(env!("CARGO_BIN_EXE_gait-acp"));
@@ -394,6 +384,8 @@ impl Run {
         }
         command
             .env("GAIT_IDENTITY_DIR", fixture.agent.path())
+            .arg("--gait-dir")
+            .arg(&gait_dir)
             .arg("--require-attestation")
             .arg("--state-dir")
             .arg(fixture.state.path())
@@ -410,9 +402,9 @@ impl Run {
             _tmp: tmp,
             tool_tmp,
             fixture,
+            gait_home,
             gait_dir,
             repo,
-            gait_b,
             repo_b,
             child,
             brain_pid: None,
@@ -774,6 +766,7 @@ fn prompt(
 }
 
 fn start_a_sign_in_refresh(run: &mut Run, client: &mut ClientIo) -> String {
+    write_sign_in_credential(&run.gait_home, 10);
     let session_id = new_session(run, client, 1, &run.repo);
     prompt(run, client, 2, &session_id, "m1", 2);
     assert!(
@@ -812,7 +805,7 @@ fn finish_held_exit(run: &mut Run, client: ClientIo, session_a: &str, session_b:
         "gait-acp exited while the refresh request was in flight; stderr: {}",
         fs::read_to_string(&run.stderr).unwrap_or_default()
     );
-    assert!(!run.gait_b.join("mock_feedback").exists());
+    assert!(!run.gait_dir.join("mock_feedback").exists());
     run.proxy.release.send(()).unwrap();
     let ClientIo { stdin, lines } = client;
     drop(stdin);
@@ -820,8 +813,8 @@ fn finish_held_exit(run: &mut Run, client: ClientIo, session_a: &str, session_b:
     assert_held_exit_did_no_file_work(run, &lines, session_b);
 }
 
-fn assert_b_has_no_cancel(gait_b: &Path, session_b: &str) {
-    let path = gait_state::session::live::log_path(gait_b, session_b);
+fn assert_b_has_no_cancel(gait_dir: &Path, session_b: &str) {
+    let path = gait_state::session::live::log_path(gait_dir, session_b);
     let log = fs::read_to_string(&path).unwrap();
     let events = read_events(&path).unwrap();
     for event in events {
@@ -868,10 +861,10 @@ fn assert_held_exit_did_no_file_work(run: &Run, lines: &Receiver<String>, sessio
         }
     }
     assert!(
-        !run.gait_b.join("mock_feedback").exists(),
+        !run.gait_dir.join("mock_feedback").exists(),
         "mock feedback was written"
     );
-    let path = gait_state::session::live::log_path(&run.gait_b, session_b);
+    let path = gait_state::session::live::log_path(&run.gait_dir, session_b);
     let events = read_events(&path).unwrap();
     assert!(
         events.iter().all(|event| !matches!(
@@ -885,11 +878,11 @@ fn assert_held_exit_did_no_file_work(run: &Run, lines: &Receiver<String>, sessio
         gait_acp::last_turn::last_turn_over(&events, &["m2".to_string()]),
         gait_acp::last_turn::LastTurn::Unserved(None)
     );
-    assert_b_has_no_cancel(&run.gait_b, session_b);
+    assert_b_has_no_cancel(&run.gait_dir, session_b);
 }
 
 fn wait_for_mock_pid(run: &mut Run) {
-    let pid_path = run.gait_b.join("mock_pid");
+    let pid_path = run.gait_dir.join("mock_pid");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !pid_path.exists() {
         assert!(Instant::now() < deadline, "mock brain did not start");
@@ -906,9 +899,9 @@ fn wait_for_mock_pid(run: &mut Run) {
 
 fn install_tool_fixture(run: &Run) {
     let (tool, ending) = b_tool_frames();
-    fs::write(run.gait_b.join("mock_tool_after_stop"), "").unwrap();
-    fs::write(run.gait_b.join("mock_tool.bin"), tool).unwrap();
-    fs::write(run.gait_b.join("mock_frames_after_tool.bin"), ending).unwrap();
+    fs::write(run.gait_dir.join("mock_tool_after_stop"), "").unwrap();
+    fs::write(run.gait_dir.join("mock_tool.bin"), tool).unwrap();
+    fs::write(run.gait_dir.join("mock_frames_after_tool.bin"), ending).unwrap();
 }
 
 #[test]
@@ -925,9 +918,9 @@ fn a_held_exit_sends_no_file_request_for_a_later_tool() {
         libc::kill(run.child.id() as i32, libc::SIGTERM);
     }
     thread::sleep(Duration::from_secs(2));
-    fs::write(run.gait_b.join("mock_go"), "").unwrap();
+    fs::write(run.gait_dir.join("mock_go"), "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(60);
-    while !run.gait_b.join("mock_feedback").exists()
+    while !run.gait_dir.join("mock_feedback").exists()
         && !fs::read_dir(&run.tool_tmp).unwrap().any(|entry| {
             entry
                 .unwrap()
@@ -952,7 +945,7 @@ fn a_held_exit_sends_no_file_request_for_a_later_tool() {
 fn a_held_exit_reports_no_failure_for_a_read_in_flight() {
     let mut run = Run::start_with_b(Some(Vec::new()), None);
     install_tool_fixture(&run);
-    fs::write(run.gait_b.join("mock_go"), "").unwrap();
+    fs::write(run.gait_dir.join("mock_go"), "").unwrap();
     let mut client = start_client_with_fs(&mut run);
     let session_b = new_session(&run, &mut client, 10, &run.repo_b);
     prompt(&run, &mut client, 11, &session_b, "m2", 1);
@@ -967,7 +960,7 @@ fn a_held_exit_reports_no_failure_for_a_read_in_flight() {
 fn a_held_exit_reports_no_failure_for_a_write_in_flight() {
     let mut run = Run::start_with_b(Some(Vec::new()), None);
     install_tool_fixture(&run);
-    fs::write(run.gait_b.join("mock_go"), "").unwrap();
+    fs::write(run.gait_dir.join("mock_go"), "").unwrap();
     let mut client = start_client_with_fs(&mut run);
     let session_b = new_session(&run, &mut client, 10, &run.repo_b);
     prompt(&run, &mut client, 11, &session_b, "m2", 1);
@@ -1028,7 +1021,7 @@ fn a_signal_cancels_no_turn_waiting_on_the_client() {
     run.proxy.release.send(()).unwrap();
     drop(client);
     run.finish_refresh(&session_id);
-    assert_b_has_no_cancel(&run.gait_b, &session_b);
+    assert_b_has_no_cancel(&run.gait_dir, &session_b);
 }
 
 #[test]
@@ -1040,7 +1033,7 @@ fn a_signalled_brain_during_the_refresh_wait_records_no_cancel() {
     let mut client = start_client(&mut run);
     let session_b = new_session(&run, &mut client, 1, &run.repo_b);
     prompt(&run, &mut client, 2, &session_b, "m2", 1);
-    let pid_path = run.gait_b.join("mock_pid");
+    let pid_path = run.gait_dir.join("mock_pid");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !pid_path.exists() {
         assert!(Instant::now() < deadline, "mock brain did not start");
@@ -1067,7 +1060,7 @@ fn a_signalled_brain_during_the_refresh_wait_records_no_cancel() {
     run.proxy.release.send(()).unwrap();
     drop(client);
     run.finish_refresh(&session_id);
-    assert_b_has_no_cancel(&run.gait_b, &session_b);
+    assert_b_has_no_cancel(&run.gait_dir, &session_b);
 }
 
 #[test]

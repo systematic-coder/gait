@@ -193,7 +193,7 @@ fn init_git_repo(dir: &std::path::Path) {
 #[tokio::test]
 #[serial]
 async fn prompt_streams_agent_message_and_ends_turn() {
-    // A gait-init'd workspace (.gaitref -> out-of-tree gait-dir), git-initialized
+    // A gait-init'd gait dir served by the map, git-initialized
     // codebase, mock brain wired via GAIT_BRAIN_EXE.
     set_brain_exe(); // sets GAIT_BRAIN_EXE once — see helper below
     let t = tempfile::TempDir::new().unwrap();
@@ -313,23 +313,11 @@ fn make_workspace(root: &Path, name: &str) -> (std::path::PathBuf, std::path::Pa
 async fn two_sessions_make_independent_progress() {
     set_brain_exe();
     let t = tempfile::TempDir::new().unwrap();
-    let (gait_dir_a, repo_a) = make_workspace(t.path(), "a");
-    let (gait_dir_b, repo_b) = make_workspace(t.path(), "b");
-    bake_say_hi(&gait_dir_a);
-    bake_say_hi(&gait_dir_b);
-    // Two workspaces share one map, so this test keeps the `.gaitref` pointers.
-    std::fs::write(
-        repo_a.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir_a.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        repo_b.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir_b.display()),
-    )
-    .unwrap();
-
-    let map = SessionMap::new();
+    let (gait_dir, repo_a) = make_workspace(t.path(), "a");
+    let (_, repo_b) = make_workspace(t.path(), "b");
+    bake_say_hi(&gait_dir);
+    // Both sessions are served by the one gait dir the process was started with.
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
     let (channel, server) = gait_acp::build_agent(map).into_channel_and_future();
     tokio::spawn(server);
 

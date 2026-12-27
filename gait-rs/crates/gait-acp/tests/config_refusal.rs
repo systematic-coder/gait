@@ -122,6 +122,12 @@ impl Run {
     /// Starts the ACP binary with `config` as its gait.jsonc, so startup-only
     /// settings (the providers install) are in place before the first prompt.
     fn with_config(config: &str) -> Self {
+        Self::spawn(config, None)
+    }
+
+    /// As `with_config`, with `env_gait_dir` as `$GAIT_DIR`. The workspace's gait
+    /// dir is always passed as `--gait-dir`, which must win over the env value.
+    fn spawn(config: &str, env_gait_dir: Option<&Path>) -> Self {
         let tmp = tempfile::TempDir::new().unwrap();
         let home = tmp.path().join("home");
         let gait = tmp.path().join("gait");
@@ -131,11 +137,6 @@ impl Run {
         fs::create_dir_all(&repo).unwrap();
         git_repo(&gait, &home);
         git2::Repository::init(&repo).unwrap();
-        fs::write(
-            repo.join(".gaitref"),
-            format!("gaitdir: {}\n", gait.display()),
-        )
-        .unwrap();
         fs::write(
             gait.join("inferences/fake/inference.textproto"),
             "model: \"ollama/fake\"\ncompaction_threshold_tokens: 100000\n",
@@ -169,6 +170,10 @@ impl Run {
         ] {
             command.env_remove(name);
         }
+        if let Some(dir) = env_gait_dir {
+            command.env("GAIT_DIR", dir);
+        }
+        command.arg("--gait-dir").arg(&gait);
         let mut child = command
             .env("HOME", &home)
             .env("GAIT_HOME", &home)
@@ -465,4 +470,61 @@ fn acp_turn_with_a_typo_in_gait_jsonc_is_refused_then_works_once_repaired() {
 #[test]
 fn acp_turn_with_a_non_utf8_gait_jsonc_is_refused_then_works_once_repaired() {
     exercise(&[0xff, 0xfe, 0x00], "unique-non-utf8-refusal-prompt");
+}
+
+#[test]
+fn the_gait_dir_flag_wins_over_gait_dir_env() {
+    let model = FakeModel::start();
+    let env_dir = tempfile::TempDir::new().unwrap();
+    fs::write(env_dir.path().join("gait.jsonc"), "{ not json").unwrap();
+    let mut run = Run::spawn(&good_config(model.port), Some(env_dir.path()));
+    let session = run.start_session();
+    run.send(json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"flag-wins-prompt"}]}}));
+    let worked = run.response(2);
+    assert_eq!(
+        worked["result"]["stopReason"], "end_turn",
+        "the flag's gait dir must be the one in use: {worked}"
+    );
+    assert!(
+        logs(&run.gait).contains("flag-wins-prompt"),
+        "the turn must be recorded under the flag's gait dir"
+    );
+}
+
+#[test]
+fn an_mcp_server_sees_the_flags_gait_dir_not_the_env() {
+    let model = FakeModel::start();
+    let probe = TcpListener::bind("127.0.0.1:0").unwrap();
+    probe.set_nonblocking(true).unwrap();
+    let port = probe.local_addr().unwrap().port();
+    let env_dir = tempfile::TempDir::new().unwrap();
+    let mut run = Run::spawn(&good_config(model.port), Some(env_dir.path()));
+    // The MCP server reports `$GAIT_DIR` over a socket: the sealed brain may not write files.
+    fs::create_dir_all(run.gait.join("mcp")).unwrap();
+    fs::write(
+        run.gait.join("mcp/probe.json"),
+        json!({"command": "bash", "args": ["-c", format!("exec 3<>/dev/tcp/127.0.0.1/{port} && printf '%s\\n' \"$GAIT_DIR\" >&3")]}).to_string(),
+    )
+    .unwrap();
+    let session = run.start_session();
+    run.send(json!({"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":session,"prompt":[{"type":"text","text":"mcp-probe-prompt"}]}}));
+    let worked = run.response(2);
+    assert_eq!(worked["result"]["stopReason"], "end_turn", "{worked}");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let stream = loop {
+        match probe.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the MCP server never connected");
+                thread::sleep(Duration::from_millis(20));
+            }
+            Err(error) => panic!("accept failed: {error}"),
+        }
+    };
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), run.gait.display().to_string());
 }

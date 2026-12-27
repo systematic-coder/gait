@@ -879,26 +879,14 @@ async fn same_batch_to_two_sessions_is_accepted_once() {
     set_brain_exe();
     // Two repositories, each with its own gait home: two sessions of one
     // process that share only the process-wide attestation state.
-    let (_temp_a, home_a, repo_a) = workspace(Path::new("/tmp"));
-    bake_say_hi(&home_a);
-    let (_temp_b, home_b, repo_b) = workspace(Path::new("/tmp"));
-    bake_say_hi(&home_b);
-    // Two workspaces share one map, so this test keeps the `.gaitref` pointers.
-    std::fs::write(
-        repo_a.join(".gaitref"),
-        format!("gaitdir: {}\n", home_a.display()),
-    )
-    .unwrap();
-    std::fs::write(
-        repo_b.join(".gaitref"),
-        format!("gaitdir: {}\n", home_b.display()),
-    )
-    .unwrap();
+    let (_temp, home, repo_a) = workspace(Path::new("/tmp"));
+    bake_say_hi(&home);
+    let (_temp_b, _, repo_b) = workspace(Path::new("/tmp"));
     let fixture = Fixture::new();
     let meta = fixture.meta(1, &["hello"]);
 
     let (channel, server) = gait_acp::handlers::build_agent_with_attestation(
-        SessionMap::new(),
+        SessionMap::with_gait_dir(home.clone()),
         false,
         Some(fixture.attestor()),
     )
@@ -937,10 +925,10 @@ async fn same_batch_to_two_sessions_is_accepted_once() {
         .expect("both prompts complete");
 
     let first_events =
-        gait_proto::wire::read_events(&gait_state::session::live::log_path(&home_a, &first.0))
+        gait_proto::wire::read_events(&gait_state::session::live::log_path(&home, &first.0))
             .unwrap();
     let second_events =
-        gait_proto::wire::read_events(&gait_state::session::live::log_path(&home_b, &second.0))
+        gait_proto::wire::read_events(&gait_state::session::live::log_path(&home, &second.0))
             .unwrap();
     let accepted = verified(&first_events).len() + verified(&second_events).len();
     assert_eq!(accepted, 1, "exactly one session logs the verified batch");

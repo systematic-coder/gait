@@ -102,7 +102,9 @@ pub fn run() {
         Some(signal::Body::BrainInit(init)) => Some(init),
         _ => None,
     }); // consume BrainInit so the spine's write completes
-    let pid_tmp = dir.join("mock_pid.tmp");
+        // One temp name per process: two brains may share a gait dir (two sessions
+        // of one process), and a shared temp name lets one publish the other's file.
+    let pid_tmp = dir.join(format!("mock_pid.{}.tmp", std::process::id()));
     std::fs::write(&pid_tmp, std::process::id().to_string())
         .expect("mock_brain: could not write pid");
     std::fs::rename(pid_tmp, dir.join("mock_pid")).expect("mock_brain: could not publish pid");

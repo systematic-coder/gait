@@ -236,9 +236,9 @@ pub fn build_agent_with_attestation(
                     );
                     let recorded = span.clone();
                     tracing::Instrument::instrument(async move {
-                        let gait_dir = match map.gait_dir_for_cwd(&req.cwd) {
+                        let gait_dir = match map.gait_dir() {
                             Ok(dir) => dir,
-                            Err(e) => return responder.respond_with_error(error::acp_error(&anyhow::anyhow!(e), error::NEW_SESSION)),
+                            Err(e) => return responder.respond_with_error(error::acp_error(&e, error::NEW_SESSION)),
                         };
                         let session_id = gait_core::session::new_session_id();
                         recorded.record("acp_session_id", tracing::field::display(&session_id));

@@ -91,11 +91,6 @@ async fn a_dropped_turn_takes_its_brain_with_it() {
     let repo = t.path().join("repo");
     std::fs::create_dir_all(&repo).unwrap();
     init_git_repo(&repo);
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     std::fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
     std::fs::write(
         gait_dir.join("inferences/mock/inference.textproto"),

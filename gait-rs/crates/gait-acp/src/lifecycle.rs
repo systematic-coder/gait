@@ -33,7 +33,7 @@ fn persisted_session_for_cwd(map: &SessionMap, id: &str, cwd: &Path) -> anyhow::
     if !cwd.is_absolute() {
         return Err(invalid("session cwd must be absolute".to_string()));
     }
-    let gait_dir = map.gait_dir_for_cwd(cwd)?;
+    let gait_dir = map.gait_dir()?;
     let ps = gait_ops::session::ps(&gait_dir)?;
     if !ps.rows.iter().any(|row| row.session_id == id) {
         return Err(invalid(format!("unknown active session: {id}")));
@@ -193,23 +193,25 @@ pub fn resume_session(
     responder.respond(ResumeSessionResponse::new().modes(Some(restored_modes(&gait_dir, &events))))
 }
 
-/// Locate the gait-dir a bare session id belongs to (design §4):
+/// Locate the gait-dir a bare session id belongs to:
 /// 1. `map.resolve(id)` — minted this connection.
-/// 2. Otherwise scan `map.known_gait_dirs()` for the first dir whose `ps`
-///    lists the id (a persisted session this connection didn't mint).
+/// 2. Otherwise the map's gait dir, if its `ps` lists the id (a persisted
+///    session this connection didn't mint).
 /// 3. `None` — unknown session.
 pub fn gait_dir_for_session(map: &SessionMap, id: &str) -> Option<PathBuf> {
     if let Some((gait_dir, _codebase)) = map.resolve(id) {
         return Some(gait_dir);
     }
-    for gd in map.known_gait_dirs() {
-        if let Ok(ps) = gait_ops::session::ps(&gd)
-            && ps.rows.iter().any(|r| r.session_id == id)
-        {
-            return Some(gd);
-        }
-    }
-    None
+    let Ok(gait_dir) = map.gait_dir() else {
+        return None;
+    };
+    let Ok(ps) = gait_ops::session::ps(&gait_dir) else {
+        return None;
+    };
+    ps.rows
+        .iter()
+        .any(|r| r.session_id == id)
+        .then_some(gait_dir)
 }
 
 /// `session/list` — enumerate persisted `.active/<id>` sessions across the
@@ -219,25 +221,20 @@ pub fn list_sessions(
     req: ListSessionsRequest,
     responder: Responder<ListSessionsResponse>,
 ) -> Result<(), agent_client_protocol::Error> {
-    let gait_dirs: Vec<PathBuf> = match &req.cwd {
-        Some(cwd) => match map.gait_dir_for_cwd(cwd) {
-            Ok(dir) => vec![dir],
-            // A cwd with no linked gait-dir is not an error: it has no sessions.
-            Err(_) => return responder.respond(ListSessionsResponse::new(vec![])),
-        },
-        None => map.known_gait_dirs(),
+    let gait_dir = match map.gait_dir() {
+        Ok(dir) => dir,
+        Err(error) => {
+            return responder.respond_with_error(error::acp_error(&error, error::LIST_SESSIONS));
+        }
     };
 
     let mut infos = Vec::new();
-    for gd in gait_dirs {
-        let Ok(ps) = gait_ops::session::ps(&gd) else {
-            continue;
-        };
+    if let Ok(ps) = gait_ops::session::ps(&gait_dir) {
         for row in ps.rows {
             if map.is_closing(&row.session_id) {
                 continue;
             }
-            let meta = gait_state::session::read_session_meta(&gd, &row.session_id);
+            let meta = gait_state::session::read_session_meta(&gait_dir, &row.session_id);
             let Some(cwd) = meta.ok().and_then(|m| m.codebase_path) else {
                 continue;
             };
@@ -395,10 +392,9 @@ mod tests {
     }
 
     #[test]
-    fn gait_dir_for_session_scans_known_gait_dirs_when_unminted() {
+    fn gait_dir_for_session_scans_the_gait_dir_when_unminted() {
         // The session was minted by a different connection: not in `map`, but
-        // its gait-dir was touched by *this* connection (another session on
-        // the same workspace), and `ps` lists it there.
+        // the map's gait dir is where `ps` lists it.
         let t = tempfile::TempDir::new().unwrap();
         let repo = git2::Repository::init(t.path()).unwrap();
         let mut cfg = repo.config().unwrap();
@@ -418,13 +414,7 @@ mod tests {
         std::fs::create_dir_all(log_path.parent().unwrap()).unwrap();
         std::fs::write(&log_path, "").unwrap();
 
-        let map = SessionMap::new();
-        // A different session, same gait-dir, minted by this connection.
-        map.insert(
-            t.path().to_path_buf(),
-            "sess-1".into(),
-            t.path().to_path_buf(),
-        );
+        let map = SessionMap::with_gait_dir(t.path().to_path_buf());
         assert_eq!(
             gait_dir_for_session(&map, "sess-2"),
             Some(t.path().to_path_buf())

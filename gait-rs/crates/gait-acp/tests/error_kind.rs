@@ -127,11 +127,6 @@ fn prompt_error(model: &str, config: Value) -> Value {
     }
     git_repo(&gait_dir, &home);
     git_repo(&repo, &home);
-    fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
     fs::create_dir_all(gait_dir.join("inferences/t")).unwrap();
     fs::write(
         gait_dir.join("inferences/t/inference.textproto"),
@@ -168,6 +163,7 @@ fn prompt_error(model: &str, config: Value) -> Value {
     ] {
         command.env_remove(name);
     }
+    command.arg("--gait-dir").arg(&gait_dir);
     let mut child = Agent(
         command
             .env("HOME", &home)

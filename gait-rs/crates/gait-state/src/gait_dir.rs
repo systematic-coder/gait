@@ -22,6 +22,9 @@ pub enum GaitDirError {
     #[error("{0}")]
     #[coded(code = "home_unavailable", class = Infrastructure)]
     HomeUnavailable(String),
+    #[error("no gait dir: pass --gait-dir <dir> or set GAIT_DIR")]
+    #[coded(code = "not_set", class = Logical)]
+    NotSet,
 }
 
 /// `gait_dir` against the working directory, as the sandbox deny list must hold
@@ -34,6 +37,23 @@ pub fn absolute(gait_dir: &Path) -> PathBuf {
     };
     // Fails only when the working directory is gone, and then so does any access.
     std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())
+}
+
+/// The explicit gait dir: the `--gait-dir` flag, else `$GAIT_DIR`. An empty
+/// value in either counts as absent. `None` when neither is set.
+pub fn from_flag_or_env(flag: Option<PathBuf>) -> Option<PathBuf> {
+    from_flag_or_env_with(&NativePlatform, flag)
+}
+
+pub fn from_flag_or_env_with(platform: &dyn Platform, flag: Option<PathBuf>) -> Option<PathBuf> {
+    flag.filter(|dir| !dir.as_os_str().is_empty())
+        .or_else(|| {
+            platform
+                .env("GAIT_DIR")
+                .filter(|value| !value.is_empty())
+                .map(PathBuf::from)
+        })
+        .map(|dir| absolute(&dir))
 }
 
 pub fn resolve(explicit: Option<PathBuf>, start: &Path) -> anyhow::Result<PathBuf> {

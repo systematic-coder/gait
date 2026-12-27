@@ -62,25 +62,6 @@ async fn drive_session_new(
 }
 
 #[tokio::test]
-async fn session_new_in_gait_workspace_returns_session_id_and_records_it() {
-    // A repo dir with a `.gaitref` pointer file naming an out-of-tree gait-dir.
-    let t = tempfile::TempDir::new().unwrap();
-    let gait_dir = t.path().join("home");
-    std::fs::create_dir_all(&gait_dir).unwrap();
-    let repo = t.path().join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    std::fs::write(
-        repo.join(".gaitref"),
-        format!("gaitdir: {}\n", gait_dir.display()),
-    )
-    .unwrap();
-
-    let (session_id, map) = drive_session_new(&repo).await.expect("ok");
-    assert!(!session_id.is_empty());
-    assert!(map.contains(&gait_dir, &session_id));
-}
-
-#[tokio::test]
 async fn session_new_uses_the_gait_dir_the_map_holds() {
     let t = tempfile::TempDir::new().unwrap();
     let gait_dir = t.path().join("gait");
@@ -107,7 +88,7 @@ async fn session_new_uses_the_gait_dir_the_map_holds() {
 
 #[tokio::test]
 async fn session_new_without_gait_dir_errors_not_panics() {
-    let t = tempfile::TempDir::new().unwrap(); // no `.gaitref`/`.gait/` anywhere above
+    let t = tempfile::TempDir::new().unwrap();
 
     // Drive both requests over the SAME connection: the point of this test is
     // that a bad session/new must not drop the stdio connection.
@@ -130,21 +111,52 @@ async fn session_new_without_gait_dir_errors_not_panics() {
         .await
         .expect("connection must stay alive");
 
-    assert!(
-        session_result.is_err(),
-        "a cwd with no gait-dir must return a JSON-RPC error"
-    );
+    let err = session_result.expect_err("no gait dir must return a JSON-RPC error");
+    let data = err.data.expect("error data");
+    assert_eq!(data["code"], "gait.state.gait_dir.not_set");
     assert!(init_resp.auth_methods.is_empty());
 }
 
 #[tokio::test]
-async fn new_session_outside_workspace_is_coded_not_found() {
+async fn a_gaitref_in_the_session_cwd_is_ignored() {
+    let t = tempfile::TempDir::new().unwrap();
+    let gait_dir = t.path().join("a");
+    let named = t.path().join("b");
+    std::fs::create_dir_all(&gait_dir).unwrap();
+    std::fs::create_dir_all(&named).unwrap();
+    let repo = t.path().join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    std::fs::write(
+        repo.join(".gaitref"),
+        format!("gaitdir: {}\n", named.display()),
+    )
+    .unwrap();
+
+    let map = SessionMap::with_gait_dir(gait_dir.clone());
+    let (channel, server_future) = gait_acp::build_agent(map.clone()).into_channel_and_future();
+    tokio::spawn(server_future);
+    let session_id = Client
+        .connect_with(channel, async |cx| {
+            let resp = cx
+                .send_request(NewSessionRequest::new(repo.clone()))
+                .block_task()
+                .await?;
+            Ok(resp.session_id.to_string())
+        })
+        .await
+        .expect("session/new should succeed");
+    assert!(map.contains(&gait_dir, &session_id));
+    assert!(!map.contains(&named, &session_id));
+}
+
+#[tokio::test]
+async fn new_session_outside_workspace_is_coded_not_set() {
     let t = tempfile::TempDir::new().unwrap();
     let Err(err) = drive_session_new(t.path()).await else {
-        panic!("a cwd with no gait-dir must fail");
+        panic!("a session with no gait dir must fail");
     };
     let data = err.data.expect("error data");
-    assert_eq!(data["code"], "gait.state.gait_dir.not_found");
+    assert_eq!(data["code"], "gait.state.gait_dir.not_set");
     assert_eq!(data["class"], "logical");
 }
 

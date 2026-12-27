@@ -14,9 +14,10 @@
 //! (e.g. by `structmuxd`). A trusted deliverer is named by its PRINCIPAL id;
 //! the delivery proves the deliverer's device through its root-to-device
 //! delegation. The delivery replay and dedupe state live under the state dir
-//! (default `$GAIT_DIR`). The agent identity comes from `GAIT_IDENTITY_DIR`, read
-//! by `IdentityContext`. Unrecognized argv is left alone (no clap dependency
-//! here today), except the removed flags, which are refused.
+//! (default: the gait dir, from `--gait-dir` or `$GAIT_DIR`). The agent identity
+//! comes from `GAIT_IDENTITY_DIR`, read by `IdentityContext`. Unrecognized argv
+//! is left alone (no clap dependency here today), except the removed flags,
+//! which are refused.
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -41,6 +42,9 @@ enum ConfigError {
     #[error("--state-dir needs a directory path")]
     #[coded(code = "state_dir_missing", class = Logical)]
     StateDirMissing,
+    #[error("--gait-dir needs a directory path")]
+    #[coded(code = "gait_dir_missing", class = Logical)]
+    GaitDirMissing,
     #[error("--send-command needs --send-audience p256:<hex> (the deliverer a send goes to)")]
     #[coded(code = "send_needs_audience", class = Logical)]
     SendNeedsAudience,
@@ -64,7 +68,9 @@ enum ConfigError {
     )]
     #[coded(code = "attestation_needs_identity", class = Logical)]
     AttestationNeedsIdentity,
-    #[error("--require-attestation needs a state directory: pass --state-dir or set GAIT_DIR")]
+    #[error(
+        "--require-attestation needs a state directory: pass --state-dir or --gait-dir, or set GAIT_DIR"
+    )]
     #[coded(code = "attestation_needs_state_dir", class = Logical)]
     AttestationNeedsStateDir,
 }
@@ -75,6 +81,7 @@ struct AttestationFlags {
     require_attestation: bool,
     trusted_deliverers: Vec<PrincipalId>,
     state_dir: Option<PathBuf>,
+    gait_dir: Option<PathBuf>,
     reply_instructions: Option<String>,
     send_command: Option<String>,
     send_args: Vec<String>,
@@ -104,6 +111,13 @@ fn parse_attestation_flags(argv: &[String]) -> anyhow::Result<AttestationFlags> 
                     return Err(coded_error::into_anyhow(ConfigError::StateDirMissing));
                 };
                 flags.state_dir = Some(PathBuf::from(value));
+                i += 1;
+            }
+            "--gait-dir" => {
+                let Some(value) = argv.get(i + 1) else {
+                    return Err(coded_error::into_anyhow(ConfigError::GaitDirMissing));
+                };
+                flags.gait_dir = Some(PathBuf::from(value));
                 i += 1;
             }
             flag @ ("--send-command" | "--send-arg" | "--send-audience") => {
@@ -180,10 +194,18 @@ fn main() -> std::process::ExitCode {
             }
         }
     };
-    let state_dir = flags
-        .state_dir
-        .clone()
-        .or_else(|| std::env::var_os("GAIT_DIR").map(PathBuf::from));
+    // The top process resolves the gait dir once, from `--gait-dir` else
+    // `$GAIT_DIR`, and exports it so every child inherits this directory.
+    let gait_dir = if is_role {
+        None
+    } else {
+        gait_state::gait_dir::from_flag_or_env(flags.gait_dir.clone())
+    };
+    if let Some(dir) = &gait_dir {
+        // SAFETY: still single-threaded; set before any runtime or child exists.
+        unsafe { std::env::set_var("GAIT_DIR", dir) };
+    }
+    let state_dir = flags.state_dir.clone().or_else(|| gait_dir.clone());
     // The identity and process verifier are installed BEFORE role dispatch: a
     // turn spawns `current_exe() __brain`, and the brain folds signed events.
     let loaded = match (is_role, state_dir.as_deref()) {
@@ -254,9 +276,9 @@ fn main() -> std::process::ExitCode {
     // Every Strict startup point installs the user providers from gait.jsonc
     // and a bad entry is fatal: the ACP process must not run with providers
     // its config did not sanction.
-    if let Some(state_dir) = state_dir.as_deref() {
+    if let Some(gait_dir) = gait_dir.as_deref() {
         match gait_core::config::load_config_with(
-            state_dir,
+            gait_dir,
             gait_core::config::ConfigLoadPolicy::Strict,
         ) {
             Ok(cfg) => {
@@ -298,7 +320,7 @@ fn main() -> std::process::ExitCode {
             gait_acp::renew::spawn(ctx, verifier);
         }
         let result = tokio::select! {
-            result = gait_acp::run_with_attestation(require_attestation, attestor) => result,
+            result = gait_acp::run_with_attestation(require_attestation, attestor, gait_dir) => result,
             _ = async {
                 let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).expect("SIGTERM handler");
                 let mut interrupt = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).expect("SIGINT handler");
@@ -408,6 +430,10 @@ mod tests {
         assert_eq!(flags.state_dir, Some(PathBuf::from("/var/gait")));
         let error = parse_attestation_flags(&["--state-dir".into()]).unwrap_err();
         assert_eq!(code(&error), "gait.acp.config.state_dir_missing");
+        let flags = parse_attestation_flags(&["--gait-dir".into(), "/var/g".into()]).unwrap();
+        assert_eq!(flags.gait_dir, Some(PathBuf::from("/var/g")));
+        let error = parse_attestation_flags(&["--gait-dir".into()]).unwrap_err();
+        assert_eq!(code(&error), "gait.acp.config.gait_dir_missing");
     }
 
     #[test]

@@ -23,7 +23,7 @@ pub use session_map::SessionMap;
 
 /// Serve the gait-acp agent over real stdio. This is the binary's entry point.
 pub async fn run() -> anyhow::Result<()> {
-    run_with_attestation(false, None).await
+    run_with_attestation(false, None, None).await
 }
 
 /// Like [`run`], but with the attestation-verification policy for
@@ -32,11 +32,17 @@ pub async fn run() -> anyhow::Result<()> {
 /// however this process was launched (e.g. `multimatrix-bridge` passing
 /// `--require-attestation`), never by a runtime `_meta` claim. `attestor` is
 /// built once at process start from the agent identity and the trusted keys.
+/// `gait_dir` is the process's `--gait-dir` / `$GAIT_DIR`: every session lives
+/// there, and a session's cwd is never searched for a workspace.
 pub async fn run_with_attestation(
     require_attestation: bool,
     attestor: Option<std::sync::Arc<attestation::Attestor>>,
+    gait_dir: Option<std::path::PathBuf>,
 ) -> anyhow::Result<()> {
-    let map = SessionMap::new();
+    let map = match gait_dir {
+        Some(dir) => SessionMap::with_gait_dir(dir),
+        None => SessionMap::new(),
+    };
     // Settle stop and deferred close/delete threads even if this future is dropped.
     let _settle = map.settle_on_drop();
     let connection =

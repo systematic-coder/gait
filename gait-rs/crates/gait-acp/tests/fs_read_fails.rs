@@ -120,11 +120,6 @@ impl Run {
         git_repo(&gait_dir, &home);
         git_repo(&repo, &home);
         fs::write(repo.join("a.txt"), "local\n").unwrap();
-        fs::write(
-            repo.join(".gaitref"),
-            format!("gaitdir: {}\n", gait_dir.display()),
-        )
-        .unwrap();
         fs::create_dir_all(gait_dir.join("inferences/mock")).unwrap();
         fs::write(
             gait_dir.join("inferences/mock/inference.textproto"),
@@ -181,6 +176,7 @@ impl Run {
         ] {
             command.env_remove(name);
         }
+        command.arg("--gait-dir").arg(&gait_dir);
         let child = command
             .env("HOME", &home)
             .env("GAIT_HOME", &home)

@@ -60,6 +60,7 @@ fn gait_acp_binary_executes_run_tool_read_in_subprocess() {
 
     let exe = env!("CARGO_BIN_EXE_gait-acp");
     let mut child = Command::new(exe)
+        .env_remove("GAIT_DIR")
         .args([
             "__run-tool",
             "--gait-dir",
