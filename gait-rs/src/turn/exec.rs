@@ -114,8 +114,6 @@ pub(super) async fn execute_capability_raw(
                         &sd.tool_name,
                         &sd.resource,
                         &sd.dimension,
-                        &sd.matched_signature,
-                        sd.hint.clone(),
                     ))?;
                 }
                 (value, sandbox_denied_item)

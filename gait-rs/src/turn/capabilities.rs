@@ -595,8 +595,6 @@ mod tests {
                         tool_name: "touch".into(),
                         resource: "/etc/shadow".into(),
                         dimension: "write".into(),
-                        matched_signature: "EACCES".into(),
-                        hint: Some("add a shell_whitelist pattern".into()),
                         matched_deny_pattern: None,
                     }),
                 })),

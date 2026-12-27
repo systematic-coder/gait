@@ -621,16 +621,11 @@ message SandboxDenied {
   string tool_name         = 1;  // the tool whose call was denied
   string resource          = 2;  // command or path that hit the wall
   string dimension         = 3;  // "read" | "write" | "network"
-  string matched_signature = 4;  // the output substring that triggered
-                                  // detection, e.g. "CERTIFICATE_VERIFY_FAILED"
-  optional string hint     = 5;  // coaching text (e.g. names a shell_whitelist
-                                  // pattern that would have matched, or points
-                                  // at the shell tool's cwd param)
+  reserved 4, 5;
+  reserved "matched_signature", "hint";
   // The deny path that matched, when gait's own
   // path-vs-pattern comparison confirms this was a policy-driven denial
   // rather than a plain scope-too-narrow one. Absent when unclassified
-  // (e.g. shell denials where no candidate path could be extracted from
-  // error text — see hand.rs classification logic in Task 9).
   optional string matched_deny_pattern = 6;
 }
 

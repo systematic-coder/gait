@@ -433,8 +433,6 @@ async fn hand_body(config: HandConfig) -> HandEnd {
             tool_name: config.tool.clone(),
             resource: d.target.to_string_lossy().into_owned(),
             dimension: d.dimension.to_string(),
-            matched_signature: String::new(),
-            hint: None,
             matched_deny_pattern: Some(d.pattern.clone()),
         })
     } else {
