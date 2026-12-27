@@ -98,7 +98,6 @@ impl Fixture {
             args: Some(serde_json::from_value(args).unwrap()),
             requested: Some(self.scope()),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: mode as i32,
             output_presentation: OutputPresentation::ModelPreview as i32,
         };

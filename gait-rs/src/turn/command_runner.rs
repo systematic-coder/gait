@@ -66,7 +66,6 @@ impl CommandRunner for RelayCommandRunner {
                 args: Some(args),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: OutputCaptureMode::Returned as i32,
                 output_presentation: OutputPresentation::ModelPreview as i32,
             })),
@@ -182,7 +181,6 @@ mod tests {
                 impulse.output_presentation,
                 gait_proto::gait::sandbox::v1::OutputPresentation::ModelPreview as i32
             );
-            assert!(impulse.shell_whitelist_patterns.is_empty());
             let canned = gait_proto::gait::sandbox::v1::Signal {
                 corr_id: sig.corr_id,
                 body: Some(signal::Body::Feedback(Feedback {

@@ -81,7 +81,6 @@ fn run_tool_executes_read_in_subprocess() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };
@@ -137,7 +136,6 @@ fn returned_tool_rejects_a_supplied_spool_target() {
         args: Some(serde_json::from_value(serde_json::json!({"file_path": "hello.txt"})).unwrap()),
         requested: None,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };
@@ -212,7 +210,6 @@ fn run_tool_command_returns_exit_code_and_output() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };
@@ -286,7 +283,6 @@ fn run_tool_command_refuses_variables() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };
@@ -362,7 +358,6 @@ fn run_tool_hook_drops_env_that_is_not_listed() {
                 write_deny: None,
             }),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Returned as i32,
             output_presentation: OutputPresentation::Unspecified as i32,
         };
@@ -481,7 +476,6 @@ fn run_tool_hook_ignores_a_cwd_that_is_not_the_codebase() {
                 write_deny: None,
             }),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Returned as i32,
             output_presentation: OutputPresentation::Unspecified as i32,
         };
@@ -563,7 +557,6 @@ fn shell_output_and_tmpdir_survive_the_hand_subprocess() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Spool as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };
@@ -639,7 +632,6 @@ fn the_hand_accepts_the_cascade_group_flag_the_spine_passes_it() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };

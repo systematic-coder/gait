@@ -228,7 +228,6 @@ fn impulse_round_trips_via_binary_prost() {
         args: None,
         requested: None,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: crate::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
         output_presentation: crate::gait::sandbox::v1::OutputPresentation::Unspecified as i32,
     };
@@ -400,7 +399,6 @@ fn impulse_prefetch_and_feedback_final_content_roundtrip() {
             path: "/ws/a.rs".into(),
             content: Some("buf".into()),
         }),
-        shell_whitelist_patterns: vec![],
         output_capture_mode: crate::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
         output_presentation: crate::gait::sandbox::v1::OutputPresentation::Unspecified as i32,
     };

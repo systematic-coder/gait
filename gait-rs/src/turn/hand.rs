@@ -1273,7 +1273,6 @@ mod tests {
             args: Some(args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -1309,7 +1308,6 @@ mod tests {
             args: Some(args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -1341,7 +1339,6 @@ mod tests {
             args: Some(args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Spool as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -1419,7 +1416,6 @@ mod tests {
                 args: Some(args),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned
                     as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
@@ -1465,7 +1461,6 @@ mod tests {
             args: None,
             requested: Some(malicious_scope),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -2020,7 +2015,6 @@ mod tests {
                 path: "/ws/a.rs".into(),
                 content: Some("buf".into()),
             }),
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,

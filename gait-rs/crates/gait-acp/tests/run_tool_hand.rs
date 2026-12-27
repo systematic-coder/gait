@@ -53,7 +53,6 @@ fn gait_acp_binary_executes_run_tool_read_in_subprocess() {
             write_deny: None,
         }),
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Returned as i32,
         output_presentation: OutputPresentation::Unspecified as i32,
     };

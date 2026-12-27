@@ -641,22 +641,11 @@ pub async fn run_tool_as_spine(
         None
     };
 
-    let shell_whitelist_patterns = if shell_like && impulse.tool != HOOK_TOOL {
-        sandbox_cfg
-            .shell_whitelist
-            .iter()
-            .map(|e| e.pattern.clone())
-            .collect()
-    } else {
-        vec![]
-    };
-
     let impulse_with_scope = Impulse {
         tool: impulse.tool.clone(),
         args: impulse.args,
         requested: Some(requested),
         prefetch,
-        shell_whitelist_patterns,
         output_capture_mode: impulse.output_capture_mode,
         // The hand never finalizes output — it just runs the tool and returns
         // the raw Feedback. Presentation only matters afterward, spine-side.
@@ -1607,7 +1596,6 @@ mod tests {
             args: Some(s),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Spool as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -1831,7 +1819,6 @@ mod tests {
             args: Some(s),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -1931,7 +1918,6 @@ mod tests {
                 args: Some(s),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,
@@ -2150,7 +2136,6 @@ mod tests {
             args: Some(s),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -2218,7 +2203,6 @@ mod tests {
             args: Some(args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
             output_presentation: 0,
         };
@@ -2289,7 +2273,6 @@ mod tests {
                 args: Some(s),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,
@@ -2418,7 +2401,6 @@ mod tests {
                 args: Some(s),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,
@@ -2700,7 +2682,6 @@ mod tests {
             args: Some(serde_json::from_value(args).unwrap()),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Spool as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -2855,10 +2836,6 @@ mod tests {
             assert_eq!(comparable(&detached), comparable(&hand), "{case}");
             assert_eq!(request.seal, flag("--seal"), "{case}");
             assert_eq!(request.unix_connect, flag("--unix-connect"), "{case}");
-            assert_eq!(
-                detached.shell_whitelist_patterns, hand.shell_whitelist_patterns,
-                "{case}"
-            );
             let tmpdir = request.tmpdir.to_string_lossy().into_owned();
             let scope = detached.requested.unwrap();
             assert!(scope.readable.contains(&tmpdir), "{case}: {scope:?}");
@@ -2927,7 +2904,6 @@ mod tests {
                 ),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,
@@ -2957,7 +2933,6 @@ mod tests {
                         .as_slice(),
                 )
                 .unwrap();
-                assert_eq!(hand.shell_whitelist_patterns, ["echo *"]);
                 let scope = hand.requested.unwrap();
                 assert!(
                     scope
@@ -2999,7 +2974,6 @@ mod tests {
             ),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -3028,7 +3002,6 @@ mod tests {
                 .as_slice(),
         )
         .unwrap();
-        assert!(hand.shell_whitelist_patterns.is_empty(), "{hand:?}");
         let scope = hand.requested.unwrap();
         assert!(
             !scope
@@ -3065,7 +3038,6 @@ mod tests {
                 ),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,
@@ -3138,7 +3110,6 @@ mod tests {
             ),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -3225,7 +3196,6 @@ mod tests {
                 ),
                 requested: None,
                 prefetch: None,
-                shell_whitelist_patterns: vec![],
                 output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
                 output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                     as i32,

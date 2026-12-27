@@ -128,7 +128,6 @@ impl Fixture {
             ),
             requested: Some(self.scope()),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Spool as i32,
             output_presentation: OutputPresentation::ModelPreview as i32,
         };

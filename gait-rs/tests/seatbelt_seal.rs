@@ -189,7 +189,6 @@ mod confined_read_tests {
                 write_allow_in_deny: Vec::new(),
             }),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Spool as i32,
             output_presentation: OutputPresentation::Unspecified as i32,
         }
@@ -262,7 +261,6 @@ mod confined_read_tests {
                 write_allow_in_deny: Vec::new(),
             }),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Returned as i32,
             output_presentation: OutputPresentation::Unspecified as i32,
         };

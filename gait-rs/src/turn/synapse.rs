@@ -205,7 +205,6 @@ impl Synapse for RelaySynapse {
                     args: Some(args_struct),
                     requested: None, // spine re-derives scope via bound_request
                     prefetch: None,  // no delegation from this code path
-                    shell_whitelist_patterns: vec![], // spine re-derives via sandbox_cfg
                     output_capture_mode: match tool.output_capture_mode() {
                         crate::types::OutputCaptureMode::Returned => {
                             gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32

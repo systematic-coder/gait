@@ -132,7 +132,6 @@ mod tests {
                 write_deny: None,
             }),
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: OutputCaptureMode::Spool as i32,
             output_presentation: OutputPresentation::Unspecified as i32,
         }

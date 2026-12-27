@@ -2587,7 +2587,6 @@ async fn session_shell_output_is_readable_after_the_hand_exits() {
             args: Some(shell_args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Spool as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -2659,7 +2658,6 @@ async fn session_shell_output_is_readable_after_the_hand_exits() {
             args: Some(read_args),
             requested: None,
             prefetch: None,
-            shell_whitelist_patterns: vec![],
             output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
             output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
                 as i32,
@@ -2739,7 +2737,6 @@ async fn delegated_read_serves_buffer_not_disk() {
         args: Some(s),
         requested: None,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Returned as i32,
         output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified as i32,
     };
@@ -2821,7 +2818,6 @@ async fn shell_command_matching_whitelist_carries_match_items_in_feedback() {
         args: Some(s),
         requested: None,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Spool as i32,
         output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified as i32,
     };
@@ -2903,7 +2899,6 @@ async fn shell_command_not_matching_whitelist_carries_no_match_items() {
         args: Some(s),
         requested: None,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: gait_proto::gait::sandbox::v1::OutputCaptureMode::Spool as i32,
         output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified as i32,
     };

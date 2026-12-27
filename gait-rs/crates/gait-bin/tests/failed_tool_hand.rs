@@ -51,7 +51,6 @@ fn run(
         args: Some(serde_json::from_value(args).unwrap()),
         requested,
         prefetch: None,
-        shell_whitelist_patterns: vec![],
         output_capture_mode: OutputCaptureMode::Spool as i32,
         output_presentation: presentation as i32,
     };

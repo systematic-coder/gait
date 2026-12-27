@@ -39,11 +39,7 @@ message Impulse {
   google.protobuf.Struct args = 2;
   Scope requested = 4;
   optional Prefetch prefetch = 5;
-  // Shell-only: the sandbox.shell_whitelist pattern strings in effect for
-  // this call, so the hand can build a coaching hint on a network denial
-  // without needing the full SandboxConfig (which it deliberately never
-  // sees). Empty for non-shell tools.
-  repeated string shell_whitelist_patterns = 6;
+  reserved 6;
   // Declared by the Tool implementation. The spine uses this to decide whether
   // the hand receives a writable spool target; the hand verifies the declaration
   // against its own locally constructed tool before execution.
