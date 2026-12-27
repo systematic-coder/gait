@@ -216,6 +216,10 @@ fn a_sealed_hand_cannot_reach_a_denied_socket() {
         !spooled.contains("DOCKER-OK"),
         "the sealed hand must not reach the denied socket: {spooled}"
     );
+    assert!(
+        spooled.contains("PermissionError"),
+        "the denied socket must fail with EACCES: {spooled}"
+    );
 }
 
 #[cfg(target_os = "linux")]
@@ -281,6 +285,10 @@ fn another_socket_in_another_directory_stays_reachable() {
     assert!(
         !spooled.contains("DOCKER-OK"),
         "the denied socket must stay denied: {spooled}"
+    );
+    assert!(
+        spooled.contains("PermissionError"),
+        "the denied socket must fail with EACCES: {spooled}"
     );
 }
 
