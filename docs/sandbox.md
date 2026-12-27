@@ -98,6 +98,12 @@ The Linux seal uses Landlock and has these limits:
 
 When a sealed `shell` command exits non-zero, its result ends with the limits it ran under (what it can write, what it can read, denied paths, network, and whether it can listen on local ports) and the note `The command failed. Gait can't tell whether the sandbox was the cause.`; detached commands, hooks and workflow command steps do not get this note. The log holds the same limits as fields of `SandboxApplied`, which `ToolResult.process.sandboxEventId` points at, and code mode scripts get them as `sandbox_limits` and `sandbox_note`; the values are what the kernel enforces, so they differ by platform.
 
+Log format changes for readers of the log (the proto fields, not the text above):
+- `ProcessResult` gained `optional string sandbox_event_id = 2`, set only on a failed sandboxed command.
+- `SandboxApplied` renamed `scope_paths` to `writable_paths` (field 2) and added `readable_paths` (7), `read_all` (8), `network` (9, `SandboxNetwork`), `listen` (10, `SandboxListen`) and `deny_ancestors_list_only` (11).
+- `SandboxDenied` reserved fields 4 and 5 (`matched_signature`, `hint`) and 6 and 7 (`config_key`, `config_value`). Its records come only from gait's own deny rules and file-tool scope checks.
+- `sandbox.proto` reserved `shell_whitelist_patterns` (6) and `denied` (3) from the sandbox feedback message.
+
 ## Permissions
 
 Permissions are orthogonal to the sandbox — they gate tool calls before the kernel ever sees them, based on the `<tool>:<cmd>` pattern. Three tiers:
