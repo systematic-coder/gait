@@ -94,6 +94,8 @@ The Linux seal uses Landlock and has these limits:
 - **`no_new_privs`.** Sealing sets it, so setuid helpers (such as `sudo`) stop working inside the sandbox.
 - **Ordering.** The hand seals before starting telemetry, so exporter threads are confined too; the seal must happen before any other thread exists.
 
+When a sealed `shell` command exits non-zero, its result ends with the limits it ran under (what it can write, what it can read, denied paths, network, and whether it can listen on local ports) and the note `The command failed. Gait can't tell whether the sandbox was the cause.`; detached commands, hooks and workflow command steps do not get this note. The log holds the same limits as fields of `SandboxApplied`, which `ToolResult.process.sandboxEventId` points at, and code mode scripts get them as `sandbox_limits` and `sandbox_note`; the values are what the kernel enforces, so they differ by platform.
+
 ## Permissions
 
 Permissions are orthogonal to the sandbox — they gate tool calls before the kernel ever sees them, based on the `<tool>:<cmd>` pattern. Three tiers:
