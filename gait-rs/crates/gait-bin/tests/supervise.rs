@@ -3,7 +3,8 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::net::TcpListener;
 use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -489,6 +490,11 @@ fn discarded_parent_closes_without_a_wake() {
 /// detached command that waits for `go` and then prints `finished`, then the
 /// step's own reply. `steps` follow the turn.
 fn run_step_workflow(gait: &Gait, steps: &str) -> Ran {
+    run_step_workflow_with(gait, steps, None)
+}
+
+/// [`run_step_workflow`], with `decoy` as the `GAIT_DIR` the run's process sees.
+fn run_step_workflow_with(gait: &Gait, steps: &str, decoy: Option<&Path>) -> Ran {
     // The step's shell runs in the codebase, and so does its detached command.
     std::fs::create_dir_all(gait.gait_dir.join("codebase")).unwrap();
     std::fs::create_dir_all(gait.gait_dir.join("workflows")).unwrap();
@@ -514,7 +520,15 @@ fn run_step_workflow(gait: &Gait, steps: &str) -> Ran {
          {steps}"
     );
     std::fs::write(gait.gait_dir.join("workflows").join("w.js"), script).unwrap();
-    gait.cli(&["workflow", "run", "w"])
+    let mut command = gait.command();
+    command
+        .arg("--gait-dir")
+        .arg(&gait.gait_dir)
+        .args(["workflow", "run", "w"]);
+    if let Some(decoy) = decoy {
+        command.env("GAIT_DIR", decoy);
+    }
+    ran(command)
 }
 
 /// The child's plan for [`run_step_workflow`]: the detached command, then text.
@@ -601,6 +615,110 @@ fn wake_model(gait: Gait, model: &FakeModel) -> String {
     assert_eq!(requests(model), 2, "one wake turn");
     let seen = model.requests.lock().unwrap();
     seen[1].model.clone()
+}
+
+#[test]
+fn a_wake_runs_in_its_parents_gait_dir_despite_the_env() {
+    let (gait, model) = Gait::with_parent();
+    let decoy = gait.tmp.path().join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+    let mut supervisor = gait
+        .command()
+        .env("GAIT_DIR", &decoy)
+        .arg("--gait-dir")
+        .arg(&gait.gait_dir)
+        .args(["-s", PARENT, "again"])
+        .spawn()
+        .unwrap();
+    supervisor.wait().unwrap();
+    // The supervisor is the process that spawns the wake: the decoy is in its
+    // environment too.
+    let request = Request::new("build", "r1", "echo done");
+    gait.write(&request);
+    let mut command = gait.command();
+    command.env("GAIT_DIR", &decoy);
+    let mut supervisor = gait.launch_from(command, request.id);
+    assert!(supervisor.finish().success());
+    assert_eq!(requests(&model), 3, "one more turn and one wake turn");
+    assert!(
+        std::fs::read_dir(&decoy).unwrap().next().is_none(),
+        "the decoy stays empty"
+    );
+}
+
+#[test]
+fn an_mcp_server_sees_the_flags_gait_dir_not_the_env() {
+    let (gait, _model) = Gait::with_parent();
+    // The stub writes the gait dir it sees to this socket: the sealed brain
+    // that starts it may not write files.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mcp = gait.gait_dir.join("mcp");
+    std::fs::create_dir_all(&mcp).unwrap();
+    let probe = serde_json::json!({
+        "command": "bash",
+        "args": [
+            "-c",
+            format!("exec 3<>/dev/tcp/127.0.0.1/{port} && printf '%s\\n' \"$GAIT_DIR\" >&3"),
+        ],
+    });
+    std::fs::write(mcp.join("probe.json"), probe.to_string()).unwrap();
+    let decoy = gait.tmp.path().join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+
+    let out = gait
+        .command()
+        .env("GAIT_DIR", &decoy)
+        .arg("--gait-dir")
+        .arg(&gait.gait_dir)
+        .args(["-s", PARENT, "again"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let deadline = Instant::now() + DEADLINE;
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                assert!(Instant::now() < deadline, "the MCP server never connected");
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(e) => panic!("accept: {e}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    let mut line = String::new();
+    BufReader::new(stream).read_line(&mut line).unwrap();
+    assert_eq!(line.trim_end(), gait.gait_dir.to_string_lossy());
+    assert!(
+        std::fs::read_dir(&decoy).unwrap().next().is_none(),
+        "the decoy stays empty"
+    );
+}
+
+#[test]
+fn a_workflow_step_gets_no_other_gait_dir() {
+    let plan = HashMap::from([
+        ((Role::Parent, 0), Reply::Text("ready")),
+        ((Role::Child, 0), Reply::Text("step-done")),
+    ]);
+    let (gait, _model) = Gait::with_parent_planned(plan, |_| {});
+    let decoy = gait.tmp.path().join("decoy");
+    std::fs::create_dir_all(&decoy).unwrap();
+    let seen = gait.gait_dir.join("codebase").join("seen.txt");
+    let steps = shell_step("printf '%s|%s' \"$GAIT_DIR\" \"$WORKSPACE\" > \"$CODEBASE/seen.txt\"");
+    let ran = run_step_workflow_with(&gait, &steps, Some(&decoy));
+    assert_eq!(ran.code, Some(0), "{} {}", ran.stdout, ran.stderr);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        format!("|{}", gait.gait_dir.display())
+    );
 }
 
 #[test]

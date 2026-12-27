@@ -244,6 +244,7 @@ impl Run {
             &[],
             None,
             true,
+            None,
         )
     }
 
@@ -265,6 +266,7 @@ impl Run {
             &[],
             Some(seed),
             true,
+            None,
         )
     }
 
@@ -285,6 +287,7 @@ impl Run {
             dirs,
             None,
             true,
+            None,
         )
     }
 
@@ -306,6 +309,24 @@ impl Run {
             &[],
             None,
             false,
+            None,
+        )
+    }
+
+    /// A run whose parent process also sees `decoy` as `GAIT_DIR` in its
+    /// environment, with `--gait-dir` naming the run's own gait dir.
+    pub(super) fn start_with_decoy(plan: HashMap<(Role, usize), Reply>, decoy: &Path) -> Self {
+        Self::construct_full(
+            &std::env::temp_dir(),
+            plan,
+            None,
+            &[],
+            None,
+            None,
+            &[],
+            None,
+            true,
+            Some(decoy),
         )
     }
 
@@ -347,6 +368,7 @@ impl Run {
             &[],
             None,
             true,
+            None,
         )
     }
 
@@ -360,6 +382,7 @@ impl Run {
         dirs: &[&str],
         seed: Option<&dyn Fn(&Path, &Path)>,
         auto_approve: bool,
+        decoy: Option<&Path>,
     ) -> Self {
         let tmp = tempfile::tempdir_in(base).unwrap();
         let home = tmp.path().join("home");
@@ -464,6 +487,9 @@ impl Run {
         let stdout = tmp.path().join("stdout");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_gait"));
         base(&mut cmd);
+        if let Some(decoy) = decoy {
+            cmd.env("GAIT_DIR", decoy);
+        }
         if let Some(brain_exe) = brain_exe {
             cmd.env("GAIT_BRAIN_EXE", brain_exe);
         }
@@ -814,6 +840,30 @@ pub(super) fn walk_logs(gd: &Path) -> Vec<String> {
         }
     }
     out
+}
+
+#[test]
+#[serial]
+fn a_subagent_runs_in_its_parents_gait_dir_despite_the_env() {
+    let mut p = HashMap::new();
+    p.insert((Role::Parent, 0), spawn("CHILD-TASK"));
+    p.insert((Role::Child, 0), Reply::Text("child-done"));
+    p.insert((Role::Parent, 1), Reply::Hold);
+    let decoy = tempfile::tempdir().unwrap();
+    let mut run = Run::start_with_decoy(p, decoy.path());
+    run.wait_held();
+    run.release();
+    assert_eq!(run.finish(), 0, "{}", context(&run));
+    let logs: Vec<_> = walk_logs(&run.gd);
+    assert!(
+        logs.iter().filter(|x| x.contains("turnResult")).count() >= 2,
+        "child session did not complete under the run's gait dir; logs: {logs:?}; {}",
+        context(&run)
+    );
+    assert!(
+        fs::read_dir(decoy.path()).unwrap().next().is_none(),
+        "the decoy stays empty"
+    );
 }
 
 #[test]
