@@ -142,7 +142,7 @@ pub struct TurnArgs {
     #[arg(long, action = ArgAction::Append)]
     pub deny: Vec<String>,
     /// Pre-grant sandbox path access (repeatable)
-    #[arg(long, action = ArgAction::Append)]
+    #[arg(long, action = ArgAction::Append, conflicts_with_all = ["interactive", "exec"])]
     pub unlock: Vec<String>,
     /// Cap agentic steps
     #[arg(long, short = 'n')]
@@ -387,5 +387,23 @@ mod tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod unlock_tests {
+    use super::TurnArgs;
+    use std::ffi::OsString;
+
+    fn parse(args: &[&str]) -> Result<TurnArgs, clap::Error> {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        TurnArgs::parse(&args)
+    }
+
+    #[test]
+    fn unlock_is_refused_with_interactive_and_exec() {
+        assert!(parse(&["-i", "--unlock", "/tmp"]).is_err());
+        assert!(parse(&["-e", "hi", "--unlock", "/tmp"]).is_err());
+        assert!(parse(&["fix it", "--unlock", "/tmp"]).is_ok());
     }
 }
