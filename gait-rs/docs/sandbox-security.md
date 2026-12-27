@@ -158,8 +158,25 @@ deny rule or file-tool scope check.
 
 A call denied by gait's own deny rules or file-tool scope checks gets a
 `SandboxDenied` event naming the cause. A failed sealed `shell` command gets no
-cause, no hint and no unlock pause: the agent sees only the command's own error
-output. File tools (`read`, `write`, `apply_patch` and friends) whose target is
+cause and no unlock pause. Its result ends with the limits it ran under (what it
+can write, what it can read, denied paths, network, and whether it can listen on
+local ports), followed by this note text, copied from `src/turn/limits_note.rs`:
+
+```
+[sandbox] This command ran in a sandbox.
+  can write: <paths>
+  can read:  <paths>
+  network:   <setting>
+  local ports: <setting>
+The command failed. Gait can't tell whether the sandbox was the cause.
+```
+
+The note never says the sandbox caused the failure; it says gait cannot tell.
+The limits are what the kernel enforces, so they differ by platform. The log
+holds them as fields of `SandboxApplied`, and `ToolResult.process.sandboxEventId`
+points at that event. Code mode scripts get `sandbox_limits` and `sandbox_note`
+on such a result. Detached commands, hooks and workflow command steps do not get
+the note. File tools (`read`, `write`, `apply_patch` and friends) whose target is
 outside the sandbox scope pause in `awaiting-unlock` state with a `SandboxUnlock`
 event in supervised mode. Only the user can widen the sandbox, by editing
 `sandbox.readable`, `writable`, `network`, `shell_whitelist` or
