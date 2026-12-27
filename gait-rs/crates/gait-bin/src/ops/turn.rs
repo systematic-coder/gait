@@ -278,7 +278,7 @@ async fn execute(repl: Repl, globals: Globals, cli: TurnArgs) -> anyhow::Result<
                 result_schema_json: cli.result_schema_json,
                 prompt: vec![prompt],
             };
-            gait_cli::cli::exec::cmd_exec(args, &gait_dir, &codebase).await
+            gait_cli::cli::exec::cmd_exec(args, &gait_dir, &codebase, cli.allow_intree).await
         }
         TurnPlan::Interactive => match repl {
             #[cfg(feature = "rich-tui")]

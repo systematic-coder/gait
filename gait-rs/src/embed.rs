@@ -183,53 +183,41 @@ pub fn user_turn_events(
     ]
 }
 
-/// True if `gait_dir` resolves to a location inside (or equal to) `codebase`.
-/// Canonicalizes both (resolving symlinks/`..`) so a moved-in or symlinked
-/// workspace is caught; falls back to the raw path if canonicalize fails. At the
-/// `run_loop` guard site the session's gait_dir always exists, so the fallback is
-/// not a bypass in practice. `starts_with` on canonical `PathBuf`s is
-/// component-wise, so `/repo-foo` does not match `/repo`.
-fn gait_dir_inside_codebase(gait_dir: &Path, codebase: &Path) -> bool {
-    let gd = gait_dir
-        .canonicalize()
-        .unwrap_or_else(|_| gait_dir.to_path_buf());
-    let cb = codebase
-        .canonicalize()
-        .unwrap_or_else(|_| codebase.to_path_buf());
-    gd.starts_with(&cb)
-}
-
-#[cfg(test)]
-mod intree_guard_tests {
-    use super::gait_dir_inside_codebase;
-
-    #[test]
-    fn detects_gait_dir_inside_codebase() {
-        let t = tempfile::TempDir::new().unwrap();
-        let codebase = t.path().join("repo");
-        let inside = codebase.join(".gait");
-        std::fs::create_dir_all(&inside).unwrap();
-        assert!(gait_dir_inside_codebase(&inside, &codebase));
+/// Refuse a gait dir inside the codebase (whatever the sandbox state), unless
+/// `allow_intree`. "Inside" compares component-wise, on the path as written
+/// (absolute, `..` removed) and on its resolved form (links followed; a missing
+/// tail is appended to the nearest existing parent's resolution).
+pub(crate) fn refuse_gait_dir_in_codebase(
+    gait_dir: &Path,
+    codebase: &Path,
+    allow_intree: bool,
+) -> anyhow::Result<()> {
+    if allow_intree {
+        return Ok(());
     }
-
-    #[test]
-    fn equal_paths_count_as_inside() {
-        let t = tempfile::TempDir::new().unwrap();
-        assert!(gait_dir_inside_codebase(t.path(), t.path()));
-    }
-
-    #[test]
-    fn out_of_tree_and_sibling_prefix_are_not_inside() {
-        let t = tempfile::TempDir::new().unwrap();
-        let codebase = t.path().join("repo");
-        let home = t.path().join("gait-home");
-        let sibling = t.path().join("repo-foo"); // must NOT match /repo (component-wise)
-        for p in [&codebase, &home, &sibling] {
-            std::fs::create_dir_all(p).unwrap();
+    let forms = |p: &Path| -> Vec<std::path::PathBuf> {
+        let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+        let lexical = gait_sandbox::sandbox::normalize_lexical(&abs);
+        let mut out = vec![lexical.clone()];
+        if let Some(resolved) = gait_sandbox::sandbox::resolve_links(&lexical) {
+            out.push(resolved);
         }
-        assert!(!gait_dir_inside_codebase(&home, &codebase));
-        assert!(!gait_dir_inside_codebase(&sibling, &codebase));
+        out
+    };
+    let gd_forms = forms(gait_dir);
+    let cb_forms = forms(codebase);
+    let inside = gd_forms
+        .iter()
+        .any(|g| cb_forms.iter().any(|c| g.starts_with(c)));
+    if inside {
+        return Err(coded_error::into_anyhow(
+            gait_state::gait_dir::GaitDirError::AgentWritable {
+                path: gait_dir.display().to_string(),
+                codebase: codebase.display().to_string(),
+            },
+        ));
     }
+    Ok(())
 }
 
 /// Persist session-control bodies through core's sole-writer boundary.
@@ -325,17 +313,7 @@ pub async fn run_loop(
         // writable sandbox scope, so the model could rewrite its permissions /
         // disable its sandbox / edit its audit trail. Refuse here — spine-side,
         // before the sealed brain spawns, so `allow_intree` never crosses the seal.
-        if launch.sandbox_on
-            && !launch.allow_intree
-            && gait_dir_inside_codebase(gait_dir, &launch.codebase)
-        {
-            anyhow::bail!(
-                "gait-dir {} is inside the codebase {} — the agent could write to its \
-                 own config. Move it out of tree (pass --gait-dir or set GAIT_DIR), or pass --allow-intree.",
-                gait_dir.display(),
-                launch.codebase.display()
-            );
-        }
+        refuse_gait_dir_in_codebase(gait_dir, &launch.codebase, launch.allow_intree)?;
         let failed = crate::turn::spine::relay_brain_turn(
             gait_dir,
             &launch.codebase,
@@ -900,7 +878,10 @@ pub async fn run_one_off_turn(
     input_text: String,
     schema: serde_json::Value,
     providers: &[crate::config::ProviderConfig],
+    gait_dir: &std::path::Path,
+    allow_intree: bool,
 ) -> anyhow::Result<RunResult> {
+    refuse_gait_dir_in_codebase(gait_dir, codebase, allow_intree)?;
     // The brain requires a --gait-dir; a scratch tempdir is never written to
     // durably (no session, no `gait sessions` visibility, no commit). Under
     // GAIT_DEBUG, the turn's own diagnostic.jsonl still lands in this scratch
@@ -985,6 +966,63 @@ pub async fn run_one_off_turn(
 mod tests {
     use std::path::Path;
     use std::sync::Arc;
+
+    use super::refuse_gait_dir_in_codebase;
+
+    #[test]
+    fn a_gait_dir_in_the_codebase_is_refused_with_the_sandbox_off() {
+        let t = tempfile::TempDir::new().unwrap();
+        let codebase = t.path().join("repo");
+        let inside = codebase.join(".gait");
+        std::fs::create_dir_all(&inside).unwrap();
+        assert!(refuse_gait_dir_in_codebase(&inside, &codebase, false).is_err());
+        assert!(refuse_gait_dir_in_codebase(&codebase, &codebase, false).is_err());
+        assert!(refuse_gait_dir_in_codebase(&inside, &codebase, true).is_ok());
+
+        let home = t.path().join("gait-home");
+        let sibling = t.path().join("repo-foo");
+        for p in [&home, &sibling] {
+            std::fs::create_dir_all(p).unwrap();
+        }
+        assert!(refuse_gait_dir_in_codebase(&home, &codebase, false).is_ok());
+        assert!(refuse_gait_dir_in_codebase(&sibling, &codebase, false).is_ok());
+    }
+
+    #[test]
+    fn a_link_in_the_codebase_to_an_outside_gait_dir_is_refused() {
+        let t = tempfile::TempDir::new().unwrap();
+        let codebase = t.path().join("repo");
+        let outside = t.path().join("gait-home");
+        std::fs::create_dir_all(&codebase).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::os::unix::fs::symlink(&outside, codebase.join("link")).unwrap();
+        assert!(refuse_gait_dir_in_codebase(&codebase.join("link"), &codebase, false).is_err());
+        assert!(refuse_gait_dir_in_codebase(&outside, &codebase, false).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_one_off_turn_refuses_a_gait_dir_in_the_codebase() {
+        let t = tempfile::TempDir::new().unwrap();
+        let codebase = t.path().join("repo");
+        let gait_dir = codebase.join(".gait");
+        std::fs::create_dir_all(&gait_dir).unwrap();
+        // Refused before any brain is spawned, so the exe need not exist.
+        let err = super::run_one_off_turn(
+            &codebase,
+            &t.path().join("no-such-brain"),
+            &crate::config::SandboxConfig::default(),
+            false,
+            crate::proto::gait::log::v1::Inference::default(),
+            "hi".to_string(),
+            serde_json::json!({}),
+            &[],
+            &gait_dir,
+            false,
+        )
+        .await
+        .unwrap_err();
+        assert!(err.to_string().contains("is inside the codebase"), "{err}");
+    }
 
     /// Compile-time + behavior test: the trait is `dyn`-usable (object-safe via
     /// `async_trait::async_trait`) and `read_text_file` returns `Ok(None)` /

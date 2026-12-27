@@ -1390,6 +1390,8 @@ async fn run_sh_one_off(
         desc,
         schema,
         &cfg.providers,
+        &gait_dir,
+        false,
     )
     .await?;
     match res {

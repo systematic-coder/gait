@@ -24,6 +24,7 @@ async fn run_one_off_resolves_named_inference_from_gait_dir() {
         gait_dir.path(),
         &cwd,
         None,
+        false,
     )
     .await;
     assert!(matches!(

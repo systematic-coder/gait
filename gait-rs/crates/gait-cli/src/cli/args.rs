@@ -34,7 +34,7 @@ pub fn resolve_gait_dir_from(
 /// at a symlink component the grant didn't cover, surfacing as a false
 /// "Directory not found" for a directory that genuinely exists. Falls back
 /// to the raw path if canonicalize fails (e.g. genuinely doesn't exist yet),
-/// same pattern used elsewhere (`gait_dir_inside_codebase` in embed.rs,
+/// same pattern used elsewhere (`refuse_gait_dir_in_codebase` in embed.rs,
 /// `compute_scope_with_home` in gait-sandbox).
 pub fn resolve_codebase(args: &[String]) -> std::path::PathBuf {
     let raw = extract_path_arg(args, "--codebase").unwrap_or_else(|| {

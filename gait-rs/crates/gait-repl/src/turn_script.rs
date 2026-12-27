@@ -279,7 +279,7 @@ pub(crate) fn write_numbered_frames(gait_dir: &Path, turns: &[Turn]) -> anyhow::
 /// inference, points `GAIT_BRAIN_EXE` at `mock_brain_exe`, and isolates
 /// credential discovery from the developer's real auth store.
 /// The gait-dir is kept outside the codebase so the turn engine's in-tree
-/// guard (`embed.rs`'s `gait_dir_inside_codebase`) never refuses it.
+/// guard (`embed.rs`'s `refuse_gait_dir_in_codebase`) never refuses it.
 pub(crate) fn setup_fresh_gait_dir_and_codebase(
     mock_brain_exe: &Path,
 ) -> anyhow::Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)> {

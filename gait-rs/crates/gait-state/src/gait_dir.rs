@@ -11,6 +11,9 @@ pub enum GaitDirError {
     #[error("no gait dir: pass --gait-dir <dir> or set GAIT_DIR")]
     #[coded(code = "not_set", class = Logical)]
     NotSet,
+    #[error("gait dir {path} is inside the codebase {codebase}, which the agent can write. Move it out (`gait init --gait-dir ~/gait-home`) and name it with --gait-dir or GAIT_DIR, or pass --allow-intree.")]
+    #[coded(code = "agent_writable", class = Logical)]
+    AgentWritable { path: String, codebase: String },
 }
 
 /// `gait_dir` against the working directory, as the sandbox deny list must hold

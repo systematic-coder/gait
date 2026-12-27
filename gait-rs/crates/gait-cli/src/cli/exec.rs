@@ -164,6 +164,7 @@ pub async fn run_one_off(
     gait_dir: &Path,
     codebase: &Path,
     custom_schema: Option<Value>,
+    allow_intree: bool,
 ) -> anyhow::Result<OneOff> {
     // Resolve the same immutable named inference as persistent CLI/REPL turns.
     // The snapshot crosses the ephemeral boundary in memory; no selection
@@ -184,6 +185,8 @@ pub async fn run_one_off(
         prompt.to_string(),
         schema,
         &providers,
+        gait_dir,
+        allow_intree,
     )
     .await?;
     let result = res
@@ -211,7 +214,12 @@ pub async fn run_one_off(
     }
 }
 
-pub async fn cmd_exec(args: ExecArgs, gait_dir: &Path, codebase: &Path) -> anyhow::Result<u8> {
+pub async fn cmd_exec(
+    args: ExecArgs,
+    gait_dir: &Path,
+    codebase: &Path,
+    allow_intree: bool,
+) -> anyhow::Result<u8> {
     let custom_schema = resolve_custom_schema(&args)
         .map_err(|e| CliError::invalid_input(format!("gait -e: {e}")))?;
     let inference = args.inference;
@@ -227,7 +235,16 @@ pub async fn cmd_exec(args: ExecArgs, gait_dir: &Path, codebase: &Path) -> anyho
             prompt.push_str(piped.trim_end());
         }
     }
-    match run_one_off(&prompt, inference, gait_dir, codebase, custom_schema).await {
+    match run_one_off(
+        &prompt,
+        inference,
+        gait_dir,
+        codebase,
+        custom_schema,
+        allow_intree,
+    )
+    .await
+    {
         Ok(one) => {
             let is_tty = std::io::IsTerminal::is_terminal(&std::io::stdout());
             let code = render_and_maybe_run(one, is_tty).unwrap_or(1);
@@ -278,7 +295,7 @@ mod tests {
             result_schema_json: Some("not json".to_string()),
             prompt: vec!["hi".to_string()],
         };
-        let err = cmd_exec(args, dir.path(), dir.path())
+        let err = cmd_exec(args, dir.path(), dir.path(), false)
             .await
             .expect_err("a non-JSON inline schema is an error");
         assert!(matches!(
@@ -296,7 +313,7 @@ mod tests {
             result_schema_json: None,
             prompt: vec!["hi".to_string()],
         };
-        let err = cmd_exec(args, dir.path(), dir.path())
+        let err = cmd_exec(args, dir.path(), dir.path(), false)
             .await
             .expect_err("a missing schema file is an error");
         assert!(matches!(
@@ -316,7 +333,7 @@ mod tests {
             result_schema_json: None,
             prompt: vec!["hi".to_string()],
         };
-        let err = cmd_exec(args, dir.path(), dir.path())
+        let err = cmd_exec(args, dir.path(), dir.path(), false)
             .await
             .expect_err("a schema file that is not JSON is an error");
         assert!(matches!(
