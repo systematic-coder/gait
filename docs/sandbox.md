@@ -49,7 +49,9 @@ A whitelist match never pauses the turn — it auto-grants the listed dimension 
 
 ## Unlock (CLI / REPL) — granting more at runtime
 
-In supervised mode, a file tool (`read`, `write`, `apply_patch` and friends) whose target is outside the sandbox scope pauses the turn in `awaiting-unlock` state with a `SandboxUnlock` event. A failed sealed `shell` command does not pause. The CLI form:
+`--unlock <path>` (repeatable, top-level flag) pre-grants sandbox access for one task run: the path (absolute, `~/...` or `$CODEBASE/...`) is readable and writable in that run only. Deny rules still win. The grant is not kept after a pause is resumed, and `--unlock` is refused with `-i` and `-e`.
+
+A turn can also pause in `awaiting-unlock` state when a file tool (`read`, `write`, `apply_patch` and friends) targets a path outside the sandbox scope; that pause carries a `SandboxUnlock` event. A failed sealed `shell` command does not pause. The CLI form:
 
 ```bash
 gait unlock <session-id> [--scope once|session|global|agent] [--agent <name>] [--resource <entry>] --gait-dir <path> [--json]
