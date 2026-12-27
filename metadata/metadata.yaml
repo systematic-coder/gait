@@ -34,6 +34,7 @@ facts:
   - gait-rs/docs/sandbox-security.md
   - gait-rs/crates/gait-sandbox/src/sandbox.rs
   - gait-rs/src/turn/brain.rs
+  - gait-rs/src/turn/hand.rs
   - gait-rs/src/turn/spine/relay.rs
   - gait-rs/src/turn/spine/handlers/tool.rs
   - gait-rs/tests/seatbelt_seal.rs
@@ -108,6 +109,7 @@ facts:
   state: partial
   evidence:
   - gait-rs/crates/gait-sandbox/src/sandbox.rs
+  - gait-rs/src/turn/hand.rs
   - gait-rs/src/turn/brain.rs
   - gait-rs/src/turn/spine/handlers/tool.rs
   - gait-rs/tests/seatbelt_seal.rs
