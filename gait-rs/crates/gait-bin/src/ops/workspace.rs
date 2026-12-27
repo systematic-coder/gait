@@ -1,7 +1,6 @@
-//! Workspace ops: `init` scaffolds a gait directory and `link` points the
-//! current directory at one. Both are local: they take the directory from
-//! `--gait-dir` (the process-wide flag) and never resolve the context's own
-//! gait directory, so neither needs one to exist.
+//! Workspace ops: `init` scaffolds a gait directory. It is local: it takes the
+//! directory from `--gait-dir` (the process-wide flag) and never resolves the
+//! context's own gait directory, so it does not need one to exist.
 use super::{infra, GaitContext};
 use op_registry::{CallOptions, OpParams};
 use std::path::PathBuf;
@@ -34,24 +33,11 @@ output! {
     }
 }
 
-output! {
-    /// The pointer `link` wrote.
-    pub struct LinkResult {
-        /// The `.gaitref` file, in the current directory.
-        pub gaitref: String,
-        /// The gait directory it names.
-        pub target: String,
-    }
-}
-
 #[derive(Debug, Clone, OpParams)]
 pub struct InitParams {
     /// Override a safety check: `init` may create the gait directory inside a codebase's git repository (a turn there then needs `--allow-intree`), `discard --all` may discard more than one session, `manual install` replaces an existing manual.
     pub force: bool,
 }
-
-#[derive(Debug, Clone, OpParams)]
-pub struct LinkParams {}
 
 fn scaffold_files() -> Vec<ScaffoldFile> {
     let file = |path: &str, purpose: &str, git: &str| ScaffoldFile {
@@ -81,7 +67,7 @@ fn scaffold_files() -> Vec<ScaffoldFile> {
 }
 
 /// The directory `--gait-dir` names, made absolute. Without it the command is
-/// a usage error: neither `init` nor `link` guesses a directory.
+/// a usage error: `init` never guesses a directory.
 fn target(ctx: &GaitContext) -> anyhow::Result<PathBuf> {
     let Some(dir) = ctx.gait_dir_flag() else {
         return Err(coded_error::into_anyhow(
@@ -124,19 +110,5 @@ pub async fn init(
         gitignore_line: outcome.gitignore_line,
         gitignore_path: outcome.gitignore_path.map(|p| p.display().to_string()),
         files: scaffold_files(),
-    })
-}
-
-/// Write a `.gaitref` file in the current directory naming the gait directory at `--gait-dir`, so later commands here find it without the flag.
-pub async fn link(
-    ctx: &GaitContext,
-    _params: LinkParams,
-    _opts: CallOptions,
-) -> anyhow::Result<LinkResult> {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let out = gait_ops::workspace::link(&cwd, &target(ctx)?).map_err(infra)?;
-    Ok(LinkResult {
-        gaitref: out.gaitref.display().to_string(),
-        target: out.target.display().to_string(),
     })
 }

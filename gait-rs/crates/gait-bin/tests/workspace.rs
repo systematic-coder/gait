@@ -1,4 +1,4 @@
-//! `init`, `link` and `manual` on the registry: the gait dir is `--gait-dir`,
+//! `init` and `manual` on the registry: the gait dir is `--gait-dir`,
 //! never a positional; output is camelCase JSON; failures carry their code.
 use serde_json::Value;
 use std::path::Path;
@@ -113,62 +113,6 @@ fn init_at_a_file_is_infrastructure_69() {
 }
 
 #[test]
-fn link_writes_a_gaitref_that_later_commands_resolve() {
-    let cwd = tempfile::tempdir().unwrap();
-    let dir = cwd.path().join("home");
-    assert_eq!(
-        gait(cwd.path(), &["init", "--gait-dir", s(&dir)]).code,
-        Some(0)
-    );
-    let work = cwd.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
-    let run = gait(&work, &["link", "--gait-dir", s(&dir)]);
-    assert_eq!(run.code, Some(0), "{}", run.stderr);
-    let out = json(&run.stdout);
-    assert_eq!(out["target"], s(&dir));
-    assert!(out["gaitref"].as_str().unwrap().ends_with(".gaitref"));
-    assert_eq!(
-        std::fs::read_to_string(work.join(".gaitref")).unwrap(),
-        format!("gaitdir: {}\n", dir.display())
-    );
-    // The pointer is found by walk-up with no flag.
-    let sessions = gait(&work, &["sessions"]);
-    assert_eq!(sessions.code, Some(0), "{}", sessions.stderr);
-    assert_eq!(json(&sessions.stdout), serde_json::json!({"items": []}));
-}
-
-#[test]
-fn link_to_a_missing_gait_dir_is_not_found_and_without_the_flag_a_usage_error() {
-    let cwd = tempfile::tempdir().unwrap();
-    let nowhere = cwd.path().join("nowhere");
-    let run = gait(cwd.path(), &["link", "--gait-dir", s(&nowhere)]);
-    assert_eq!(run.code, Some(65), "{}", run.stderr);
-    assert_eq!(error_code(&run), "gait.op.not_found");
-    assert!(
-        run.stderr.contains("gait init --gait-dir"),
-        "{}",
-        run.stderr
-    );
-    assert!(!cwd.path().join(".gaitref").exists());
-    let bare = gait(cwd.path(), &["link"]);
-    assert_eq!(bare.code, Some(2), "{}", bare.stderr);
-}
-
-#[test]
-fn link_where_the_pointer_cannot_be_written_is_69() {
-    let cwd = tempfile::tempdir().unwrap();
-    let dir = cwd.path().join("home");
-    assert_eq!(
-        gait(cwd.path(), &["init", "--gait-dir", s(&dir)]).code,
-        Some(0)
-    );
-    let work = cwd.path().join("work");
-    std::fs::create_dir_all(work.join(".gaitref")).unwrap();
-    let run = gait(&work, &["link", "--gait-dir", s(&dir)]);
-    assert_eq!(run.code, Some(69), "{}", run.stderr);
-}
-
-#[test]
 fn manual_install_writes_the_skill_and_refuses_to_overwrite_without_force() {
     let cwd = tempfile::tempdir().unwrap();
     let dir = cwd.path().join("home");
@@ -230,7 +174,7 @@ fn the_old_cli_is_gone_from_the_library() {
     let cwd = tempfile::tempdir().unwrap();
     let help = gait(cwd.path(), &["--help"]);
     assert_eq!(help.code, Some(0));
-    for verb in ["init", "link", "manual", "sessions", "auth", "workflow"] {
+    for verb in ["init", "manual", "sessions", "auth", "workflow"] {
         assert!(
             help.stdout.contains(verb),
             "help lacks {verb}: {}",

@@ -26,7 +26,7 @@ pub struct GaitContext {
 
 impl GaitContext {
     /// The `--gait-dir` flag (or `$GAIT_DIR`) as given, without resolving it:
-    /// the directory `init` and `link` act on.
+    /// the directory `init` acts on.
     pub fn gait_dir_flag(&self) -> Option<&Path> {
         self.gait_dir_flag.as_deref()
     }

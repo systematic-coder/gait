@@ -1,30 +1,7 @@
-//! Workspace verbs: `link` (write a .gaitref pointer), `init` (scaffold a gait-dir).
+//! Workspace verbs: `init` (scaffold a gait-dir).
 use crate::OpError;
 use anyhow::Context;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug)]
-pub struct LinkOutcome {
-    pub gaitref: PathBuf,
-    pub target: PathBuf,
-}
-
-pub fn link(cwd: &Path, target: &Path) -> anyhow::Result<LinkOutcome> {
-    if !target.join(".git").exists() {
-        return Err(coded_error::into_anyhow(OpError::NotFound(format!(
-            "{} is not a gait workspace (no .git) — run `gait init --gait-dir {}` first",
-            target.display(),
-            target.display()
-        ))));
-    }
-    let gaitref = cwd.join(".gaitref");
-    std::fs::write(&gaitref, format!("gaitdir: {}\n", target.display()))
-        .map_err(anyhow::Error::from)?;
-    Ok(LinkOutcome {
-        gaitref,
-        target: target.to_path_buf(),
-    })
-}
 
 // -----------------------------------------------------------------------------
 // init
@@ -275,7 +252,7 @@ pub fn init(params: InitParams) -> anyhow::Result<InitOutcome> {
             return Err(coded_error::into_anyhow(OpError::Conflict(format!(
                 "{} would live inside git repo {} — an agent could then write \
                  to its own config there.\n       Prefer out-of-tree: `gait init --gait-dir \
-                 ~/gait-home && gait link --gait-dir ~/gait-home`.\n       Or pass --force to \
+                 ~/gait-home` (or pass --gait-dir or set GAIT_DIR).\n       Or pass --force to \
                  create it here anyway (running it will also require --allow-intree).",
                 gait_dir.display(),
                 repo.display()
@@ -384,45 +361,6 @@ mod tests {
         assert!(!is_global_gait_home(
             Path::new("/Users/test/workspaces/example"),
             &home
-        ));
-    }
-
-    #[test]
-    #[serial_test::serial]
-    fn link_writes_gaitref_pointing_at_target() {
-        // `resolve(None, ...)` honors $GAIT_DIR before walk-up (by design), so a
-        // dev shell with $GAIT_DIR exported would otherwise short-circuit this
-        // test before it ever reaches the .gaitref walk-up being verified here.
-        let saved = std::env::var("GAIT_DIR").ok();
-        std::env::remove_var("GAIT_DIR");
-
-        let t = tempfile::TempDir::new().unwrap();
-        let target = t.path().join("home");
-        std::fs::create_dir_all(target.join(".git")).unwrap();
-        let cwd = t.path().join("repo");
-        std::fs::create_dir_all(&cwd).unwrap();
-
-        let out = link(&cwd, &target).unwrap();
-        assert_eq!(out.gaitref, cwd.join(".gaitref"));
-        let body = std::fs::read_to_string(cwd.join(".gaitref")).unwrap();
-        assert_eq!(body, format!("gaitdir: {}\n", target.display()));
-        // Round-trips through the core resolver.
-        let result = gait_state::gait_dir::resolve(None, &cwd);
-        if let Some(v) = saved {
-            std::env::set_var("GAIT_DIR", v);
-        }
-        assert_eq!(result.unwrap(), target);
-    }
-
-    #[test]
-    fn link_rejects_non_workspace_target() {
-        let t = tempfile::TempDir::new().unwrap();
-        let target = t.path().join("not-a-repo");
-        std::fs::create_dir_all(&target).unwrap(); // no .git
-        let err = link(t.path(), &target).unwrap_err();
-        assert!(matches!(
-            coded_error::downcast_ref::<OpError>(&err),
-            Some(OpError::NotFound(_))
         ));
     }
 

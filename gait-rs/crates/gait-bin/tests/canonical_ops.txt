@@ -20,7 +20,6 @@ inference_list
 inference_select
 inference_show
 init
-link
 load
 log
 manual_install

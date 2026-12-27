@@ -389,7 +389,7 @@ into the same turn so the model can fix it. The command is fixed at session star
 
 `--gait-dir` and `--codebase` resolve in this order: the explicit flag, then the
 `GAIT_DIR` / `CODEBASE` environment variable, then a `.gaitref` file found by walking
-up from the current directory (`gait link` writes these), then the current directory.
+up from the current directory, then the current directory.
 If no gait-dir is found, commands that need one exit 65 with `no gait dir: pass
 --gait-dir <path> or set $GAIT_DIR`.
 
@@ -2749,48 +2749,6 @@ Options:
       --force
           Override a safety check: `init` may create the gait directory inside a codebase's git repository (a turn there then needs `--allow-intree`), `discard --all` may discard more than one session, `manual install` replaces an existing manual.
 
-      --pretty
-          Indent the JSON output.
-
-      --compact
-          Print the JSON output on one line.
-
-      --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
-          
-          [env: GAIT_DIR]
-
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
-  -h, --help
-          Print help
-```
-
-Access: writes
-
-Paths: cli
-
-| Code | Class | Exit |
-|---|---|---|
-| gait.op.not_found | logical | 65 |
-| gait.op.conflict | logical | 65 |
-| gait.op.session_busy | transient | 75 |
-| gait.op.confirmation_required | logical | 65 |
-| gait.op.invalid | logical | 65 |
-| gait.cli.usage | logical | 65 |
-| gait.cli.invalid_input | logical | 65 |
-| gait.cli.not_found | logical | 65 |
-| gait.cli.failed | infrastructure | 69 |
-
-### gait link
-
-```text
-Point the current directory at the gait directory `--gait-dir` by writing a `.gaitref` file.
-
-Usage: gait link [OPTIONS]
-
-Options:
       --pretty
           Indent the JSON output.
 

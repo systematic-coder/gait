@@ -105,7 +105,7 @@ pub mod decl {
         AllowResult, DenyResult, ProcessItem, ReplyResult, SessionAct, SessionItem, SessionStats,
         SessionSummary, UndoResult, UnlockResult,
     };
-    use super::workspace::{InitParams, InitResult, LinkParams, LinkResult};
+    use super::workspace::{InitParams, InitResult};
     use super::{GaitContext, Globals};
     use gait_cli::cli::error::CliError;
     use gait_ops::OpError;
@@ -297,10 +297,6 @@ pub mod decl {
         /// Create a gait directory at `--gait-dir`: config, a default agent, skills and sessions, as a git repository.
         "init" => { params: InitParams, output: InitResult,
                     access: writes, audience: owner, local: super::workspace::init,
-                    errors: [OpError, CliError], paths: [cli] },
-        /// Point the current directory at the gait directory `--gait-dir` by writing a `.gaitref` file.
-        "link" => { params: LinkParams, output: LinkResult,
-                    access: writes, audience: owner, local: super::workspace::link,
                     errors: [OpError, CliError], paths: [cli] },
         /// Write a local inference profile for a Qwen2.5-Coder GGUF file; `--id` defaults to `local-qwen`.
         #[cfg(feature = "local")]

@@ -23,7 +23,6 @@ inference_list
 inference_select
 inference_show
 init
-link
 load
 local_setup
 local_status

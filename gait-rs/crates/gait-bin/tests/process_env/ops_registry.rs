@@ -329,7 +329,7 @@ mod session_ops {
     }
 }
 
-/// `init` and `link` are `local:` ops: they run through the registry with no connection,
+/// `init` is a `local:` op: it runs through the registry with no connection,
 /// no process and no resolvable gait-dir beforehand.
 #[test]
 #[serial]
@@ -337,17 +337,9 @@ fn assert_local_ops_offline() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path().join("ws");
     let d = dir.to_str().unwrap();
-    let cwd = tmp.path().join("cwd");
-    std::fs::create_dir(&cwd).unwrap();
     let (code, _out, err) = run(&["gait", "init", "--gait-dir", d]);
     assert_eq!(code, 0, "{err}");
     assert!(dir.join(".git").exists());
-    let before = std::env::current_dir().unwrap();
-    std::env::set_current_dir(&cwd).unwrap();
-    let (code, _out, err) = run(&["gait", "link", "--gait-dir", d]);
-    std::env::set_current_dir(before).unwrap();
-    assert_eq!(code, 0, "{err}");
-    assert!(cwd.join(".gaitref").exists());
 }
 
 // ---- the library's test kit and the help gate (Task 10) ----
@@ -654,16 +646,10 @@ mod kit {
         let (_dir, ctx) = gait_dir();
         let tmp = tempfile::tempdir().unwrap();
         let target = tmp.path().join("ws");
-        let fixtures = [
-            Fixture {
-                op: "init",
-                args: json!({"gaitDir": target}),
-            },
-            Fixture {
-                op: "link",
-                args: json!({"gaitDir": target}),
-            },
-        ];
+        let fixtures = [Fixture {
+            op: "init",
+            args: json!({"gaitDir": target}),
+        }];
         let before = std::env::current_dir().unwrap();
         std::env::set_current_dir(tmp.path()).unwrap();
         futures_executor_block(testing::assert_local_ops_offline(
