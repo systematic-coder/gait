@@ -476,6 +476,7 @@ fn repair_on_disk_case(resolved: std::path::PathBuf) -> Option<std::path::PathBu
 
 #[cfg(test)]
 mod tests {
+    use super::sbpl::sbpl_escape;
     use super::*;
     use std::path::PathBuf;
 
@@ -1084,6 +1085,44 @@ mod tests {
             "must allow root literal: {p}"
         );
         assert!(p.contains("(subpath \"/repo\")")); // scope readable
+    }
+
+    #[test]
+    fn parents_of_a_denied_path_cannot_be_moved() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = canonical(tmp.path());
+        let existing_parent = root.join("gh");
+        std::fs::create_dir_all(&existing_parent).unwrap();
+        let gait_dir = existing_parent.join("gd");
+        let missing_parent = root.join("gh2");
+        let denied_missing = missing_parent.join("sub/denied");
+        let outside = PathBuf::from("/outside-root/parent/denied");
+        let scope = SandboxScope {
+            read_all: true,
+            writable: vec![root.clone()],
+            write_deny: DenyPaths {
+                paths: vec![gait_dir.clone(), denied_missing.clone(), outside.clone()],
+            },
+            write_allow_in_deny: vec![gait_dir.join("outputs")],
+            ..Default::default()
+        };
+        let p = build_sbpl(&scope);
+        let allow = p.find("(allow file-write* file-read* (subpath \"").unwrap();
+        let existing_line = format!(
+            "(deny file-write-unlink (literal \"{}\"))",
+            sbpl_escape(&existing_parent)
+        );
+        let missing_line = format!(
+            "(deny file-write* (literal \"{}\"))",
+            sbpl_escape(&missing_parent)
+        );
+        let existing_at = p.find(&existing_line).expect(&p);
+        let missing_at = p.find(&missing_line).expect(&p);
+        assert!(existing_at > allow && missing_at > allow, "{p}");
+        assert_eq!(p.matches(&existing_line).count(), 1, "{p}");
+        assert_eq!(p.matches(&missing_line).count(), 1, "{p}");
+        let outside_parent = format!("(literal \"{}\")", sbpl_escape(outside.parent().unwrap()));
+        assert!(!p.contains(&outside_parent), "{p}");
     }
 
     #[test]
@@ -1718,8 +1757,10 @@ pub(crate) mod sbpl {
     //! Note (correction #6): path canonicalization happens in the brain (scope
     //! construction), not here. We emit paths verbatim.
 
+    use super::{normalize_lexical, resolve_links};
     use super::{NetworkPolicy, SandboxScope};
     use std::fmt::Write;
+    use std::path::Path;
     use std::path::PathBuf;
 
     /// The resolved paths `build_sbpl` emits for the scope's grants: the
@@ -1770,7 +1811,7 @@ pub(crate) mod sbpl {
 
     /// Escape a path string for embedding in an SBPL double-quoted literal.
     /// Escapes backslash and double-quote (the only SBPL-significant chars in a path).
-    fn sbpl_escape(path: &std::path::Path) -> String {
+    pub(crate) fn sbpl_escape(path: &std::path::Path) -> String {
         sbpl_escape_str(&path.to_string_lossy())
     }
 
@@ -1944,6 +1985,56 @@ pub(crate) mod sbpl {
                 sbpl_escape(p)
             )
             .unwrap();
+        }
+
+        // Parents of a denied path: a sealed process could otherwise rename a
+        // parent directory away and move its own directory into the place of the
+        // denied one. Under a writable root, an existing parent may not be
+        // unlinked or renamed; a missing one may not be created.
+        let mut parents_emitted: Vec<PathBuf> = Vec::new();
+        for entry in scope
+            .read_deny
+            .paths
+            .iter()
+            .chain(scope.write_deny.paths.iter())
+        {
+            let mut forms = vec![entry.clone()];
+            if entry.is_absolute() {
+                forms[0] = normalize_lexical(entry);
+            }
+            if let Some(r) = resolve_links(entry) {
+                forms.push(r);
+            }
+            for form in forms {
+                for parent in form.ancestors().skip(1) {
+                    if parent == Path::new("/") || !parent.is_absolute() {
+                        continue;
+                    }
+                    let under_writable = scope
+                        .writable
+                        .iter()
+                        .any(|w| parent.starts_with(w) || w.starts_with(parent));
+                    if !under_writable || parents_emitted.iter().any(|q| q == parent) {
+                        continue;
+                    }
+                    parents_emitted.push(parent.to_path_buf());
+                    if parent.exists() {
+                        writeln!(
+                            s,
+                            r#"(deny file-write-unlink (literal "{}"))"#,
+                            sbpl_escape(parent)
+                        )
+                        .unwrap();
+                    } else {
+                        writeln!(
+                            s,
+                            r#"(deny file-write* (literal "{}"))"#,
+                            sbpl_escape(parent)
+                        )
+                        .unwrap();
+                    }
+                }
+            }
         }
 
         // /dev/null always writable for output redirection.

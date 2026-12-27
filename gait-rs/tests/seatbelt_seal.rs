@@ -449,3 +449,47 @@ mod confined_read_tests {
         );
     }
 }
+
+#[cfg(target_os = "macos")]
+mod parent_swap_tests {
+    use std::process::Command;
+
+    /// A sealed shell cannot rename a parent of a denied gait dir away.
+    /// The gait dir is `<root>/gh/gd`; the seal allows writes under `<root>`
+    /// and denies the gait dir. Temp dirs only. macOS only (Seatbelt); it does
+    /// not run on Linux.
+    #[test]
+    #[ignore = "seals the process — run with: cargo test --test seatbelt_seal -- --ignored --test-threads=1"]
+    fn a_sealed_shell_cannot_swap_a_denied_parent() {
+        let tmp = tempfile::tempdir().expect("temp root");
+        let root = tmp.path();
+        let gait_dir = root.join("gh").join("gd");
+        std::fs::create_dir_all(&gait_dir).unwrap();
+        let scope = gait_core::sandbox::SandboxScope {
+            read_all: true,
+            writable: vec![root.to_path_buf()],
+            write_deny: gait_core::sandbox::DenyPaths {
+                paths: vec![gait_dir.clone()],
+            },
+            ..Default::default()
+        };
+        let status = gait_core::sandbox::platform_sandbox()
+            .apply(&scope)
+            .unwrap();
+        assert!(
+            matches!(status, gait_core::sandbox::SandboxStatus::Active),
+            "Expected Active, got: {status:?}"
+        );
+        let out = Command::new("/bin/sh")
+            .arg("-c")
+            .arg(format!(
+                "mv {} {}",
+                root.join("gh").display(),
+                root.join("x").display()
+            ))
+            .output()
+            .unwrap();
+        assert!(!out.status.success(), "the denied parent was moved");
+        assert!(gait_dir.exists(), "the gait dir must still be in place");
+    }
+}
