@@ -1104,6 +1104,9 @@ mod tests {
                 paths: vec![gait_dir.clone(), denied_missing.clone(), outside.clone()],
             },
             write_allow_in_deny: vec![gait_dir.join("outputs")],
+            read_deny: DenyPaths {
+                paths: vec![gait_dir.clone()],
+            },
             ..Default::default()
         };
         let p = build_sbpl(&scope);
@@ -1125,6 +1128,32 @@ mod tests {
         assert!(!p.contains(&outside_parent), "{p}");
         let root_parent_line = format!("(literal \"{}\")", sbpl_escape(root.parent().unwrap()));
         assert!(!p.contains(&root_parent_line), "{p}");
+    }
+
+    #[test]
+    fn parents_of_a_denied_path_resolve_links_forms() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let root = canonical(tmp.path());
+        let real_parent = root.join("real");
+        std::fs::create_dir_all(&real_parent).unwrap();
+        let link_parent = root.join("link");
+        std::os::unix::fs::symlink(&real_parent, &link_parent).unwrap();
+        let gait_dir = link_parent.join("gd");
+        let scope = SandboxScope {
+            read_all: true,
+            writable: vec![link_parent.clone()],
+            read_deny: DenyPaths {
+                paths: vec![gait_dir.clone()],
+            },
+            ..Default::default()
+        };
+        let p = build_sbpl(&scope);
+        let real_line = format!(
+            "(deny file-write-unlink (literal \"{}\"))",
+            sbpl_escape(&real_parent)
+        );
+        assert!(p.contains(&real_line), "{p}");
+        assert_eq!(p.matches(&real_line).count(), 1, "{p}");
     }
 
     #[test]
@@ -2012,7 +2041,10 @@ pub(crate) mod sbpl {
                     if parent == Path::new("/") || !parent.is_absolute() {
                         continue;
                     }
-                    let under_writable = scope.writable.iter().any(|w| parent.starts_with(w));
+                    let under_writable = scope.writable.iter().any(|w| {
+                        let w_resolved = resolve_links(w).unwrap_or_else(|| normalize_lexical(w));
+                        parent.starts_with(w) || parent.starts_with(&w_resolved)
+                    });
                     if !under_writable || parents_emitted.iter().any(|q| q == parent) {
                         continue;
                     }

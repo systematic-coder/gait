@@ -53,10 +53,6 @@ layer/data architecture is in [`architecture.md`](architecture.md).
 
 ## Boundaries (the invariants)
 
-### The gait dir
-
-The gait dir is named by `--gait-dir`, else `GAIT_DIR`. A run is refused when it lies inside the codebase, sandbox on or off (`--allow-intree` overrides). The sandbox denies writes to the gait dir. Commands that run without the seal — a `shell_whitelist` entry with `unsandbox`, `hooks.unsandboxed`, or sandbox off — can still write it.
-
 | Concern | Owner | Notes |
 |---|---|---|
 | Disk read | **spine** (+ hands, scoped) | brain reads nothing |
@@ -70,6 +66,10 @@ The IPC is one proto envelope per link: **brain↔spine** is the Nerve `Signal`
 (`oneof`: `Impulse`, `Feedback`, `Append`, `Spawn`, `Notify`, `StreamForward`,
 `Terminated`, `BrainInit`); **spine↔hand** is `Impulse` (request) + `HandResponse`
 (reply). Definitions in `proto/sandbox.proto`.
+
+### The gait dir
+
+The gait dir is named by `--gait-dir`, else `GAIT_DIR`. A run is refused when it lies inside the codebase, sandbox on or off (`--allow-intree` overrides). The sandbox denies writes to the gait dir. Commands that run without the seal — a `shell_whitelist` entry with `unsandbox`, `hooks.unsandboxed`, or sandbox off — can still write it.
 
 ## Threat model — what the seal does and doesn't buy
 
