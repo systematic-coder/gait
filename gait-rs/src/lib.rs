@@ -14,7 +14,7 @@ mod write_executable;
 #[deny(clippy::print_stderr)]
 pub mod turn;
 pub use gait_provider::{anthropic, factory, openai, provider, providers, strict, transport};
-pub use gait_sandbox::{process, sandbox};
+pub use gait_sandbox::{limits, process, sandbox};
 pub use gait_types::{config, diagnostic, sandbox_grant, types};
 pub mod embed;
 pub mod launch;

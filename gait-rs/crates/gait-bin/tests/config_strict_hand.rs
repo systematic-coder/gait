@@ -1070,3 +1070,49 @@ fn read_write_apply_patch_and_shell_agree_on_a_denied_path() {
         "the shell must read .env.example: {shell_ok:?}"
     );
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_sealed_hand_records_the_limits_it_ran_under() {
+    let f = Fixture::new();
+    let outcome = f.call(
+        "shell",
+        serde_json::json!({"cmd": "true", "reason": "record limits", "cwd": "."}),
+        true,
+    );
+    let events = match &outcome {
+        HandOutcome::Feedback(feedback) => &feedback.events,
+        other => panic!("expected feedback, got {other:?}"),
+    };
+    let applied = events
+        .iter()
+        .find_map(|e| match &e.body {
+            Some(gait_proto::gait::log::v1::event::Body::Payload(p)) => match &p.kind {
+                Some(gait_proto::gait::log::v1::payload::Kind::SandboxApplied(a)) => {
+                    Some(a.clone())
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no SandboxApplied in feedback: {outcome:?}"));
+    let codebase = f.codebase.path().display().to_string();
+    assert!(
+        applied.writable_paths.contains(&codebase),
+        "the codebase must be a writable path: {:?}",
+        applied.writable_paths
+    );
+    assert!(
+        applied.readable_paths.iter().any(|p| p == "/usr"),
+        "/usr must be a readable path: {:?}",
+        applied.readable_paths
+    );
+    assert_ne!(
+        applied.network,
+        gait_proto::gait::log::v1::SandboxNetwork::Unspecified as i32
+    );
+    assert_ne!(
+        applied.listen,
+        gait_proto::gait::log::v1::SandboxListen::Unspecified as i32
+    );
+}

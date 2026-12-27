@@ -980,6 +980,7 @@ mod synapse_routing_tests {
                         "active",
                         vec![],
                         None,
+                        None,
                     ))],
                     final_content: None,
                     whitelist_match_items: vec![pb::SandboxWhitelistMatchItem {

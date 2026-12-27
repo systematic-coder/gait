@@ -503,25 +503,30 @@ fn record_sandbox_applied(
     status: &crate::sandbox::SandboxStatus,
     scope: &SandboxScope,
 ) {
-    let scope_paths: Vec<String> = scope
+    let writable_paths: Vec<String> = scope
         .writable
         .iter()
         .map(|p| p.to_string_lossy().into_owned())
         .collect();
-    let (enforcement_str, reason) = match status {
-        crate::sandbox::SandboxStatus::Active => ("active", None),
-        crate::sandbox::SandboxStatus::ActiveWithNotes { notes } => {
-            ("active", Some(notes.join("; ")))
+    let (enforcement_str, reason, limits) = match status {
+        crate::sandbox::SandboxStatus::Active => {
+            ("active", None, Some(crate::limits::enforced_limits(scope)))
         }
+        crate::sandbox::SandboxStatus::ActiveWithNotes { notes } => (
+            "active",
+            Some(notes.join("; ")),
+            Some(crate::limits::enforced_limits(scope)),
+        ),
         crate::sandbox::SandboxStatus::Unavailable { reason } => {
-            ("unavailable", Some(reason.clone()))
+            ("unavailable", Some(reason.clone()), None)
         }
-        crate::sandbox::SandboxStatus::Noop => ("noop", None),
+        crate::sandbox::SandboxStatus::Noop => ("noop", None, None),
     };
     rec.record(crate::proto::events::sandbox_applied(
         enforcement_str,
-        scope_paths,
+        writable_paths,
         reason,
+        limits,
     ))
     .ok();
 }

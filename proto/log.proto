@@ -583,7 +583,7 @@ message PermissionDenied {
 // ── Sandbox ──────────────────────────────────────────────────────────────────
 message SandboxApplied {
   SandboxEnforcement enforcement = 1;  // active kernel enforcement or fallback
-  repeated string scope_paths    = 2;  // the enforcement scope paths
+  repeated string writable_paths = 2;  // what may be written
   optional string reason         = 3;  // why enforcement is unavailable (enforcement=UNAVAILABLE)
   // Resolved read-deny patterns/paths in effect for this session (audit trail —
   // gait sandbox show and the log transcript both read this instead of
@@ -593,12 +593,31 @@ message SandboxApplied {
   // Whether deny was actually kernel-enforced (macOS only today) — false on
   // Linux/Windows so the log never implies protection that wasn't real.
   bool deny_enforced = 6;
+  repeated string readable_paths = 7;
+  bool read_all = 8;
+  SandboxNetwork network = 9;
+  SandboxListen listen = 10;
+  bool deny_ancestors_list_only = 11;
 }
 enum SandboxEnforcement {
   SANDBOX_ENFORCEMENT_UNSPECIFIED = 0;
   SANDBOX_ENFORCEMENT_ACTIVE      = 1;  // Landlock (Linux) or Seatbelt (macOS) applied
   SANDBOX_ENFORCEMENT_UNAVAILABLE = 2;  // kernel enforcement unavailable; tier-0 gate still active
   SANDBOX_ENFORCEMENT_NOOP        = 3;  // no scope declared or explicitly disabled (tests/unscoped)
+}
+enum SandboxNetwork {
+  SANDBOX_NETWORK_UNSPECIFIED = 0;
+  SANDBOX_NETWORK_OFF = 1;
+  SANDBOX_NETWORK_TCP_OFF = 2;
+  SANDBOX_NETWORK_WEB_PORTS = 3;
+  SANDBOX_NETWORK_ON = 4;
+}
+enum SandboxListen {
+  SANDBOX_LISTEN_UNSPECIFIED = 0;
+  SANDBOX_LISTEN_ANY = 1;
+  SANDBOX_LISTEN_LOOPBACK = 2;
+  SANDBOX_LISTEN_NO_TCP = 3;
+  SANDBOX_LISTEN_NONE = 4;
 }
 
 // Emitted when a shell command matches a `sandbox.shell_whitelist` config pattern and

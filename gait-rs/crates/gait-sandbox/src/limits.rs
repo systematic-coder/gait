@@ -71,7 +71,18 @@ fn for_platform(scope: &SandboxScope, platform: Platform) -> EnforcedLimits {
             writable.sort();
             writable.dedup();
             let readable = if scope.read_all {
-                Vec::new()
+                // Under read_all the kernel grants `/`; report the system
+                // reads the planner would add, so the list names what is readable.
+                granted_roots(
+                    &crate::sandbox::platform_system_reads()
+                        .iter()
+                        .map(PathBuf::from)
+                        .collect::<Vec<_>>(),
+                    &read_deny,
+                )
+                .into_iter()
+                .filter(|p| !writable.contains(p))
+                .collect()
             } else {
                 let eff = effective_scope(scope);
                 granted_roots(&eff.readable, &read_deny)

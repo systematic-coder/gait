@@ -101,7 +101,15 @@ fn event_kinds(feedback: &gait_proto::gait::sandbox::v1::Feedback) -> Vec<String
         .events
         .iter()
         .map(|event| match event.body.as_ref() {
-            Some(event::Body::Payload(payload)) => format!("payload:{:?}", payload.kind),
+            Some(event::Body::Payload(payload)) => {
+                // Only the variant: payload fields can carry per-run temp paths.
+                let kind = format!("{:?}", payload.kind);
+                let variant = kind
+                    .strip_prefix("Some(")
+                    .and_then(|k| k.split('(').next())
+                    .unwrap_or(&kind);
+                format!("payload:{variant}")
+            }
             Some(event::Body::Replace(_)) => "replace".into(),
             Some(event::Body::Redact(_)) => "redact".into(),
             None => "none".into(),
