@@ -264,7 +264,6 @@ fn feedback_carries_value_and_events() {
             kind: Some(pbjson_types::value::Kind::StringValue("ok".into())),
         }),
         events: vec![event],
-        denied: None,
         final_content: None,
         whitelist_match_items: vec![],
         sandbox_denied: None,
@@ -411,7 +410,6 @@ fn impulse_prefetch_and_feedback_final_content_roundtrip() {
     let fb = Feedback {
         result: None,
         events: vec![],
-        denied: None,
         final_content: Some("new".into()),
         whitelist_match_items: vec![],
         sandbox_denied: None,

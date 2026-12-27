@@ -241,12 +241,6 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let capture = crate::tools::OutputCapture::create(path.clone()).unwrap();
         std::fs::write(&path, &raw).unwrap();
-        let denied = crate::proto::gait::log::v1::SandboxUnlockItem {
-            id: "denial".into(),
-            config_key: None,
-            config_value: None,
-            ..Default::default()
-        };
         let feedback = Feedback {
             result: Some(
                 serde_json::from_value(serde_json::json!({
@@ -255,7 +249,6 @@ mod tests {
                 }))
                 .unwrap(),
             ),
-            denied: Some(denied.clone()),
             ..Default::default()
         };
 
@@ -268,7 +261,6 @@ mod tests {
             crate::types::OutputPresentation::ModelPreview,
             crate::types::OutputPresentation::ModelPreview,
         );
-        assert_eq!(finalized.denied, Some(denied));
         let model: serde_json::Value = serde_json::to_value(finalized.result.unwrap()).unwrap();
         let output = model["output"].as_str().unwrap();
         assert!(output.contains("Tool output truncated by Gait"));
@@ -371,12 +363,6 @@ mod tests {
             std::fs::remove_file(capture.path()).unwrap();
             let original = "the original result";
             let events = vec![Default::default()];
-            let denied = crate::proto::gait::log::v1::SandboxUnlockItem {
-                id: "denied".into(),
-                config_key: None,
-                config_value: None,
-                ..Default::default()
-            };
             let sandbox_denied = crate::proto::gait::log::v1::SandboxDenied {
                 ..Default::default()
             };
@@ -393,7 +379,6 @@ mod tests {
                     serde_json::from_value(serde_json::Value::String(original.into())).unwrap(),
                 ),
                 events: events.clone(),
-                denied: Some(denied.clone()),
                 sandbox_denied: Some(sandbox_denied.clone()),
                 whitelist_match_items: whitelist_match_items.clone(),
                 final_content: final_content.clone(),
@@ -412,7 +397,6 @@ mod tests {
 
             assert_eq!(finalized.is_error, expected_is_error);
             assert_eq!(finalized.events, events);
-            assert_eq!(finalized.denied, Some(denied));
             assert_eq!(finalized.sandbox_denied, Some(sandbox_denied));
             assert_eq!(finalized.whitelist_match_items, whitelist_match_items);
             assert_eq!(finalized.final_content, None);

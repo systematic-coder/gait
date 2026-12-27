@@ -588,7 +588,6 @@ mod tests {
                 body: Some(signal::Body::Feedback(Feedback {
                     result: None,
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     is_error: None,
@@ -673,7 +672,6 @@ mod tests {
                         )),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,

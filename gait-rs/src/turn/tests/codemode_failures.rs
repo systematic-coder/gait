@@ -215,7 +215,6 @@ async fn the_models_own_call_still_gets_the_failure_text() {
         ws.path(),
         ws.path(),
         SESSION,
-        false,
         Some(&spine.writer),
     )
     .await

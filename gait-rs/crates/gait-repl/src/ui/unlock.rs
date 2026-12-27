@@ -5,8 +5,6 @@
 use gait_core::proto::gait::log::v1::SandboxUnlockItem;
 
 /// One line for the REPL prompt: what was blocked, and the key it is not in.
-/// (Mirror of `gait_core`'s `turn::block_text::block_summary`, which is
-/// `pub(crate)` to that crate; the REPL prompt needs the same wording.)
 pub fn block_summary(item: &SandboxUnlockItem) -> String {
     match item.config_key.as_deref() {
         Some(key) => format!(

@@ -470,7 +470,6 @@ async fn hand_body(config: HandConfig) -> HandEnd {
     let feedback = Feedback {
         result: Some(result_proto),
         events: rec.take_buffer(),
-        denied: None,
         final_content,
         whitelist_match_items: vec![],
         sandbox_denied,

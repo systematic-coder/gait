@@ -296,7 +296,7 @@ mod confined_read_tests {
         let cb = codebase();
         // Use `shell cat` so we also exercise the denied-detection in run_tool.rs
         let impulse = shell_impulse(&cb, &format!("cat {secret_path}"), Mode::Deny);
-        let (fb, result) = run_hand(&cb, "shell", impulse);
+        let (_fb, result) = run_hand(&cb, "shell", impulse);
 
         // Clean up AFTER the hand exits (the hand can't write here but we can)
         let _ = std::fs::remove_file(&secret_path);
@@ -306,14 +306,13 @@ mod confined_read_tests {
             "out-of-scope read must NOT return the secret content — got: {result}"
         );
         // Seatbelt denies the read; the shell output should contain "Permission denied"
-        // or "Operation not permitted"; the fb.denied field may also be set.
+        // or "Operation not permitted".
         let denied_in_output = result.contains("Permission denied")
             || result.contains("Operation not permitted")
             || result.contains("error");
         assert!(
-            denied_in_output || fb.denied.is_some(),
-            "out-of-scope read must signal denial — got: {result}, denied={:?}",
-            fb.denied
+            denied_in_output,
+            "out-of-scope read must signal denial — got: {result}"
         );
     }
 
@@ -382,7 +381,7 @@ mod confined_read_tests {
             "control: without MACHINE_IDENTITY_DIR the blanket-read hand must read the file — got: {control}"
         );
 
-        let (fb, denied) = run_hand_with_env(
+        let (_fb, denied) = run_hand_with_env(
             &cb,
             &cb,
             "shell",
@@ -394,11 +393,8 @@ mod confined_read_tests {
             "the machine dir must not be readable through the shell — got: {denied}"
         );
         assert!(
-            denied.contains("Operation not permitted")
-                || denied.contains("Permission denied")
-                || fb.denied.is_some(),
-            "the denial must show up in the output — got: {denied}, denied={:?}",
-            fb.denied
+            denied.contains("Operation not permitted") || denied.contains("Permission denied"),
+            "the denial must show up in the output — got: {denied}",
         );
     }
 
@@ -446,17 +442,14 @@ mod confined_read_tests {
             "control: without the config the blanket-read hand must read the file — got: {control}"
         );
 
-        let (fb, denied) = run(configured_gait_dir.path());
+        let (_fb, denied) = run(configured_gait_dir.path());
         assert!(
             !denied.contains(marker),
             "a configured deny path must not be readable through the shell — got: {denied}"
         );
         assert!(
-            denied.contains("Operation not permitted")
-                || denied.contains("Permission denied")
-                || fb.denied.is_some(),
-            "the denial must show up in the output — got: {denied}, denied={:?}",
-            fb.denied
+            denied.contains("Operation not permitted") || denied.contains("Permission denied"),
+            "the denial must show up in the output — got: {denied}",
         );
     }
 }

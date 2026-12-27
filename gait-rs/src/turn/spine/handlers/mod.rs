@@ -57,7 +57,6 @@ pub(super) fn feedback_result(value: serde_json::Value) -> Feedback {
     Feedback {
         result: Some(proto_value),
         events: vec![],
-        denied: None,
         final_content: None,
         whitelist_match_items: vec![],
         sandbox_denied: None,
@@ -72,7 +71,6 @@ pub fn error_feedback(msg: impl std::fmt::Display, caller: OutputPresentation) -
             kind: Some(pbjson_types::value::Kind::StringValue(msg.to_string())),
         }),
         events: vec![],
-        denied: None,
         final_content: None,
         whitelist_match_items: vec![],
         sandbox_denied: None,

@@ -138,10 +138,8 @@ mod tests {
         }
     }
 
-    fn denial_shown(output: &str, fb: &Feedback) -> bool {
-        output.contains("Permission denied")
-            || output.contains("Operation not permitted")
-            || fb.denied.is_some()
+    fn denial_shown(output: &str) -> bool {
+        output.contains("Permission denied") || output.contains("Operation not permitted")
     }
 
     // The confined shell still loads ld.so and libc (Linux read defaults),
@@ -194,15 +192,14 @@ mod tests {
         );
 
         let narrow = shell_impulse(&cat, false, &[code.path()], &[code.path()], Mode::Deny);
-        let (fb, denied) = run_hand(code.path(), code.path(), narrow, &[]);
+        let (_fb, denied) = run_hand(code.path(), code.path(), narrow, &[]);
         assert!(
             !denied.contains(marker),
             "out-of-scope read must not return the content — got: {denied}"
         );
         assert!(
-            denial_shown(&denied, &fb),
-            "the denial must show up — got: {denied}, denied={:?}",
-            fb.denied
+            denial_shown(&denied),
+            "the denial must show up — got: {denied}",
         );
     }
 
@@ -234,7 +231,7 @@ mod tests {
         std::fs::remove_file(code.path().join("in.txt")).unwrap();
 
         let narrow = shell_impulse(&cmd, true, &[], &[code.path()], Mode::Deny);
-        let (fb, out) = run_hand(code.path(), gait_dir.path(), narrow, &[]);
+        let (_fb, out) = run_hand(code.path(), gait_dir.path(), narrow, &[]);
         assert!(
             code.path().join("in.txt").exists(),
             "the in-scope write must succeed — got: {out}"
@@ -243,11 +240,7 @@ mod tests {
             !target.exists(),
             "the out-of-scope write must not create the file"
         );
-        assert!(
-            denial_shown(&out, &fb),
-            "the denial must show up — got: {out}, denied={:?}",
-            fb.denied
-        );
+        assert!(denial_shown(&out), "the denial must show up — got: {out}",);
     }
 
     // The machine identity dir is denied under a blanket-read scope, where only
@@ -275,7 +268,7 @@ mod tests {
             "control: without MACHINE_IDENTITY_DIR the file must be readable — got: {control}"
         );
 
-        let (fb, denied) = run_hand(
+        let (_fb, denied) = run_hand(
             code.path(),
             code.path(),
             impulse(),
@@ -286,9 +279,8 @@ mod tests {
             "the machine dir must not be readable through the shell — got: {denied}"
         );
         assert!(
-            denial_shown(&denied, &fb),
-            "the denial must show up — got: {denied}, denied={:?}",
-            fb.denied
+            denial_shown(&denied),
+            "the denial must show up — got: {denied}",
         );
     }
 
@@ -327,15 +319,14 @@ mod tests {
             "control: without the config the file must be readable — got: {control}"
         );
 
-        let (fb, denied) = run(configured.path());
+        let (_fb, denied) = run(configured.path());
         assert!(
             !denied.contains(marker),
             "a configured deny path must not be readable through the shell — got: {denied}"
         );
         assert!(
-            denial_shown(&denied, &fb),
-            "the denial must show up — got: {denied}, denied={:?}",
-            fb.denied
+            denial_shown(&denied),
+            "the denial must show up — got: {denied}",
         );
     }
 
@@ -371,13 +362,13 @@ mod tests {
             "control: network All must connect to the live listener — got: {control}"
         );
 
-        let (fb, denied) = run_hand(code.path(), code.path(), impulse(Mode::Deny), &[]);
+        let (_fb, denied) = run_hand(code.path(), code.path(), impulse(Mode::Deny), &[]);
         assert!(
             !denied.contains("CONNECTED-OK"),
             "network Deny must block the connect — got: {denied}"
         );
         assert!(
-            denial_shown(&denied, &fb),
+            denial_shown(&denied),
             "the failure must be a denial, not a refusal — got: {denied}"
         );
         drop(listener);

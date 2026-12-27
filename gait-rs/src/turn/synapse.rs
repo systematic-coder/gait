@@ -25,7 +25,6 @@ pub(crate) fn tool_label(name: &str, args: &serde_json::Value) -> String {
 
 use crate::proto::gait::log::v1::Event;
 use crate::proto::gait::log::v1::SandboxDenied;
-use crate::proto::gait::log::v1::SandboxUnlockItem;
 use crate::proto::gait::log::v1::SandboxWhitelistMatchItem;
 use crate::proto::Recorder;
 use crate::tools::ToolError;
@@ -43,7 +42,7 @@ pub struct ScopeRequest {
 }
 
 /// The motor pathway from a decided tool call to a hand: run the tool and return
-/// `{result, events, denied, whitelist_match_items}`. The inner `result` is the
+/// `{result, events, whitelist_match_items, sandbox_denied}`. The inner `result` is the
 /// tool's own outcome and the outer error is a transport or protocol failure, so a
 /// failed relayed call keeps its records. A `ToolError::Failed` from
 /// `InProcessSynapse` is also kept as the inner result for script callers;
@@ -52,11 +51,6 @@ pub struct ScopeRequest {
 /// Returns `Vec<Event>` (not `Vec<event::Body>`) — Event is serde-derivable via
 /// pbjson, so Phase 2a can pipe the events over the wire directly.
 ///
-/// The third element (`Option<SandboxUnlockItem>`) is `Some` when the hand detected a
-/// kernel-level permission denial (EACCES / EPERM) while executing a `shell`
-/// command under Seatbelt. The turn loop inspects this in supervised mode and
-/// calls `pause_for_unlock`; in auto mode it is ignored and the tool failure
-/// result propagates normally (Phase 2c Task 6).
 // the must_use comes from the async_trait expansion
 #[allow(clippy::double_must_use)]
 #[async_trait::async_trait]
@@ -70,7 +64,6 @@ pub trait Synapse: Send + Sync {
         (
             Result<serde_json::Value, ToolError>,
             Vec<Event>,
-            Option<SandboxUnlockItem>,
             Vec<SandboxWhitelistMatchItem>,
             Option<SandboxDenied>,
         ),
@@ -95,7 +88,6 @@ impl Synapse for InProcessSynapse {
         (
             Result<serde_json::Value, ToolError>,
             Vec<Event>,
-            Option<SandboxUnlockItem>,
             Vec<SandboxWhitelistMatchItem>,
             Option<SandboxDenied>,
         ),
@@ -110,7 +102,7 @@ impl Synapse for InProcessSynapse {
             ) => Err(failed),
             (outcome, caller) => Ok(crate::turn::tool_failure::for_caller(outcome, caller)?),
         };
-        Ok((result, buf.take_buffer(), None, vec![], None))
+        Ok((result, buf.take_buffer(), vec![], None))
     }
 }
 
@@ -118,7 +110,8 @@ impl Synapse for InProcessSynapse {
 
 /// Phase 3 impl: send an `Impulse` Signal to the spine via the Nerve and await
 /// the matching `Feedback` Signal by `corr_id`. The spine bounds the scope,
-/// spawns the sealed hand, and returns `{result, events, denied}`.
+/// spawns the sealed hand, and returns `{result, events, whitelist_match_items,
+/// sandbox_denied}`.
 ///
 /// Selected in `exec.rs` when the brain has a relay handle. When there is no
 /// relay (tests, direct `cargo test`), `InProcessSynapse` is used instead.
@@ -182,7 +175,6 @@ impl Synapse for RelaySynapse {
         (
             Result<serde_json::Value, ToolError>,
             Vec<Event>,
-            Option<SandboxUnlockItem>,
             Vec<SandboxWhitelistMatchItem>,
             Option<SandboxDenied>,
         ),
@@ -274,7 +266,6 @@ impl Synapse for RelaySynapse {
         Ok((
             result,
             feedback.events,
-            feedback.denied,
             feedback.whitelist_match_items,
             feedback.sandbox_denied,
         ))
@@ -386,7 +377,7 @@ mod tests {
     #[tokio::test]
     async fn in_process_synapse_returns_result_and_buffered_events() {
         let syn = InProcessSynapse;
-        let (result, events, denied, whitelist_items, _sandbox_denied) = syn
+        let (result, events, whitelist_items, _sandbox_denied) = syn
             .fire(
                 &EchoTool,
                 serde_json::json!({"k":"v"}),
@@ -407,7 +398,6 @@ mod tests {
             events[0].body.is_some(),
             "buffered event must carry its body"
         );
-        assert!(denied.is_none(), "in-process synapse never signals denial");
         assert!(
             whitelist_items.is_empty(),
             "in-process synapse is unsandboxed — whitelist matching never applies"
@@ -447,7 +437,6 @@ mod tests {
                         )),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,
@@ -458,7 +447,7 @@ mod tests {
         });
 
         let syn = RelaySynapse { writer };
-        let (result, events, denied, whitelist_items, _sandbox_denied) = syn
+        let (result, events, whitelist_items, _sandbox_denied) = syn
             .fire(
                 &EchoTool,
                 serde_json::json!({"k": "v"}),
@@ -472,7 +461,6 @@ mod tests {
 
         assert_eq!(result.unwrap().as_str().unwrap_or(""), "relay-ok");
         assert!(events.is_empty());
-        assert!(denied.is_none());
         assert!(whitelist_items.is_empty());
     }
 
@@ -503,7 +491,6 @@ mod tests {
                         )),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,
@@ -564,7 +551,6 @@ mod tests {
                         kind: Some(pbjson_types::value::Kind::StringValue("ok".to_string())),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,
@@ -618,7 +604,6 @@ mod tests {
                         kind: Some(pbjson_types::value::Kind::StringValue(bounded.into())),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,
@@ -685,7 +670,6 @@ mod tests {
                         kind: Some(pbjson_types::value::Kind::StringValue("ok".to_string())),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,
@@ -755,7 +739,6 @@ mod tests {
                         kind: Some(pbjson_types::value::Kind::StringValue("ok".to_string())),
                     }),
                     events: vec![],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![],
                     sandbox_denied: None,

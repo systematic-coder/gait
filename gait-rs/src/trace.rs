@@ -186,15 +186,13 @@ pub(crate) fn tool_span(tool: &str, session_id: &str, turn_id: &str) -> Span {
 }
 
 /// How a tool call ended, from what the spine can see of its feedback: a
-/// permission denial, a sandbox denial, or a tool-reported error. A command
+/// sandbox denial or a tool-reported error. A command
 /// that ran and exited non-zero is an ordinary result, not a failure here.
 pub(crate) fn tool_outcome_code(
     feedback: &gait_proto::gait::sandbox::v1::Feedback,
 ) -> Option<&'static str> {
     if crate::turn::tool_failure::is_killed_feedback(feedback) {
         Some("gait.tool.killed")
-    } else if feedback.denied.is_some() {
-        Some("gait.tool.permission_denied")
     } else if feedback.sandbox_denied.is_some() {
         Some("gait.tool.sandbox_denied")
     } else if feedback.is_error == Some(true) {
@@ -310,14 +308,6 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(tool_outcome_code(&failed), Some("gait.tool.failed"));
-        let denied = Feedback {
-            denied: Some(Default::default()),
-            ..Default::default()
-        };
-        assert_eq!(
-            tool_outcome_code(&denied),
-            Some("gait.tool.permission_denied")
-        );
     }
 
     #[test]

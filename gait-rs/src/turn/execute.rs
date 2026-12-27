@@ -65,7 +65,6 @@ fn cancelled_tool_result(
         },
         log_event_id: result_event.id,
         full_output: None,
-        denied: None,
     })
 }
 
@@ -448,7 +447,6 @@ pub(crate) async fn run_tools(
                             env.codebase_path,
                             env.gait_dir,
                             env.session_id,
-                            !env.auto && env.sandbox_on,
                             env.relay,
                         )
                         .await
@@ -493,14 +491,6 @@ pub(crate) async fn run_tools(
                     env.provider.clone(),
                 )
                 .await;
-            }
-            // Task 6: if the hand signalled a seal denial and we're in supervised
-            // mode, pause immediately so the user can grant the unlock.
-            // In auto mode the tool failure result propagates normally.
-            if !env.auto && env.sandbox_on {
-                if let Some(denial) = exec.denied.take() {
-                    return Ok(StepOutcome::Pause(PauseKind::SandboxUnlock(vec![denial])));
-                }
             }
             all_results[*i] = Some((exec.part, exec.result));
         }
@@ -625,7 +615,6 @@ pub(crate) async fn run_tools(
                         env.codebase_path,
                         env.gait_dir,
                         env.session_id,
-                        !env.auto && env.sandbox_on,
                         env.relay,
                     )
                     .await
@@ -658,12 +647,6 @@ pub(crate) async fn run_tools(
                             env.provider.clone(),
                         )
                         .await;
-                    }
-                    // Task 6: seal denial in supervised mode → pause for unlock.
-                    if !env.auto && env.sandbox_on {
-                        if let Some(denial) = exec.denied.take() {
-                            return Ok(StepOutcome::Pause(PauseKind::SandboxUnlock(vec![denial])));
-                        }
                     }
                     all_results[*i] = Some((exec.part, exec.result));
                 }
@@ -749,7 +732,6 @@ pub(crate) async fn run_tools(
                         env.codebase_path,
                         env.gait_dir,
                         env.session_id,
-                        !env.auto && env.sandbox_on,
                         env.relay,
                     )
                     .await
@@ -782,12 +764,6 @@ pub(crate) async fn run_tools(
                             env.provider.clone(),
                         )
                         .await;
-                    }
-                    // Task 6: seal denial in supervised mode → pause for unlock.
-                    if !env.auto && env.sandbox_on {
-                        if let Some(denial) = exec.denied.take() {
-                            return Ok(StepOutcome::Pause(PauseKind::SandboxUnlock(vec![denial])));
-                        }
                     }
                     all_results[*i] = Some((exec.part, exec.result));
                 }
@@ -988,25 +964,6 @@ pub(crate) async fn verify_completion(
                     super::session_log::SessionLog::refuse_repeated_item_ids(&body)?;
                     env.emitter.record(body)?;
                     return Ok(StepOutcome::Pause(PauseKind::Permissions));
-                }
-                Ok(super::exec::VerifierDispatchOutcome::NeedsSandboxUnlock(denial)) => {
-                    // Emit pending verified_goal event
-                    let completion = serde_json::json!({
-                        "message": completion_message,
-                        "result": completion_result,
-                        "implicit": completion_implicit,
-                    });
-
-                    env.emitter.record(events::verified_goal(
-                        &attempt_id,
-                        "pending",
-                        &verified_goal,
-                        None,
-                        "",
-                        completion,
-                    ))?;
-
-                    return Ok(StepOutcome::Pause(PauseKind::SandboxUnlock(vec![denial])));
                 }
                 Ok(super::exec::VerifierDispatchOutcome::Denied(reason)) => {
                     // The verifier call was refused by the deny patterns or

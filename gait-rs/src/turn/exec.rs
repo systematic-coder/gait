@@ -29,11 +29,6 @@ pub(super) struct ToolExecResult {
     /// Complete, unfiltered tool output retained outside the prompt/event log.
     /// Synthetic results have no full output because no tool output was produced.
     pub full_output: Option<crate::tools::FullOutput>,
-    /// Set when the hand detected a kernel-level permission denial (EACCES /
-    /// EPERM) from a sealed `shell` command. The turn loop checks this in
-    /// supervised mode and calls `pause_for_unlock`; in auto mode it is ignored
-    /// (the tool failure result propagates normally). Phase 2c Task 6.
-    pub denied: Option<pb::SandboxUnlockItem>,
 }
 
 /// Result of `execute_capability_raw`: the tool's raw output plus what each caller needs.
@@ -41,7 +36,6 @@ pub(super) struct RawExecOutcome {
     pub value: serde_json::Value,
     pub duration: Option<pbjson_types::Duration>,
     pub via_hand: bool,
-    pub denied: Option<pb::SandboxUnlockItem>,
     /// Read only by `capabilities::CapabilityDispatcher::invoke`, which is
     /// itself unreachable in production code under `min` (neither `mcp` nor
     /// `code-mode`) — see the matching `cfg_attr` there.
@@ -69,9 +63,8 @@ pub(super) async fn execute_capability_raw(
     let started = std::time::Instant::now();
     let is_relay_spawn = runs_in_spine(tool.name()) && relay.is_some();
     let via_hand = tool.access().touches_world() || is_relay_spawn;
-    let (res, denied, sandbox_denied): (
+    let (res, sandbox_denied): (
         Result<serde_json::Value, crate::tools::ToolError>,
-        Option<pb::SandboxUnlockItem>,
         Option<pb::SandboxDenied>,
     ) = if via_hand {
         use crate::turn::synapse::{ScopeRequest, Synapse as _};
@@ -93,7 +86,7 @@ pub(super) async fn execute_capability_raw(
                 .await
         };
         match fired {
-            Ok((value, events, denied_item, whitelist_items, sandbox_denied_item)) => {
+            Ok((value, events, whitelist_items, sandbox_denied_item)) => {
                 for event in events {
                     if let Some(body) = event.body {
                         emitter.record(body)?;
@@ -125,9 +118,9 @@ pub(super) async fn execute_capability_raw(
                         sd.hint.clone(),
                     ))?;
                 }
-                (value, denied_item, sandbox_denied_item)
+                (value, sandbox_denied_item)
             }
-            Err(e) => (Err(e), None, None),
+            Err(e) => (Err(e), None),
         }
     } else {
         (
@@ -135,7 +128,6 @@ pub(super) async fn execute_capability_raw(
                 tool.execute(coerced_args.clone(), emitter).await,
                 output_presentation,
             ),
-            None,
             None,
         )
     };
@@ -148,7 +140,6 @@ pub(super) async fn execute_capability_raw(
         value: res.map_err(anyhow::Error::from)?,
         duration,
         via_hand,
-        denied,
         sandbox_denied,
     })
 }
@@ -225,7 +216,6 @@ pub(super) async fn execute_tool_call(
     _codebase: &std::path::Path,
     gait_dir: &std::path::Path,
     session_id: &str,
-    supervised: bool,
     relay: Option<&crate::turn::nerve::NerveWriter>,
 ) -> anyhow::Result<ToolExecResult> {
     let id = tc.tool_call_id.clone();
@@ -243,13 +233,8 @@ pub(super) async fn execute_tool_call(
     // its output string — duration lives in the proto `ToolResult.duration` field
     // and process exit live in `ToolResult.process`. We measure the full
     // tool.execute() call so the timing matches what the model observed.
-    //
-    // `synapse_denied` carries a seal-denial signal from the hand (Phase 2c Task 6):
-    // set when the hand detects EACCES/EPERM in a `shell` command's output while
-    // running under Seatbelt. The turn loop inspects it after execute_tool_call returns.
-
     let outer_started = std::time::Instant::now();
-    let (raw, duration, process, synapse_denied, full_output) = match tools
+    let (raw, duration, process, full_output) = match tools
         .iter()
         .find(|t| t.name() == tc.tool_name)
     {
@@ -267,7 +252,6 @@ pub(super) async fn execute_tool_call(
                     let v = outcome.value;
                     let duration = outcome.duration;
                     let via_hand = outcome.via_hand;
-                    let denied = outcome.denied;
                     let (v, full_output) = if via_hand && relay.is_some() {
                         let full_output =
                             crate::tools::full_output_ref_from_value(&v, gait_dir, session_id)
@@ -311,7 +295,6 @@ pub(super) async fn execute_tool_call(
                             output,
                             duration,
                             Some(pb::ProcessResult { exit_code }),
-                            denied,
                             full_output,
                         )
                     } else if v.is_string() {
@@ -321,11 +304,10 @@ pub(super) async fn execute_tool_call(
                                 .to_owned(),
                             duration,
                             None,
-                            denied,
                             full_output,
                         )
                     } else {
-                        (v.to_string(), duration, None, denied, full_output)
+                        (v.to_string(), duration, None, full_output)
                     }
                 }
                 Err(e) => {
@@ -387,7 +369,6 @@ pub(super) async fn execute_tool_call(
                         value.as_str().unwrap_or_default().to_string(),
                         duration,
                         None,
-                        None,
                         full_output,
                     )
                 }
@@ -410,7 +391,6 @@ pub(super) async fn execute_tool_call(
                 value.as_str().unwrap_or_default().to_string(),
                 None,
                 None,
-                None,
                 full_output,
             )
         }
@@ -421,15 +401,6 @@ pub(super) async fn execute_tool_call(
         }
         (Some(prefix), None) => format!("{prefix}\n{raw}"),
         (None, _) => raw,
-    };
-    // The block text goes after the output is bounded, so it always reaches the
-    // model whole. It names the rule and that the user decides.
-    let output = match synapse_denied.as_ref() {
-        Some(item) => format!(
-            "{output}\n[sandbox] {}",
-            super::block_text::block_text(item, supervised)
-        ),
-        None => output,
     };
     let tr_event = emitter.record(events::tool_result(
         id.clone(),
@@ -447,7 +418,6 @@ pub(super) async fn execute_tool_call(
         result: tool_result,
         log_event_id: tr_event.id,
         full_output,
-        denied: synapse_denied,
     })
 }
 
@@ -503,7 +473,6 @@ pub(super) fn error_tool_result(
         },
         log_event_id: event.id,
         full_output: None,
-        denied: None,
     })
 }
 
@@ -519,8 +488,6 @@ pub(super) enum VerifierDispatchOutcome {
     /// Permission gate or risk classifier denied it, no prompt; the string is
     /// the reason shown to the model.
     Denied(String),
-    /// Sandbox unlock required; contains the unlock item.
-    NeedsSandboxUnlock(pb::SandboxUnlockItem),
 }
 
 /// Dispatch a fixed verifier command through the same permission gate and Synapse
@@ -630,11 +597,6 @@ pub(super) async fn dispatch_verifier(
     .await
     {
         Ok(outcome) => {
-            // Check for sandbox denial
-            if let Some(denied) = &outcome.denied {
-                return Ok(VerifierDispatchOutcome::NeedsSandboxUnlock(denied.clone()));
-            }
-
             // Extract shell execution result from the tool output
             if let (Some(output), Some(exit_code)) =
                 (outcome.value.get("output"), outcome.value.get("exit_code"))
@@ -965,7 +927,6 @@ mod synapse_routing_tests {
             dir.path(),
             dir.path(),
             "stest123",
-            true,
             None, // no relay in test
         )
         .await
@@ -1022,7 +983,6 @@ mod synapse_routing_tests {
                         vec![],
                         None,
                     ))],
-                    denied: None,
                     final_content: None,
                     whitelist_match_items: vec![pb::SandboxWhitelistMatchItem {
                         tool_name: "touch".into(),
@@ -1280,7 +1240,6 @@ mod synapse_routing_tests {
                 gait_dir,
                 gait_dir,
                 id,
-                false,
                 relay,
             ),
         )
@@ -1563,7 +1522,6 @@ mod synapse_routing_tests {
             dir.path(),
             dir.path(),
             id,
-            false,
             None,
         )
         .await
@@ -1586,7 +1544,6 @@ mod synapse_routing_tests {
             dir.path(),
             dir.path(),
             id,
-            false,
             None,
         )
         .await
@@ -1641,19 +1598,9 @@ mod synapse_routing_tests {
             tool_name: "same".into(),
             args: serde_json::json!({}),
         };
-        let empty = execute_tool_call(
-            &tc,
-            &[],
-            &rec,
-            None,
-            dir.path(),
-            dir.path(),
-            id,
-            false,
-            None,
-        )
-        .await
-        .unwrap();
+        let empty = execute_tool_call(&tc, &[], &rec, None, dir.path(), dir.path(), id, None)
+            .await
+            .unwrap();
         assert!(empty
             .result
             .result
@@ -1685,7 +1632,6 @@ mod synapse_routing_tests {
             dir.path(),
             dir.path(),
             id,
-            false,
             None,
         )
         .await
@@ -1998,7 +1944,6 @@ mod synapse_routing_tests {
                             kind: Some(pbjson_types::value::Kind::StringValue(text.clone())),
                         }),
                         events: vec![],
-                        denied: None,
                         final_content: None,
                         whitelist_match_items: vec![],
                         sandbox_denied: None,
@@ -2125,7 +2070,6 @@ mod synapse_routing_tests {
             dir.path(),
             dir.path(),
             "sbound1",
-            false,
             None,
         )
         .await

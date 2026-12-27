@@ -293,7 +293,6 @@ mod exec_replace_tests {
             },
             log_event_id: raw_event.id.clone(),
             full_output: Some(full_output),
-            denied: None,
         };
         let tc = ToolCall {
             tool_call_id: "cid-1".into(),
