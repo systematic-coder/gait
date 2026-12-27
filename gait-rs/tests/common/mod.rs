@@ -213,7 +213,7 @@ impl TurnDriver for MockDriver {
         _session_id: &str,
         _config: &gait_core::config::GaitConfig,
     ) -> anyhow::Result<BrainLaunch> {
-        Ok(BrainLaunch::new(
+        let mut launch = BrainLaunch::new(
             self.codebase.clone(),
             self.gait_bin.clone(),
             Default::default(),
@@ -227,7 +227,9 @@ impl TurnDriver for MockDriver {
             /*allow*/ vec![],
             /*deny*/ vec![],
             /*result_schema*/ None,
-        ))
+        );
+        launch.allow_intree = true;
+        Ok(launch)
     }
     fn on_turn_error(&mut self, sink: &mut dyn TurnSink, e: anyhow::Error) -> ControlFlow<()> {
         sink.diagnostic(Diag::Error, &format!("{e}"));

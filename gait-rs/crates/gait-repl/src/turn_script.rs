@@ -274,60 +274,12 @@ pub(crate) fn write_numbered_frames(gait_dir: &Path, turns: &[Turn]) -> anyhow::
     Ok(())
 }
 
-/// Spins up a throwaway git-inited temp gait-dir configured for the `mock`
+/// Spins up a throwaway temp dir holding a separate gait-dir and codebase
+/// (`<tempdir>/gait`, `<tempdir>/codebase`), configured for the `mock`
 /// inference, points `GAIT_BRAIN_EXE` at `mock_brain_exe`, and isolates
-/// credential discovery from the developer's real auth store — the same
-/// single directory serves as both the gait-dir and the codebase.
-/// `dev_harness::run_script_fresh`'s only consumer (hence `rich-tui`-gated
-/// here too): it drives with `sandbox_on: Some(false)` explicitly, which is
-/// the only thing that makes a shared directory safe (the turn engine's
-/// in-tree guard would otherwise refuse it). `plain::run_plain_script_fresh`
-/// cannot reuse this — the plain REPL's real entry point always passes
-/// `sandbox_on: None` (defaults `true`) — so it uses the sibling-directory
-/// `setup_fresh_gait_dir_and_codebase` below instead.
-#[cfg(feature = "rich-tui")]
-pub(crate) fn setup_fresh_gait_dir(mock_brain_exe: &Path) -> anyhow::Result<tempfile::TempDir> {
-    let ws = tempfile::TempDir::new()?;
-    let gait_dir = ws.path().to_path_buf();
-
-    let repo = git2::Repository::init(&gait_dir)?;
-    let mut cfg = repo.config()?;
-    cfg.set_str("user.name", "repl-drive")?;
-    cfg.set_str("user.email", "repl-drive@test")?;
-    let sig = git2::Signature::now("repl-drive", "repl-drive@test")?;
-    let tree_id = repo.index()?.write_tree()?;
-    let tree = repo.find_tree(tree_id)?;
-    repo.commit(Some("HEAD"), &sig, &sig, "init", &tree, &[])?;
-    if let Ok(mut b) = repo.find_branch("master", git2::BranchType::Local) {
-        let _ = b.rename("main", false);
-    }
-
-    std::fs::create_dir_all(gait_dir.join(".active"))?;
-    std::fs::create_dir_all(gait_dir.join(gait_core::workflow_runs::RUNS_DIR))?;
-    std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#)?;
-
-    // Keep credential discovery hermetic. The mock still follows the normal
-    // auth-resolution path, but it must not inspect the developer's global
-    // auth store (which may be unavailable in a restricted test runner).
-    let auth_home = ws.path().join("gait-home");
-    std::fs::create_dir_all(&auth_home)?;
-    std::env::set_var("GAIT_HOME", &auth_home);
-    std::env::set_var("GAIT_BRAIN_EXE", mock_brain_exe);
-
-    Ok(ws)
-}
-
-/// Like `setup_fresh_gait_dir`, but returns *separate* sibling directories
-/// for the gait-dir and the codebase (`<tempdir>/gait`, `<tempdir>/codebase`)
-/// instead of one shared directory for both. The turn engine's in-tree
-/// safety guard (`embed.rs`'s `gait_dir_inside_codebase`) refuses a sandboxed
-/// turn whose gait-dir sits inside its own codebase; `dev_harness`'s rich-
-/// REPL fixture sidesteps that by driving with `sandbox_on: Some(false)`
-/// explicitly (see `run_script`), but the plain REPL's real entry point
-/// (`run_plain_loop`) always passes `sandbox_on: None` (which the turn
-/// runner defaults to `true`) — so `plain::run_plain_script_fresh`'s own
-/// fixture needs the non-nested layout a real deployment would have, not the
-/// single shared directory `setup_fresh_gait_dir` hands back.
+/// credential discovery from the developer's real auth store.
+/// The gait-dir is kept outside the codebase so the turn engine's in-tree
+/// guard (`embed.rs`'s `gait_dir_inside_codebase`) never refuses it.
 pub(crate) fn setup_fresh_gait_dir_and_codebase(
     mock_brain_exe: &Path,
 ) -> anyhow::Result<(tempfile::TempDir, std::path::PathBuf, std::path::PathBuf)> {
@@ -358,8 +310,7 @@ pub(crate) fn setup_fresh_gait_dir_and_codebase(
     std::fs::create_dir_all(gait_dir.join(gait_core::workflow_runs::RUNS_DIR))?;
     std::fs::write(gait_dir.join("gait.jsonc"), r#"{ "inference": "mock" }"#)?;
 
-    // Keep credential discovery hermetic — same rationale as
-    // `setup_fresh_gait_dir`.
+    // Keep credential discovery hermetic.
     let auth_home = ws.path().join("gait-home");
     std::fs::create_dir_all(&auth_home)?;
     std::env::set_var("GAIT_HOME", &auth_home);

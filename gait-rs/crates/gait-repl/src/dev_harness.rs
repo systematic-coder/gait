@@ -115,16 +115,17 @@ pub async fn run_script(
     Ok(crate::ui::annotate::annotate(&bytes, &theme))
 }
 
-/// Convenience wrapper: spins up a throwaway git-inited temp gait-dir, points
-/// `GAIT_BRAIN_EXE` at `mock_brain_exe`, and calls `run_script`. Returns the
-/// `TempDir` too — it deletes on drop, so the caller must hold it until done.
+/// Convenience wrapper: spins up a throwaway temp dir holding a separate
+/// gait-dir and codebase, points `GAIT_BRAIN_EXE` at `mock_brain_exe`, and
+/// calls `run_script`. Returns the `TempDir` too — it deletes on drop, so the
+/// caller must hold it until done.
 pub async fn run_script_fresh(
     script: &Script,
     mock_brain_exe: &Path,
 ) -> anyhow::Result<(tempfile::TempDir, String)> {
-    let ws = crate::turn_script::setup_fresh_gait_dir(mock_brain_exe)?;
-    let gait_dir = ws.path().to_path_buf();
+    let (ws, gait_dir, codebase) =
+        crate::turn_script::setup_fresh_gait_dir_and_codebase(mock_brain_exe)?;
     let session_id = gait_core::session::new_session_id();
-    let transcript = run_script(&gait_dir, &gait_dir, &session_id, script).await?;
+    let transcript = run_script(&gait_dir, &codebase, &session_id, script).await?;
     Ok((ws, transcript))
 }
