@@ -134,13 +134,73 @@ fn deny_set(denies: &[PathBuf]) -> BTreeSet<PathBuf> {
 fn carve_roots(roots: &[PathBuf], denies: &[PathBuf], rights: Rights) -> Vec<PathRule> {
     let denies = deny_set(denies);
     let mut out = Vec::new();
-    for root in roots {
-        if let Some(r) = resolve_links(root) {
-            carve(&r, &denies, rights, &mut out);
-        }
+    for r in granted_roots(roots, &denies_vec(&denies)) {
+        carve(&r, &denies, rights, &mut out);
     }
     out
 }
+
+fn denies_vec(denies: &BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    denies.iter().cloned().collect()
+}
+
+/// The scope the applier plans from: system reads added when not `read_all`,
+/// and the device nodes every sealed process needs for output and terminals.
+pub(crate) fn effective_scope(scope: &SandboxScope) -> SandboxScope {
+    let mut eff = scope.clone();
+    if !eff.read_all {
+        eff.readable.extend(
+            crate::sandbox::platform_system_reads()
+                .iter()
+                .map(PathBuf::from),
+        );
+    }
+    eff.writable.push("/dev/null".into());
+    eff.writable.push("/dev/tty".into());
+    eff
+}
+
+/// The resolved roots that exist and are not under a deny.
+pub(crate) fn granted_roots(roots: &[PathBuf], denies: &[PathBuf]) -> Vec<PathBuf> {
+    let denies = deny_set(denies);
+    roots
+        .iter()
+        .filter_map(|root| resolve_links(root))
+        .filter(|r| r.exists() && !is_denied(r, &denies))
+        .collect()
+}
+
+/// The write allows inside a write deny that exist on disk, resolved. These
+/// keep their own ReadWrite rule (the carve drops everything under a deny).
+pub(crate) fn granted_write_allows(scope: &SandboxScope) -> Vec<PathBuf> {
+    let existing = |ps: &[PathBuf]| -> Vec<PathBuf> {
+        ps.iter()
+            .map(|p| resolve_links(p).unwrap_or_else(|| p.clone()))
+            .filter(|p| p.exists())
+            .collect()
+    };
+    let roots = existing(&scope.writable);
+    let allows = existing(&scope.write_allow_in_deny);
+    write_allows_within_denies(&roots, &allows)
+}
+
+/// The planner's network plan for `scope`.
+pub(crate) fn net_plan(scope: &SandboxScope) -> NetPlan {
+    let (handle_connect, connect_ports) = match &scope.network {
+        NetworkPolicy::Deny => (true, vec![]),
+        NetworkPolicy::All => (false, vec![]),
+        // Landlock filters by TCP port only; hosts are not enforced.
+        NetworkPolicy::Hosts(_) => (true, vec![80, 443]),
+    };
+    NetPlan {
+        handle_connect,
+        handle_bind: !scope.local_bind,
+        connect_ports,
+    }
+}
+
+/// The kernel ABI from which TCP network rules exist.
+pub(crate) const NET_ABI: i32 = 4;
 
 pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
     let read_denies: Vec<PathBuf> = scope.read_deny.resolved();
@@ -167,15 +227,7 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
     // drops everything under a deny). Only allows that exist get a rule; each
     // is resolved through the one resolver ([`resolve_links`]), or kept
     // as-written when it cannot be resolved.
-    let existing = |ps: &[PathBuf]| -> Vec<PathBuf> {
-        ps.iter()
-            .map(|p| resolve_links(p).unwrap_or_else(|| p.clone()))
-            .filter(|p| p.exists())
-            .collect()
-    };
-    let roots = existing(&scope.writable);
-    let allows = existing(&scope.write_allow_in_deny);
-    for path in write_allows_within_denies(&roots, &allows) {
+    for path in granted_write_allows(scope) {
         let is_dir = path.is_dir();
         write.push(PathRule {
             path,
@@ -184,17 +236,7 @@ pub(crate) fn plan(scope: &SandboxScope) -> LandlockPlan {
         });
     }
 
-    let (handle_connect, connect_ports) = match &scope.network {
-        NetworkPolicy::Deny => (true, vec![]),
-        NetworkPolicy::All => (false, vec![]),
-        // Landlock filters by TCP port only; hosts are not enforced.
-        NetworkPolicy::Hosts(_) => (true, vec![80, 443]),
-    };
-    let net = NetPlan {
-        handle_connect,
-        handle_bind: !scope.local_bind,
-        connect_ports,
-    };
+    let net = net_plan(scope);
 
     let connect = if scope.connect_deny.paths.is_empty() {
         Vec::new()

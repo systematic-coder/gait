@@ -227,17 +227,7 @@ pub(crate) fn apply_with_probe(
         return unavailable(SealError::AbiTooOld(found));
     }
 
-    let mut eff = scope.clone();
-    if !eff.read_all {
-        eff.readable.extend(
-            crate::sandbox::platform_system_reads()
-                .iter()
-                .map(std::path::PathBuf::from),
-        );
-    }
-    eff.writable.push("/dev/null".into());
-    eff.writable.push("/dev/tty".into());
-    let plan = crate::landlock_plan::plan(&eff);
+    let plan = crate::landlock_plan::plan(&crate::landlock_plan::effective_scope(scope));
 
     // ResolveUnix is handled only when the plan carries a connect carve and
     // the ABI supports it; the carve keeps non-denied sockets connectable.

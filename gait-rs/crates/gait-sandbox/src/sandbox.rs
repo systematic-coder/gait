@@ -272,15 +272,29 @@ pub fn platform_system_reads() -> &'static [&'static str] {
     }
     #[cfg(target_os = "linux")]
     {
-        &[
-            "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/dev",
-        ]
+        LINUX_SYSTEM_READS
     }
     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
         &[]
     }
 }
+
+/// The Linux system read roots (see [`platform_system_reads`]).
+pub(crate) const LINUX_SYSTEM_READS: &[&str] = &[
+    "/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/proc", "/dev",
+];
+
+/// The macOS read defaults the Seatbelt profile emits (see `sbpl::platform_read_defaults`).
+/// The `@/` entry is a literal root, not a subpath. Empty off macOS.
+#[cfg(target_os = "macos")]
+pub(crate) const MACOS_READ_DEFAULTS: &[&str] = &[
+    "@/", "/usr", "/System", "/Library", "/bin", "/sbin", "/private", "/var", "/etc", "/dev",
+];
+
+/// Off macOS no read defaults apply.
+#[cfg(not(target_os = "macos"))]
+pub(crate) const MACOS_READ_DEFAULTS: &[&str] = &[];
 
 /// Return the appropriate sandbox for this platform.
 pub fn platform_sandbox() -> Box<dyn Sandbox> {
@@ -1705,7 +1719,26 @@ pub(crate) mod sbpl {
     //! construction), not here. We emit paths verbatim.
 
     use super::{NetworkPolicy, SandboxScope};
+    use crate::sandbox::MACOS_READ_DEFAULTS;
     use std::fmt::Write;
+    use std::path::PathBuf;
+
+    /// The resolved paths `build_sbpl` emits for the scope's grants: the
+    /// readable roots, the writable roots, and the write allows that lie inside
+    /// a write deny. Each is passed through [`super::resolve_links`], keeping the
+    /// as-written path when it cannot be resolved.
+    pub(crate) fn file_grants(scope: &SandboxScope) -> (Vec<PathBuf>, Vec<PathBuf>, Vec<PathBuf>) {
+        let resolve = |ps: &[PathBuf]| -> Vec<PathBuf> {
+            ps.iter()
+                .map(|p| super::resolve_links(p).unwrap_or_else(|| p.to_path_buf()))
+                .collect()
+        };
+        let reads = resolve(&scope.readable);
+        let writes = resolve(&scope.writable);
+        let allows = resolve(&scope.write_allow_in_deny);
+        let within = super::write_allows_within_denies(&writes, &allows);
+        (reads, writes, within)
+    }
 
     /// Minimum set of read-only paths a sealed macOS process needs to exec,
     /// resolve DNS, and do TLS. These are emitted as `(allow file-read* (subpath …))`
@@ -1728,39 +1761,7 @@ pub(crate) mod sbpl {
     /// - `/private/var/db/dyld` no longer exists on macOS Sequoia; kept as comment only.
     #[cfg(target_os = "macos")]
     fn platform_read_defaults() -> &'static [&'static str] {
-        &[
-            // Root directory literal — required for getcwd() and path resolution by dyld/sh.
-            // Must be emitted as (literal "/") not (subpath "/").  Sentinel: prefix with "@".
-            "@/", // /usr (full): dyld, libc, bin, sbin, libexec, share, etc.
-            "/usr",
-            // System frameworks: Foundation, CoreFoundation, PrivateFrameworks, dyld cache.
-            // On macOS Sequoia the dyld shared cache is under:
-            //   /System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld/
-            "/System",
-            // /Library (full): Frameworks, Preferences, Apple, LaunchDaemons, etc.
-            "/Library",
-            // Standard executables — /bin and /sbin are separate mount points on macOS.
-            "/bin", "/sbin",
-            // /private (full): /private/var (db, folders, run, tmp), /private/etc, /private/tmp.
-            "/private",
-            // /var as the non-canonical symlink alias (→ /private/var).
-            // Seatbelt matches pre-symlink-resolution paths for some operations.
-            "/var", // /etc as the non-canonical symlink alias (→ /private/etc).
-            "/etc",
-            // /dev: device nodes (null, urandom, tty, fd, ptmx, dtracehelper).
-            "/dev",
-            // NOTE: /tmp and /private/tmp are intentionally NOT in read defaults.
-            // Processes that need to write temp files get explicit writable scope entries.
-            // Omitting /tmp allows tests to use /tmp as a confidentiality-test sentinel
-            // (out-of-scope reads should be denied).
-        ]
-    }
-
-    /// On non-macOS platforms SBPL is never applied, so no platform defaults are needed.
-    /// The `else` branch in `build_sbpl` still compiles correctly, yielding an empty list.
-    #[cfg(not(target_os = "macos"))]
-    fn platform_read_defaults() -> &'static [&'static str] {
-        &[]
+        MACOS_READ_DEFAULTS
     }
 
     /// Escape a path string for embedding in an SBPL double-quoted literal.
@@ -1887,7 +1888,7 @@ pub(crate) mod sbpl {
             // resolve DNS, and do TLS. Empty on non-macOS (SBPL never applied there).
             // Entries prefixed with "@" are emitted as (literal …) instead of (subpath …).
             // Currently only "@/" uses this — root directory must be a literal, not subpath.
-            for root in platform_read_defaults() {
+            for root in MACOS_READ_DEFAULTS {
                 if let Some(path) = root.strip_prefix('@') {
                     writeln!(s, r#"(allow file-read* (literal "{path}"))"#).unwrap();
                 } else {
@@ -1933,14 +1934,8 @@ pub(crate) mod sbpl {
         }
 
         // Allows inside a write deny come after every deny (last match wins).
-        let canon_all = |ps: &[std::path::PathBuf]| -> Vec<std::path::PathBuf> {
-            ps.iter()
-                .map(|p| super::resolve_links(p).unwrap_or_else(|| p.clone()))
-                .collect()
-        };
-        let roots = canon_all(&scope.writable);
-        let allows = canon_all(&scope.write_allow_in_deny);
-        for p in super::write_allows_within_denies(&roots, &allows) {
+        let (_, _, allows_in_deny) = file_grants(scope);
+        for p in allows_in_deny {
             writeln!(
                 s,
                 r#"(allow file-write* file-read* (subpath "{}"))"#,
