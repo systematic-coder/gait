@@ -39,28 +39,6 @@ async fn initialize_returns_capabilities_with_zero_auth_methods() {
     assert_eq!(resp.protocol_version, ProtocolVersion::V1);
 }
 
-/// Drive `session/new` for `cwd` over a fresh agent, returning the minted
-/// session id and the `SessionMap` the agent was built with (so the caller
-/// can assert bookkeeping).
-async fn drive_session_new(
-    cwd: &std::path::Path,
-) -> agent_client_protocol::Result<(String, SessionMap)> {
-    let map = SessionMap::new();
-    let (channel, server_future) = gait_acp::build_agent(map.clone()).into_channel_and_future();
-    tokio::spawn(server_future);
-    let cwd = cwd.to_path_buf();
-    let session_id = Client
-        .connect_with(channel, async |cx| {
-            let resp = cx
-                .send_request(NewSessionRequest::new(cwd))
-                .block_task()
-                .await?;
-            Ok(resp.session_id.to_string())
-        })
-        .await?;
-    Ok((session_id, map))
-}
-
 #[tokio::test]
 async fn session_new_uses_the_gait_dir_the_map_holds() {
     let t = tempfile::TempDir::new().unwrap();
@@ -114,6 +92,7 @@ async fn session_new_without_gait_dir_errors_not_panics() {
     let err = session_result.expect_err("no gait dir must return a JSON-RPC error");
     let data = err.data.expect("error data");
     assert_eq!(data["code"], "gait.state.gait_dir.not_set");
+    assert_eq!(data["class"], "logical");
     assert!(init_resp.auth_methods.is_empty());
 }
 
@@ -147,17 +126,6 @@ async fn a_gaitref_in_the_session_cwd_is_ignored() {
         .expect("session/new should succeed");
     assert!(map.contains(&gait_dir, &session_id));
     assert!(!map.contains(&named, &session_id));
-}
-
-#[tokio::test]
-async fn new_session_outside_workspace_is_coded_not_set() {
-    let t = tempfile::TempDir::new().unwrap();
-    let Err(err) = drive_session_new(t.path()).await else {
-        panic!("a session with no gait dir must fail");
-    };
-    let data = err.data.expect("error data");
-    assert_eq!(data["code"], "gait.state.gait_dir.not_set");
-    assert_eq!(data["class"], "logical");
 }
 
 /// Task 5: a handler that spawns work and returns immediately must not block
