@@ -120,6 +120,13 @@ fn parse_attestation_flags(argv: &[String]) -> anyhow::Result<AttestationFlags> 
                 flags.gait_dir = Some(PathBuf::from(value));
                 i += 1;
             }
+            arg if arg.starts_with("--gait-dir=") => {
+                let value = &arg["--gait-dir=".len()..];
+                if value.is_empty() {
+                    return Err(coded_error::into_anyhow(ConfigError::GaitDirMissing));
+                }
+                flags.gait_dir = Some(PathBuf::from(value));
+            }
             flag @ ("--send-command" | "--send-arg" | "--send-audience") => {
                 // The value is taken verbatim: a send arg may itself start with `--`.
                 let Some(value) = argv.get(i + 1) else {
@@ -433,6 +440,18 @@ mod tests {
         let flags = parse_attestation_flags(&["--gait-dir".into(), "/var/g".into()]).unwrap();
         assert_eq!(flags.gait_dir, Some(PathBuf::from("/var/g")));
         let error = parse_attestation_flags(&["--gait-dir".into()]).unwrap_err();
+        assert_eq!(code(&error), "gait.acp.config.gait_dir_missing");
+    }
+
+    #[test]
+    fn gait_dir_takes_the_equals_form() {
+        let flags = parse_attestation_flags(&["--gait-dir=/var/g".into()]).unwrap();
+        assert_eq!(flags.gait_dir, Some(PathBuf::from("/var/g")));
+        let flags = parse_attestation_flags(&strs(&["--gait-dir=/var/g", "--require-attestation"]))
+            .unwrap();
+        assert_eq!(flags.gait_dir, Some(PathBuf::from("/var/g")));
+        assert!(flags.require_attestation);
+        let error = parse_attestation_flags(&["--gait-dir=".into()]).unwrap_err();
         assert_eq!(code(&error), "gait.acp.config.gait_dir_missing");
     }
 
