@@ -1,6 +1,18 @@
 use super::with_gait_trailer;
+use fs2::FileExt;
 use git2::{BranchType, IndexAddOption, Repository, Signature};
 use std::path::Path;
+
+// Serialises `git_worktree_add`: libgit2 races on `.git/worktrees/` when two sessions start together.
+fn lock_worktree_creation(repo: &Repository) -> anyhow::Result<std::fs::File> {
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .truncate(false)
+        .open(repo.commondir().join("gait-worktree.lock"))?;
+    file.lock_exclusive()?;
+    Ok(file)
+}
 
 pub trait TraceRepo: Send + Sync {
     fn init_workspace(&self, gait_dir: &Path) -> anyhow::Result<()>;
@@ -79,6 +91,7 @@ impl TraceRepo for GitTraceRepo {
         let _ = std::fs::create_dir_all(gait_dir.join(".active"));
 
         let repo = Repository::open(gait_dir)?;
+        let _worktree_lock = lock_worktree_creation(&repo)?;
         let branch_name = format!("session/{}", session_id);
 
         // Re-attach if branch exists but dir was cleaned
@@ -336,6 +349,7 @@ impl TraceRepo for GitTraceRepo {
         // the index is in place.
         let repo = Repository::open(gait_dir)?;
         let base = repo.find_branch(base_branch, BranchType::Local)?;
+        let _worktree_lock = lock_worktree_creation(&repo)?;
         let base_commit = base.into_reference().peel_to_commit()?;
         let base_tree = base_commit.tree()?;
         let wt_name = new_branch.replace('/', "-");
@@ -982,5 +996,30 @@ mod tests {
             "ls-tree: {listed}"
         );
         assert_eq!(git(&wiki, &["rev-parse", "main"]).trim(), main_commit);
+    }
+
+    #[test]
+    fn first_sessions_in_a_new_gait_dir_can_start_together() {
+        for round in 0..50 {
+            let ws = TempDir::new().unwrap();
+            init_repo_like_gait_init(ws.path());
+            let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+            let handles: Vec<_> = (0..4)
+                .map(|i| {
+                    let dir = ws.path().to_path_buf();
+                    let barrier = barrier.clone();
+                    let id = format!("sr{round:03}{i}");
+                    std::thread::spawn(move || {
+                        barrier.wait();
+                        GitTraceRepo.create_session_worktree(&dir, &id)
+                    })
+                })
+                .collect();
+            for handle in handles {
+                handle.join().unwrap().unwrap_or_else(|e| {
+                    panic!("round {round}: create_session_worktree failed: {e:#}")
+                });
+            }
+        }
     }
 }
