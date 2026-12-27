@@ -47,8 +47,8 @@ continues an existing session by id; `-n`/`--max-iter` caps agentic steps.
 
 `-R`/`--result-schema` (a file) and `--result-schema-json` (inline) declare a JSON Schema
 the final `structured_done` result must match; the two are mutually exclusive. Under `-e`,
-the run's workspace lives under a scratch temp directory that is deleted on exit —
-`--gait-dir` is *not* where an ephemeral run writes, and its diagnostics are lost with it
+the turn's workspace lives under a scratch temp directory that is deleted on exit —
+`--gait-dir` is *not* where an ephemeral turn writes, and its diagnostics are lost with it
 unless `GAIT_DEBUG=1` is set, which keeps the scratch directory and prints its path.
 
 #### `gait`
@@ -171,6 +171,21 @@ write the whole gait dir, and so can:
 - change a background command, and what it may do, between the request and its start;
 - suppress or fake a completion.
 
+**Pause and resume.** The four awaiting states are all the same shape in the
+log: a pause event (`Permissions`, `Clarify`, `Inform` or `SandboxUnlock`)
+carries the pending items, and the answer is a matching reply event
+(`PermissionsReply`, `ClarifyReply`, `InformReply`, `SandboxUnlockReply`) that
+must cover **every** pending id — a partial reply is refused, so an item can
+never be silently dropped. A `SandboxUnlock` pause with more than one item is
+exact only: each item is granted at its own resource, and `--resource` is
+refused by the op's validator, not just by the CLI. When the reply lands the
+session is back to `idle` and the run stays open, so the next message (or
+`gait resume`) continues from the log rather than starting a new turn. The
+REPL and plain front ends read the pending items *before* writing the reply,
+because after the write the state is already `idle` and the config key a
+`global`/`agent` grant persisted could no longer be named in the "saved to
+gait.jsonc" line.
+
 **Undo.** A "turn" in undo is one request you sent, and turn N is the state right
 after that request finished, so restoring to turn 2 after three requests rolls back
 the third. Gait snapshots the codebase at the start and end of each request in a
@@ -185,7 +200,7 @@ code-only undo (`/uc`) the next message you send carries a one-line note
 
 - `/new` — Start a fresh session (aliases: /n)
 - `/undo [N]` — Restore code + transcript to the end of turn N (no N: list turns) (aliases: /u)
-- `/unlock [once|session|global|agent]` — Unlock a held session
+- `/unlock [once|session|global|agent] [1-9]` — Unlock a held session
 
 Commands: `sessions`
 
@@ -291,7 +306,8 @@ file on disk has changed; without it an edited script is a hard error.
 `--force-rerun <step-id>` accepts re-running a step that was still running when the
 run was interrupted; its earlier side effects are not undone. `gait workflow list`
 and `log` only see workflow runs, never ordinary tasks or REPL turns. `gait workflow
-run` exits 2 when paused at a gate and 0 when paused at a turn without a prompt.
+run` exits 2 when paused at a gate. Every turn needs a prompt; use `gate` to wait
+for a person.
 
 In `gait workflow list`, `live` is true while a gait process is running the workflow,
 whatever `status` says: a run whose process was killed keeps status `running` with `live`
@@ -334,7 +350,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
 
           [env: GAIT_DIR]
 
@@ -371,11 +387,13 @@ into the same turn so the model can fix it. The command is fixed at session star
 
 ### Where things live
 
-`--gait-dir` and `--codebase` resolve in this order: the explicit flag, then the
-`GAIT_DIR` / `CODEBASE` environment variable, then a `.gaitref` file found by walking
-up from the current directory (`gait link` writes these), then the current directory.
-If no gait-dir is found, commands that need one exit 65 with `no gait dir: pass
---gait-dir <path> or set $GAIT_DIR`.
+`--gait-dir` resolves in this order: the explicit flag, then the `GAIT_DIR`
+environment variable. Nothing else is searched. If neither is given, commands that
+need a gait dir exit 65 with `no gait dir: pass --gait-dir <dir> or set GAIT_DIR`.
+A run is refused when the gait dir is inside the codebase, sandbox on or off;
+`--allow-intree` overrides that.
+
+`--codebase` is the flag; without it the codebase is the current directory.
 
 `--identity-dir <path>` names the agent identity directory whose keys sign direct events.
 It sets `GAIT_IDENTITY_DIR` for the process and every child it spawns, so brain
@@ -389,6 +407,45 @@ may help, 70 for an unclassified error; a clap usage error exits 2.
 
 A session's log is `<gait-dir>/sessions/<id>/log.jsonl`, its in-flight worktree is
 `<gait-dir>/.active/<id>/`, and configuration is `<gait-dir>/gait.jsonc`.
+
+### Exit codes in detail
+
+A command that fails exits with the code of its error's class:
+
+- 65 (logical): the input or request is wrong. Examples: a bad model string, an unknown
+  provider, a missing API key, an invalid credential, an invalid config entry, a provider
+  HTTP 4xx other than 429 (such as 400 or 401), a missing local model.
+- 69 (infrastructure): gait or a process it runs failed, and the same call will not work
+  on retry as it is. Examples: the brain process died before finishing its turn, the brain
+  could not be started, the provider reported itself overloaded, the provider stream ended
+  early or sent a malformed response, a local engine could not start.
+- 75 (transient): retrying may help. Examples: the LLM timed out, a connection failed or
+  timed out before the first byte, the provider answered 429 or 500 to 504.
+- 70 (unclassified): the error has no code, so gait cannot say what kind of failure it is.
+- 2: a clap usage error.
+- 73: the run lock is held: another run holds the `--lock-file` of a workflow run, so no
+  run was created.
+- 143: the run was stopped by `gait workflow abort` or a SIGTERM (130: by a SIGINT).
+
+A failed run's final JSON line on stdout carries the reason under `state.failed`:
+`errorCode`, `errorClass` and `message`, copied from the failed turn. A failure with no
+code leaves `errorCode` and `errorClass` out, and `message` still says what happened.
+
+A failed `session/prompt` over ACP (`gait acp`) answers with a JSON-RPC error whose `data`
+holds `code` and `class`. When gait knows why the provider turned the request away,
+`data.errorKind` says so:
+
+- `authentication_failed`: the provider answered 401 or reported a credential error, or
+  there is no usable credential (no API key, not signed in, an expired or refused login,
+  a linked CLI without one). A 403 counts only when its error code or type names the
+  credential: a new login does not fix an account, plan, model, region or content refusal.
+  At the sign-in token service a 401 counts and a 403 counts only when its error code says
+  the sign-in is spent. A rejected client registration (`invalid_client`) has no kind, since
+  a new login reuses it: run `gait auth logout --id openai-signin --forget` first.
+- `rate_limit`: the provider answered 429 or reported its own limit code.
+
+Any other failure has no `errorKind`. A failure with one answers with JSON-RPC code
+-32603.
 
 ### Skills
 
@@ -415,6 +472,12 @@ or the REPL's `/skill` command — this works in every Gait build.
 - `max_iter` — Max turn iterations before giving up. Defaults to 100 when absent.
 - `output_schema_retries` — Max retries when an LLM result fails output_schema validation.
 - `preview` — When to render edit/write previews. Defaults to on-ask.
+- `provider_stall_timeout_secs` — Seconds without model output (text, reasoning or tool-call data; keepalives do not count) before a model call is cut off with a stall timeout. User-set only; the agent never picks it.
+- `providers` — User-defined provider entries. A new id adds an OpenAI-chat-wire provider used as `<id>/<model>`; a built-in id overrides only that provider's base URL. Syntax-validated in Strict config loads.
+- `providers[].base_url` — Base URL of the OpenAI-chat-compatible endpoint.
+- `providers[].id` — Provider id used in model strings (`<id>/<model>`). Lowercase alphanumerics and dashes; a built-in id overrides that provider's base URL.
+- `providers[].key_env` — Optional NAME of the environment variable holding the API key. Never a key itself. When absent the auth store is consulted by provider id.
+- `providers[].requires_key` — Whether the provider needs a key. Defaults to true; set false for a keyless local server.
 - `result_schema` — JSON Schema that `result` in `structured_done` must conform to. If set, harness validates and retries on mismatch (up to output_schema_retries).
 - `sandbox` — Sandbox policy for shell/process/file execution. Strict-by-default (`on: true`, empty allow-lists, network off) so that engagement is safe unless the user explicitly opts in.
 - `sandbox.deny` — Exact files and directories denied inside `readable`/`writable`. Present in a user's `gait.jsonc` (scaffolded by `gait init`), authoritative once there — see spec §3. Every entry is a literal path or directory; a wildcard or relative entry is a config error. Missing sub-fields (not present at all, distinct from an empty array) fall back to `default_deny_paths()` via the function-based serde default above.
@@ -587,7 +650,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -627,7 +690,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -665,7 +728,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -706,7 +769,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -747,7 +810,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -794,7 +857,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -853,7 +916,7 @@ Options:
           Show what would be acted on and change nothing.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -903,15 +966,15 @@ Options:
           Show what would be acted on and change nothing.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
       --force
           Override a safety check: `init` may create the gait directory inside a codebase's git repository (a turn there then needs `--allow-intree`), `discard --all` may discard more than one session, `manual install` replaces an existing manual.
+
+      --identity-dir <identity_dir>
+          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
 
   -h, --help
           Print help
@@ -959,7 +1022,7 @@ Options:
           - mode:    Saved to the active mode's MODE.md
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1000,7 +1063,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1049,16 +1112,16 @@ Options:
       --agent <agent>
           The agent config to change, for `--scope agent`: its name for `unlock`, the path of its `.md` file for `register` and `unregister`.
 
-      --resource <resource>
-          The resource entry to grant instead of the item's exact resource. Refused on a pause with more than one item and when the entry is not in the item's resource list.
-
       --compact
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
+
+      --resource <resource>
+          The resource entry to grant instead of the item's exact resource. Refused on a pause with more than one item and when the entry is not in the item's resource list.
 
       --identity-dir <identity_dir>
           Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
@@ -1100,7 +1163,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1138,7 +1201,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1183,7 +1246,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1231,7 +1294,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1282,7 +1345,7 @@ Options:
           Override that tool's home directory.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1330,7 +1393,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1378,7 +1441,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1423,7 +1486,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1468,7 +1531,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1513,7 +1576,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1550,7 +1613,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1595,7 +1658,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1646,7 +1709,7 @@ Options:
           Begin compacting the conversation when it reaches this many tokens.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1718,7 +1781,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1763,7 +1826,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1805,7 +1868,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1850,7 +1913,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -1901,18 +1964,18 @@ Options:
           A tool pattern the mode denies (repeatable).
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
       --steer <steer>
           Free-form steering text added to the prompt.
 
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
       --description <description>
           A one-line description; required when registering a skill.
+
+      --identity-dir <identity_dir>
+          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
 
   -h, --help
           Print help
@@ -1955,7 +2018,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2000,7 +2063,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2045,7 +2108,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2093,7 +2156,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2135,7 +2198,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2180,7 +2243,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2225,7 +2288,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2267,7 +2330,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2329,15 +2392,15 @@ Options:
           The program that starts an MCP server.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
       --args <args>
           The arguments for `--command`, as one string split on spaces.
+
+      --identity-dir <identity_dir>
+          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
 
       --description <description>
           A one-line description; required when registering a skill.
@@ -2429,7 +2492,7 @@ Options:
           The agent config to change, for `--scope agent`: its name for `unlock`, the path of its `.md` file for `register` and `unregister`.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2485,7 +2548,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2538,7 +2601,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2594,7 +2657,7 @@ Options:
           The session id the change applies to.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2650,7 +2713,7 @@ Options:
           The session id the change applies to.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2695,49 +2758,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
-          
-          [env: GAIT_DIR]
-
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
-  -h, --help
-          Print help
-```
-
-Access: writes
-
-Paths: cli
-
-| Code | Class | Exit |
-|---|---|---|
-| gait.op.not_found | logical | 65 |
-| gait.op.conflict | logical | 65 |
-| gait.op.session_busy | transient | 75 |
-| gait.op.confirmation_required | logical | 65 |
-| gait.op.invalid | logical | 65 |
-| gait.cli.usage | logical | 65 |
-| gait.cli.invalid_input | logical | 65 |
-| gait.cli.not_found | logical | 65 |
-| gait.cli.failed | infrastructure | 69 |
-
-### gait link
-
-```text
-Point the current directory at the gait directory `--gait-dir` by writing a `.gaitref` file.
-
-Usage: gait link [OPTIONS]
-
-Options:
-      --pretty
-          Indent the JSON output.
-
-      --compact
-          Print the JSON output on one line.
-
-      --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2790,7 +2811,7 @@ Options:
           [default: 8192]
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2799,13 +2820,13 @@ Options:
           
           [default: 0]
 
-      --identity-dir <identity_dir>
-          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
-
       --compaction-threshold-tokens <compaction_threshold_tokens>
           Begin compacting the conversation when it reaches this many tokens.
           
           [default: 6000]
+
+      --identity-dir <identity_dir>
+          Agent identity directory. Sets GAIT_IDENTITY_DIR for this process and every child it spawns.
 
   -h, --help
           Print help
@@ -2845,7 +2866,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2890,7 +2911,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2938,7 +2959,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
@@ -2978,7 +2999,7 @@ Options:
           Print the JSON output on one line.
 
       --gait-dir <gait_dir>
-          The gait directory to use. Without it, `$GAIT_DIR` and then a `.gait/` directory or `.gaitref` file found walking up from the current directory are used.
+          The gait directory to use. Without it, `$GAIT_DIR`. Nothing is searched for.
           
           [env: GAIT_DIR]
 
