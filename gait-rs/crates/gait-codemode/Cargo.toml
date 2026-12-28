@@ -37,3 +37,7 @@ path = "tests/main.rs"
 [[test]]
 name = "signal_interrupt"
 path = "tests/signal_interrupt.rs"
+
+[[test]]
+name = "oom_probe"
+path = "tests/oom_probe.rs"

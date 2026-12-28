@@ -334,3 +334,47 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod probe {
+    use super::*;
+    use gait_codemode::{ApiSurface, CapabilityHost, HostError, Limits};
+
+    struct H(std::sync::Arc<McpClient>);
+    #[async_trait::async_trait]
+    impl CapabilityHost for H {
+        async fn call(&self, ns: &str, m: &str, a: Value) -> Result<Value, HostError> {
+            let _ = ns;
+            self.0.call_tool(m, a, None).await.map_err(|e| HostError::Failed(e.to_string()))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn live_mcp_through_code_mode() {
+        let def: McpServerDef = serde_json::from_value(serde_json::json!({
+            "name": "probe", "command": "python3",
+            "args": [std::env::var("PROBE_SERVER").unwrap()]
+        })).unwrap();
+        let c = std::sync::Arc::new(McpClient::connect(&def).await.unwrap());
+        let defs = c.discover_tools().await.unwrap();
+        for d in &defs {
+            eprintln!("PROBE tool {} schema={} out={:?}", d.name, d.schema, d.output_schema);
+        }
+        let h = H(c.clone());
+        let src = "const r = await gait.probe.list_issues({owner:'a',repo:'b'}); \
+                   const i = typeof r==='string'?JSON.parse(r):r; \
+                   return {n:i.length, urgent:i.filter(x=>x.labels.some(l=>l.name==='p0')).map(x=>x.number)};";
+        let t = std::time::Instant::now();
+        let r = gait_codemode::run(src, ApiSurface::default(), &h, Limits::default()).await;
+        eprintln!("PROBE script-filter {:?} ({} ms)", r.map(|v| v.to_string().chars().take(120).collect::<String>()), t.elapsed().as_millis());
+        let r = gait_codemode::run("return await gait.probe.typed({n:21});", ApiSurface::default(), &h, Limits::default()).await;
+        eprintln!("PROBE typed {:?}", r);
+        for mb in [1u32, 8, 30, 60] {
+            let t = std::time::Instant::now();
+            let r = gait_codemode::run(&format!("const r = await gait.probe.big({{mb:{mb}}}); return (typeof r==='string'?r:JSON.stringify(r)).length;"), ApiSurface::default(), &h, Limits::default()).await;
+            eprintln!("PROBE big-{mb}MB {:?} ({} ms)", r, t.elapsed().as_millis());
+        }
+        let r = gait_codemode::run("return await gait.probe.list_issues({owner:1});", ApiSurface::default(), &h, Limits::default()).await;
+        eprintln!("PROBE bad-args-reaches-server {:?}", r);
+    }
+}
