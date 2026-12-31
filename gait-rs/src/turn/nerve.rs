@@ -8,12 +8,12 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Context;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{oneshot, Mutex};
+use tokio::sync::{mpsc, oneshot, Mutex};
 
 use gait_proto::gait::sandbox::v1::Signal;
 
@@ -144,6 +144,9 @@ pub struct NerveWriter {
     inner: Arc<Mutex<Box<dyn tokio::io::AsyncWrite + Send + Unpin>>>,
     next_corr_id: Arc<AtomicU64>,
     pending: Pending,
+    /// Asks the task that writes queued events to empty its queue. Set once by
+    /// `attach_flush`; writers that never set it (tests) skip the wait.
+    flush: Arc<OnceLock<mpsc::UnboundedSender<oneshot::Sender<()>>>>,
 }
 
 impl NerveWriter {
@@ -152,8 +155,17 @@ impl NerveWriter {
         self.next_corr_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    /// Install the request channel of the task that writes queued events. Each
+    /// request is answered once that task has written every event queued before it.
+    pub fn attach_flush(&self, flush: mpsc::UnboundedSender<oneshot::Sender<()>>) {
+        if self.flush.set(flush).is_err() {
+            panic!("nerve: an event flush is already attached");
+        }
+    }
+
     /// Register a oneshot that will receive the `Feedback` (or `Append` ack) for
-    /// the given `corr_id`, then write `signal` to the pipe.
+    /// the given `corr_id`, then write `signal` to the pipe. Events queued before
+    /// this call are written to the pipe first.
     pub async fn send_and_register(
         &self,
         signal: &Signal,
@@ -163,8 +175,24 @@ impl NerveWriter {
             let mut p = self.pending.lock().await;
             p.insert(signal.corr_id, tx);
         }
+        self.await_queued_events().await;
         self.send_one_way(signal).await?;
         Ok(rx)
+    }
+
+    /// Wait until the event-writing task has written every event queued so far.
+    /// If that task has already ended, it wrote them all before it ended.
+    async fn await_queued_events(&self) {
+        let Some(flush) = self.flush.get() else {
+            return;
+        };
+        let (answer, answered) = oneshot::channel();
+        if flush.send(answer).is_err() {
+            return;
+        }
+        if answered.await.is_err() {
+            // The task ended before answering, after writing its whole queue.
+        }
     }
 
     /// Write a one-way signal that does NOT expect a reply (e.g. `Append`).
@@ -197,6 +225,7 @@ where
         inner: Arc::new(Mutex::new(Box::new(write_half))),
         next_corr_id: Arc::new(AtomicU64::new(1)),
         pending: pending.clone(),
+        flush: Arc::new(OnceLock::new()),
     };
 
     let handle = tokio::spawn(async move {

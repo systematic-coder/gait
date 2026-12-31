@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::embed::LoopConfig;
 use crate::port::output::{CliSink, Diag, TurnSink};
@@ -86,16 +86,42 @@ async fn send_terminated_after_relays(
     nerve_writer.send_one_way(terminated).await.ok();
 }
 
+async fn relay_append(writer: &NerveWriter, evt: Event) {
+    let sig = Signal {
+        corr_id: 0,
+        body: Some(signal::Body::Append(Append { event: Some(evt) })),
+    };
+    writer.send_one_way(&sig).await.ok();
+}
+
 fn start_brain_relays(nerve_writer: &NerveWriter) -> (BrainRelaySenders, BrainRelayTasks) {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<Event>();
+    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+    nerve_writer.attach_flush(flush_tx);
     let relay_writer = nerve_writer.clone();
     let append_handle = tokio::spawn(async move {
-        while let Some(evt) = event_rx.recv().await {
-            let sig = Signal {
-                corr_id: 0,
-                body: Some(signal::Body::Append(Append { event: Some(evt) })),
-            };
-            relay_writer.send_one_way(&sig).await.ok();
+        let mut flush_open = true;
+        loop {
+            tokio::select! {
+                evt = event_rx.recv() => {
+                    let Some(evt) = evt else { break };
+                    relay_append(&relay_writer, evt).await;
+                }
+                answer = flush_rx.recv(), if flush_open => {
+                    let Some(answer) = answer else {
+                        flush_open = false;
+                        continue;
+                    };
+                    // Every event queued before the request is in the channel
+                    // already: write them all, then let the requester go on.
+                    while let Ok(evt) = event_rx.try_recv() {
+                        relay_append(&relay_writer, evt).await;
+                    }
+                    if answer.send(()).is_err() {
+                        // The requester stopped waiting; nothing is left to order.
+                    }
+                }
+            }
         }
     });
 
@@ -716,7 +742,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use crate::proto::gait::log::v1::{payload, stream_item, StreamItem};
-    use gait_proto::gait::sandbox::v1::{signal, Signal, Terminated};
+    use gait_proto::gait::sandbox::v1::{signal, Impulse, Signal, Terminated};
 
     #[tokio::test]
     async fn interrupt_grace_ends_at_once_without_a_parent() {
@@ -913,6 +939,55 @@ mod tests {
             }
         }
         panic!("missing Terminated signal");
+    }
+
+    /// A tool request must not overtake the events queued before it: the
+    /// relay has not run yet when the request is sent, so the events must be
+    /// flushed ahead of the request by `send_and_register` itself.
+    #[tokio::test]
+    async fn a_request_is_written_after_the_events_queued_before_it() {
+        let (brain_write, mut spine_read) = tokio::io::duplex(64 * 1024);
+        let (nerve_writer, _reader_handle) =
+            crate::turn::nerve::start_nerve(tokio::io::empty(), brain_write);
+        let (senders, _relay_tasks) = super::start_brain_relays(&nerve_writer);
+
+        let queued = gait_proto::envelope::mint(
+            crate::proto::events::assistant_text("queued".into()),
+            None,
+            gait_proto::envelope::EventScope::Step {
+                run: 0,
+                turn: 0,
+                step: 0,
+            },
+        );
+        senders
+            .event_tx
+            .send(queued.clone())
+            .expect("append relay must be open");
+
+        let request = Signal {
+            corr_id: nerve_writer.alloc_corr_id(),
+            body: Some(signal::Body::Impulse(Impulse {
+                tool: "read".into(),
+                ..Default::default()
+            })),
+        };
+        let _reply = nerve_writer
+            .send_and_register(&request)
+            .await
+            .expect("request must be sent");
+
+        let first = crate::turn::nerve::read_signal(&mut spine_read)
+            .await
+            .expect("valid first signal");
+        match first.body {
+            Some(signal::Body::Append(append)) => assert_eq!(append.event, Some(queued)),
+            other => panic!("the queued event must come first, got {other:?}"),
+        }
+        let second = crate::turn::nerve::read_signal(&mut spine_read)
+            .await
+            .expect("valid second signal");
+        assert_eq!(second, request);
     }
 
     fn provider(id: &str, url: &str) -> crate::config::ProviderConfig {
