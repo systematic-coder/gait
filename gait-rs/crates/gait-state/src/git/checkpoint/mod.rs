@@ -111,9 +111,9 @@ fn write_exclude(codebase_repo: Option<&Repository>, git_dir: &Path) -> anyhow::
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
-        bytes.extend_from_slice(b"\n.git\n");
+        bytes.extend_from_slice(b"\n.git\n.gait-write-*\n");
     } else {
-        bytes.extend_from_slice(b".git\n");
+        bytes.extend_from_slice(b".git\n.gait-write-*\n");
     }
     std::fs::write(info_dir.join("exclude"), bytes)?;
     Ok(())

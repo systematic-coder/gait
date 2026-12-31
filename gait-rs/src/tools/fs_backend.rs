@@ -83,8 +83,11 @@ impl FsBackend for LocalFs {
         Ok(buf)
     }
 
+    /// Writes by rename, so a reader that already opened the file (libgit2
+    /// memory-maps checkpointed files) keeps the old bytes instead of seeing
+    /// the file emptied under it. See [`write_by_rename`] for the steps.
     fn write(&self, path: &Path, contents: &[u8]) -> std::io::Result<()> {
-        std::fs::write(path, contents)
+        write_by_rename(path, contents)
     }
 
     fn create_dir_all(&self, path: &Path) -> std::io::Result<()> {
@@ -93,6 +96,112 @@ impl FsBackend for LocalFs {
 
     fn exists(&self, path: &Path) -> bool {
         path.exists()
+    }
+}
+
+/// Longest symlink chain `write` follows before giving up, as the OS does.
+const MAX_LINK_HOPS: usize = 40;
+
+/// Prefix of the temp files `write_by_rename` creates next to a target. The
+/// checkpoint excludes `.gait-write-*` so these never enter a snapshot.
+const WRITE_TEMP_PREFIX: &str = ".gait-write-";
+
+/// Replace the file at `path` with `contents` without truncating it in place.
+///
+/// Symlinks are followed so the link itself survives. Anything that exists and
+/// is not a regular file is written directly. For a regular file the bytes go
+/// to a `.gait-write-<uuid>` temp file in the same folder, which is then renamed
+/// over the target, keeping the target's permissions. If the folder refuses
+/// new files the write goes in place instead.
+fn write_by_rename(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    use std::fs::OpenOptions;
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let target = resolve_write_target(path)?;
+    let existing = match std::fs::metadata(&target) {
+        Ok(meta) if !meta.is_file() => return std::fs::write(&target, contents),
+        Ok(meta) => Some(meta.permissions()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+
+    // A rename ignores the file's own write bit, so check it first.
+    if existing.is_some() {
+        OpenOptions::new().write(true).open(&target)?;
+    }
+
+    let folder = target.parent().unwrap_or_else(|| Path::new("."));
+    let temp = folder.join(format!("{WRITE_TEMP_PREFIX}{}", uuid::Uuid::new_v4()));
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    if existing.is_some() {
+        // The target's content must not be readable by others while it is staged.
+        options.mode(0o600);
+    }
+    let file = match options.open(&temp) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+            return std::fs::write(&target, contents);
+        }
+        Err(error) => return Err(error),
+    };
+
+    if let Err(first) = stage_and_rename(file, &temp, &target, contents, existing) {
+        return Err(match std::fs::remove_file(&temp) {
+            Ok(()) => first,
+            Err(remove) => std::io::Error::new(
+                first.kind(),
+                format!(
+                    "{first}; also failed to remove temp file {}: {remove}",
+                    temp.display()
+                ),
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Fill the staged temp file, give it the target's permissions, and rename it
+/// over the target.
+fn stage_and_rename(
+    mut file: std::fs::File,
+    temp: &Path,
+    target: &Path,
+    contents: &[u8],
+    permissions: Option<std::fs::Permissions>,
+) -> std::io::Result<()> {
+    use std::io::Write;
+    file.write_all(contents)?;
+    if let Some(permissions) = permissions {
+        file.set_permissions(permissions)?;
+    }
+    drop(file);
+    std::fs::rename(temp, target)
+}
+
+/// Follow `path` through any symlinks and return the final path, which may not
+/// exist yet (a dangling link names the file to create). Relative link targets
+/// are resolved against the link's folder. Gives up with `ELOOP` after
+/// [`MAX_LINK_HOPS`] hops.
+fn resolve_write_target(path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = path.to_path_buf();
+    let mut hops = 0;
+    loop {
+        let meta = match std::fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(current),
+            Err(error) => return Err(error),
+        };
+        if !meta.file_type().is_symlink() {
+            return Ok(current);
+        }
+        if hops == MAX_LINK_HOPS {
+            return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+        }
+        hops += 1;
+        let link = std::fs::read_link(&current)?;
+        let folder = current.parent().unwrap_or_else(|| Path::new(""));
+        current = folder.join(link);
     }
 }
 
@@ -233,5 +342,110 @@ mod tests {
     #[test]
     fn local_fs_captured_write_is_none() {
         assert!(LocalFs.captured_write().is_none());
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    fn set_mode(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    #[test]
+    fn a_reader_that_opened_the_file_before_a_write_still_reads_the_old_bytes() {
+        use std::io::Read;
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("f.txt");
+        std::fs::write(&path, "old").unwrap();
+        let mut open = std::fs::File::open(&path).unwrap();
+
+        LocalFs.write(&path, b"new").unwrap();
+
+        let mut old = String::new();
+        open.read_to_string(&mut old).unwrap();
+        assert_eq!(old, "old", "the open handle must keep the old bytes");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
+        let names: Vec<std::ffi::OsString> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("f.txt")]);
+    }
+
+    #[test]
+    fn write_keeps_mode_and_follows_a_symlink() {
+        use std::os::unix::fs::symlink;
+        let dir = TempDir::new().unwrap();
+        let target = dir.path().join("target.txt");
+        std::fs::write(&target, "old").unwrap();
+        set_mode(&target, 0o750);
+        let link = dir.path().join("link.txt");
+        symlink("target.txt", &link).unwrap();
+
+        LocalFs.write(&link, b"new").unwrap();
+
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "the link must stay a link"
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "new");
+        assert_eq!(mode_of(&target), 0o750);
+
+        // A link whose target does not exist yet: the target is created.
+        let dangling = dir.path().join("dangling.txt");
+        symlink("created.txt", &dangling).unwrap();
+        LocalFs.write(&dangling, b"hi").unwrap();
+        assert!(std::fs::symlink_metadata(&dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("created.txt")).unwrap(),
+            "hi"
+        );
+    }
+
+    #[test]
+    fn write_goes_in_place_when_the_folder_refuses_new_files() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("locked");
+        std::fs::create_dir(&folder).unwrap();
+        let file = folder.join("f.txt");
+        std::fs::write(&file, "old").unwrap();
+        set_mode(&file, 0o644);
+        set_mode(&folder, 0o555);
+
+        let result = LocalFs.write(&file, b"new");
+
+        // Restore the folder before the temp dir drops, even when the write failed.
+        set_mode(&folder, 0o755);
+        result.unwrap();
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+    }
+
+    #[test]
+    fn write_refuses_a_read_only_file() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("ro.txt");
+        std::fs::write(&path, "old").unwrap();
+        set_mode(&path, 0o444);
+
+        let result = LocalFs.write(&path, b"new");
+
+        // Restore so the temp dir can clean up, even when the assertions fail.
+        set_mode(&path, 0o644);
+        assert!(result.is_err(), "a read-only file must refuse the write");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
+        let names: Vec<std::ffi::OsString> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("ro.txt")]);
     }
 }

@@ -910,3 +910,23 @@ fn tracked_path_behind_a_symlinked_folder_is_not_snapshotted() {
         "the file outside the codebase must be untouched"
     );
 }
+
+#[test]
+fn checkpoint_skips_a_write_temp_file() {
+    let (ws, cb, id) = fixture();
+    std::fs::create_dir_all(cb.path().join("sub")).unwrap();
+    std::fs::write(cb.path().join(".gait-write-abc"), "tmp\n").unwrap();
+    std::fs::write(cb.path().join("sub/.gait-write-def"), "tmp\n").unwrap();
+    GitCheckpointRepo.init(ws.path(), &id, cb.path()).unwrap();
+    let sha = GitCheckpointRepo
+        .checkpoint(ws.path(), &id, cb.path(), checkpoint_boundary(1))
+        .unwrap();
+    assert!(
+        !shadow_has_path(ws.path(), &id, &sha, ".gait-write-abc"),
+        "a write temp file must not be checkpointed"
+    );
+    assert!(
+        !shadow_has_path(ws.path(), &id, &sha, "sub/.gait-write-def"),
+        "a nested write temp file must not be checkpointed"
+    );
+}
