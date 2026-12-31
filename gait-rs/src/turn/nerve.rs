@@ -13,7 +13,7 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Context;
 use prost::Message;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, Mutex};
+use tokio::sync::{oneshot, Mutex};
 
 use gait_proto::gait::sandbox::v1::Signal;
 
@@ -146,7 +146,90 @@ pub struct NerveWriter {
     pending: Pending,
     /// Asks the task that writes queued events to empty its queue. Set once by
     /// `attach_flush`; writers that never set it (tests) skip the wait.
-    flush: Arc<OnceLock<mpsc::UnboundedSender<oneshot::Sender<()>>>>,
+    flush: Arc<OnceLock<Arc<FlushRequests>>>,
+}
+
+/// Requests that the task writing queued events empty its queue first. The
+/// requests wait here, not in a channel: the task wakes through `notify`.
+pub struct FlushRequests {
+    state: std::sync::Mutex<FlushState>,
+    notify: tokio::sync::Notify,
+}
+
+struct FlushState {
+    /// Answers of the requests the task has not answered yet.
+    pending: Vec<oneshot::Sender<()>>,
+    /// False once the writing task has ended; no request waits after that.
+    open: bool,
+}
+
+impl FlushRequests {
+    pub fn new() -> Self {
+        Self {
+            state: std::sync::Mutex::new(FlushState {
+                pending: Vec::new(),
+                open: true,
+            }),
+            notify: tokio::sync::Notify::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, FlushState> {
+        // The state is plain data; a panic while it was held cannot leave it broken.
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Queue a request. Returns the receiver that fires once the writing task has
+    /// written every event queued before it, or `None` if that task has ended.
+    fn request(&self) -> Option<oneshot::Receiver<()>> {
+        let (answer, answered) = oneshot::channel();
+        {
+            let mut state = self.lock();
+            if !state.open {
+                return None;
+            }
+            state.pending.push(answer);
+        }
+        self.notify.notify_one();
+        Some(answered)
+    }
+
+    /// Wait until at least one request is queued, then take all of them.
+    pub async fn next_batch(&self) -> Vec<oneshot::Sender<()>> {
+        loop {
+            {
+                let mut state = self.lock();
+                if !state.pending.is_empty() {
+                    return std::mem::take(&mut state.pending);
+                }
+            }
+            self.notify.notified().await;
+        }
+    }
+
+    /// Mark the writing task as ended. Requests still queued are dropped, which
+    /// releases their requesters: the task wrote every event before it ended.
+    fn close(&self) {
+        let mut state = self.lock();
+        state.open = false;
+        state.pending.clear();
+    }
+
+    /// A guard that closes these requests when dropped, however the task ends.
+    pub fn closer(self: &Arc<Self>) -> FlushCloser {
+        FlushCloser(self.clone())
+    }
+}
+
+/// Closes [`FlushRequests`] when dropped.
+pub struct FlushCloser(Arc<FlushRequests>);
+
+impl Drop for FlushCloser {
+    fn drop(&mut self) {
+        self.0.close();
+    }
 }
 
 impl NerveWriter {
@@ -155,9 +238,9 @@ impl NerveWriter {
         self.next_corr_id.fetch_add(1, Ordering::Relaxed)
     }
 
-    /// Install the request channel of the task that writes queued events. Each
-    /// request is answered once that task has written every event queued before it.
-    pub fn attach_flush(&self, flush: mpsc::UnboundedSender<oneshot::Sender<()>>) {
+    /// Install the requests of the task that writes queued events. Each request
+    /// is answered once that task has written every event queued before it.
+    pub fn attach_flush(&self, flush: Arc<FlushRequests>) {
         if self.flush.set(flush).is_err() {
             panic!("nerve: an event flush is already attached");
         }
@@ -186,10 +269,9 @@ impl NerveWriter {
         let Some(flush) = self.flush.get() else {
             return;
         };
-        let (answer, answered) = oneshot::channel();
-        if flush.send(answer).is_err() {
+        let Some(answered) = flush.request() else {
             return;
-        }
+        };
         if answered.await.is_err() {
             // The task ended before answering, after writing its whole queue.
         }

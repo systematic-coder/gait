@@ -15,7 +15,7 @@
 use std::path::PathBuf;
 
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::mpsc;
 
 use crate::embed::LoopConfig;
 use crate::port::output::{CliSink, Diag, TurnSink};
@@ -96,29 +96,27 @@ async fn relay_append(writer: &NerveWriter, evt: Event) {
 
 fn start_brain_relays(nerve_writer: &NerveWriter) -> (BrainRelaySenders, BrainRelayTasks) {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<Event>();
-    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
-    nerve_writer.attach_flush(flush_tx);
+    let flush = std::sync::Arc::new(nerve::FlushRequests::new());
+    nerve_writer.attach_flush(flush.clone());
     let relay_writer = nerve_writer.clone();
     let append_handle = tokio::spawn(async move {
-        let mut flush_open = true;
+        let _closer = flush.closer();
         loop {
             tokio::select! {
                 evt = event_rx.recv() => {
                     let Some(evt) = evt else { break };
                     relay_append(&relay_writer, evt).await;
                 }
-                answer = flush_rx.recv(), if flush_open => {
-                    let Some(answer) = answer else {
-                        flush_open = false;
-                        continue;
-                    };
-                    // Every event queued before the request is in the channel
-                    // already: write them all, then let the requester go on.
+                answers = flush.next_batch() => {
+                    // Every event queued before a request is in the channel
+                    // already: write them all, then let the requesters go on.
                     while let Ok(evt) = event_rx.try_recv() {
                         relay_append(&relay_writer, evt).await;
                     }
-                    if answer.send(()).is_err() {
-                        // The requester stopped waiting; nothing is left to order.
+                    for answer in answers {
+                        if answer.send(()).is_err() {
+                            // The requester stopped waiting; nothing is left to order.
+                        }
                     }
                 }
             }

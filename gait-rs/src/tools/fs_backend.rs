@@ -149,16 +149,30 @@ fn write_by_rename(path: &Path, contents: &[u8]) -> std::io::Result<()> {
     if let Err(first) = stage_and_rename(file, &temp, &target, contents, existing) {
         return Err(match std::fs::remove_file(&temp) {
             Ok(()) => first,
-            Err(remove) => std::io::Error::new(
-                first.kind(),
-                format!(
-                    "{first}; also failed to remove temp file {}: {remove}",
-                    temp.display()
-                ),
-            ),
+            Err(_) => std::io::Error::new(first.kind(), TempCleanupError { temp, first }),
         });
     }
     Ok(())
+}
+
+/// A write failed and its temp file could not be removed either. Keeps the
+/// write's own error as the source and names the leftover temp file.
+#[derive(Debug)]
+struct TempCleanupError {
+    temp: PathBuf,
+    first: std::io::Error,
+}
+
+impl std::fmt::Display for TempCleanupError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "could not remove temp file {}", self.temp.display())
+    }
+}
+
+impl std::error::Error for TempCleanupError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.first)
+    }
 }
 
 /// Fill the staged temp file, give it the target's permissions, and rename it
