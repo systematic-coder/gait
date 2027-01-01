@@ -147,8 +147,8 @@ pub(crate) fn body_stream(
                     if let Some(reason) = delta.stop_reason.as_deref() {
                         call.finish_reason(reason);
                         call.answered();
-                        if reason == "max_tokens" {
-                            // A reply cut at the token limit is not complete;
+                        if reason == "max_tokens" || reason == "model_context_window_exceeded" {
+                            // A reply cut at the token or context limit is not complete;
                             // mark it before the usage arm may `continue`.
                             yield StreamChunk::CutOff;
                         }
@@ -276,6 +276,42 @@ mod tests {
                 }
             }
             let expected: &[&str] = if reason == "max_tokens" {
+                &["cut", "done"]
+            } else {
+                &["done"]
+            };
+            assert_eq!(order, expected, "stop_reason {reason}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_message_stopped_at_the_context_window_is_marked_cut_off() {
+        for reason in ["model_context_window_exceeded", "end_turn"] {
+            let events = futures_util::stream::iter(vec![
+                ev(
+                    "message_start",
+                    serde_json::json!({"type":"message_start","message":{"usage":{"input_tokens": 10}}}),
+                ),
+                ev(
+                    "message_delta",
+                    serde_json::json!({"type":"message_delta","delta":{"stop_reason": reason},"usage":{"output_tokens": 7}}),
+                ),
+                ev("message_stop", serde_json::json!({"type":"message_stop"})),
+            ]);
+            let stream = body_stream(
+                events,
+                crate::telemetry::ModelCall::begin(&Default::default()),
+            );
+            tokio::pin!(stream);
+            let mut order = Vec::new();
+            while let Some(chunk) = stream.next().await {
+                match chunk.expect("chunk") {
+                    StreamChunk::CutOff => order.push("cut"),
+                    StreamChunk::Done => order.push("done"),
+                    _ => {}
+                }
+            }
+            let expected: &[&str] = if reason == "model_context_window_exceeded" {
                 &["cut", "done"]
             } else {
                 &["done"]

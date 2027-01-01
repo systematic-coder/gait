@@ -4679,3 +4679,41 @@ async fn a_cut_off_summary_is_not_used() {
     };
     assert!(text.contains("cut off"), "failure text: {text}");
 }
+
+/// A reply cut off at the output limit with no tool call fails the turn, and
+/// the partial text it did produce is still in the log.
+#[tokio::test]
+async fn a_cut_off_reply_with_no_tool_call_fails_the_turn() {
+    let ws = TempDir::new().unwrap();
+    init_git_repo(ws.path());
+    let session_id = "s-cut-off-reply-01";
+
+    let provider: Arc<dyn Provider> = Arc::new(CutOffProvider);
+    let caps = crate::profile::ResolvedProfile::for_test(provider, vec![], vec![], vec![]);
+
+    let outcome = run_turn_test_call_with_profile(
+        ws.path().to_path_buf(),
+        ws.path().to_path_buf(),
+        session_id.into(),
+        caps,
+        b3_input(),
+        crate::git::Repos::production(),
+    )
+    .await;
+
+    let log = crate::session::live::log_path(ws.path(), session_id);
+    let events = read_events(&log).unwrap();
+    assert!(
+        events.iter().any(|e| matches!(
+            event_kind(e),
+            Some(payload::Kind::AssistantText(a)) if a.content == "partial"
+        )),
+        "the partial reply must be recorded"
+    );
+    let text = match outcome {
+        Ok(TurnResult::Failed { message, .. }) => message,
+        Err(error) => error.to_string(),
+        other => panic!("expected the turn to fail, got {other:?}"),
+    };
+    assert!(text.contains("cut off"), "failure text: {text}");
+}

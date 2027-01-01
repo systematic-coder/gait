@@ -647,6 +647,7 @@ pub async fn run_turn(
                 post_tool_text,
                 mut step_thinking_text,
                 mut step_thinking_signature,
+                cut_off,
             } = match crate::trace::within(
                 crate::trace::step_span(step_index),
                 stream::run_step(&env, &mut state, &outgoing, session_state_body.as_str()),
@@ -723,6 +724,14 @@ pub async fn run_turn(
             // two consecutive assistant messages in context reconstruction, which Anthropic rejects.
             if !step_text.is_empty() && step_tool_calls.is_empty() {
                 emitter.record(events::assistant_text(step_text.clone()))?;
+            }
+
+            // A reply cut at the output limit with no tool call is incomplete: fail
+            // the turn rather than completing on a truncated answer.
+            if step_tool_calls.is_empty() && cut_off {
+                break 'turn finalize::StepOutcome::Fail(coded_error::into_anyhow(
+                    stream::Error::CutOff,
+                ));
             }
 
             // No tool calls → auto-wrap the text as an implicit output() call.

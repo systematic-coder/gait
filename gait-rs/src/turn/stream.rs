@@ -46,7 +46,29 @@ pub(crate) struct StepYield {
     pub post_tool_text: Vec<String>,
     pub step_thinking_text: String,
     pub step_thinking_signature: String,
+    /// True when a `CutOff` chunk arrived: the reply stopped at the output limit.
+    pub cut_off: bool,
 }
+
+/// A reply that stopped at the model's output limit.
+#[derive(Debug, coded_error::CodedError)]
+#[coded(namespace = "gait.reply")]
+pub enum Error {
+    #[coded(code = "cut_off", class = Infrastructure)]
+    CutOff,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::CutOff => {
+                write!(f, "the reply was cut off at the model's output limit")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 /// Runs one LLM streaming step: eager-connect (racing cancellation), then
 /// drains chunks until `StreamChunk::Done` or the stream closes.
@@ -94,6 +116,7 @@ pub(crate) async fn run_step(
                 post_tool_text: vec![],
                 step_thinking_text: String::new(),
                 step_thinking_signature: String::new(),
+                cut_off: false,
             });
         }
         // The coded error rides along, so a connect-phase 429 that exhausts its
@@ -108,6 +131,7 @@ pub(crate) async fn run_step(
     let mut seen_first_content = false;
     let mut step_thinking_text = String::new();
     let mut step_thinking_signature = String::new();
+    let mut cut_off = false;
     loop {
         let chunk_opt = tokio::select! {
             biased;
@@ -208,7 +232,7 @@ pub(crate) async fn run_step(
                 step_thinking_signature = signature;
             }
             StreamChunk::ToolCallDelta { .. } => {}
-            StreamChunk::CutOff => {}
+            StreamChunk::CutOff => cut_off = true,
         }
     }
 
@@ -218,6 +242,7 @@ pub(crate) async fn run_step(
         post_tool_text,
         step_thinking_text,
         step_thinking_signature,
+        cut_off,
     })
 }
 
