@@ -582,8 +582,8 @@ pub async fn run_tool_as_spine(
     // Shell scope is built from config alone above, but once/session unlock
     // grants the user made earlier in this run (or session) must widen it —
     // otherwise a granted path stays sealed and the model retries into the same
-    // block forever. Only `shell` gets this expansion here; the file tools get
-    // their own pre-check / delegated check via `active_unlock_state.grants`.
+    // block forever. Only `shell` gets this expansion here; the file tools are
+    // widened just below, for the one file each call names.
     // We do NOT filter by the wire's deny list here: the hand rebuilds
     // `read_deny`/`write_deny` from its own config and ignores the wire, so its
     // local deny floor already wins over any unlock grant.
@@ -615,6 +615,47 @@ pub async fn run_tool_as_spine(
         }
     }
     tmark!("unlock_state_read");
+
+    // File tools: an approval opens only the file the call names. Both sides are
+    // compared resolved, so a link inside an approved folder cannot open what it
+    // points to. A write grant admits a write or a read; a read grant admits a read.
+    if sandbox_on && matches!(impulse.tool.as_str(), "read" | "write" | "apply_patch") {
+        let resolved = delegated_target(&impulse.tool, &impulse.args, codebase)
+            .and_then(|lexical| crate::sandbox::resolve_links(&lexical));
+        if let Some(resolved) = resolved {
+            let is_write = impulse.tool != "read";
+            let events = crate::session::log::read_events(&crate::session::live::log_path(
+                gait_dir, session_id,
+            ))
+            .unwrap_or_default();
+            let approved = crate::session::retrace::active_unlock_state(&events)
+                .granted()
+                .any(|(granted, dimension)| {
+                    let admits = matches!(dimension, crate::types::Dimension::Write) || !is_write;
+                    admits
+                        && crate::sandbox::resolve_links(granted)
+                            .is_some_and(|root| resolved.starts_with(&root))
+                });
+            if approved {
+                if is_write {
+                    // The tool writes a temporary file and renames it, and the file
+                    // may be new: open the nearest existing folder above the target.
+                    let folder = resolved
+                        .ancestors()
+                        .skip(1)
+                        .find(|p| p.is_dir())
+                        .filter(|p| *p != std::path::Path::new("/"))
+                        .map(std::path::Path::to_path_buf);
+                    if let Some(folder) = folder {
+                        scope.writable.push(folder.clone());
+                        scope.readable.push(folder);
+                    }
+                } else if resolved.exists() {
+                    scope.readable.push(resolved);
+                }
+            }
+        }
+    }
 
     let requested = scope_to_proto(&scope);
 
@@ -1722,6 +1763,146 @@ mod tests {
             "the retry must succeed under the session grant: {retried:?}"
         );
         assert!(target.exists(), "the retry must write under the grant");
+    }
+
+    /// Run the `write` file tool through the spine (sandbox on) to write
+    /// `content` to `target`, with `project` as the codebase.
+    #[cfg(target_os = "linux")]
+    async fn file_write_via_spine(
+        gait_dir: &Path,
+        session: &str,
+        exe: &Path,
+        project: &Path,
+        target: &Path,
+        content: &str,
+    ) -> Feedback {
+        let mut s = pbjson_types::Struct::default();
+        for (key, value) in [
+            ("file_path", target.to_string_lossy().into_owned()),
+            ("content", content.to_string()),
+        ] {
+            s.fields.insert(
+                key.into(),
+                pbjson_types::Value {
+                    kind: Some(pbjson_types::value::Kind::StringValue(value)),
+                },
+            );
+        }
+        let impulse = gait_proto::gait::sandbox::v1::Impulse {
+            tool: "write".into(),
+            args: Some(s),
+            requested: None,
+            prefetch: None,
+            output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+            output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                as i32,
+        };
+        run_tool_as_spine(
+            impulse,
+            &crate::config::SandboxConfig::default(),
+            &[],
+            gait_dir,
+            project,
+            session,
+            true,
+            false,
+            exe,
+            crate::process::establish(None),
+            None,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_write_outside_the_project_lands() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            return;
+        };
+        let parent = exe.parent().unwrap();
+        let ws = tempfile::tempdir_in(parent).unwrap();
+        let project = tempfile::tempdir_in(parent).unwrap();
+        let outside_dir = tempfile::tempdir_in(parent).unwrap();
+        let outside = outside_dir.path().canonicalize().unwrap();
+        let session = "sess-file-tool-unlock";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let file = outside.join("new.txt");
+
+        let refused =
+            file_write_via_spine(ws.path(), session, &exe, project.path(), &file, "hello").await;
+        assert!(
+            !file.exists(),
+            "the unapproved write must not land: {refused:?}"
+        );
+
+        seed_shell_unlock(ws.path(), session, &file, "write", UnlockScope::Session);
+        let retried =
+            file_write_via_spine(ws.path(), session, &exe, project.path(), &file, "hello").await;
+        assert!(file.exists(), "the approved write must land: {retried:?}");
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "hello");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approval_for_one_file_does_not_open_its_neighbour() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            return;
+        };
+        let parent = exe.parent().unwrap();
+        let ws = tempfile::tempdir_in(parent).unwrap();
+        let project = tempfile::tempdir_in(parent).unwrap();
+        let outside_dir = tempfile::tempdir_in(parent).unwrap();
+        let outside = outside_dir.path().canonicalize().unwrap();
+        let session = "sess-file-tool-neighbour";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        seed_shell_unlock(
+            ws.path(),
+            session,
+            &outside.join("a.txt"),
+            "write",
+            UnlockScope::Session,
+        );
+
+        let neighbour = outside.join("b.txt");
+        let feedback =
+            file_write_via_spine(ws.path(), session, &exe, project.path(), &neighbour, "b").await;
+        assert!(
+            !neighbour.exists(),
+            "a grant for a.txt must not open b.txt: {feedback:?}"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn an_approved_folder_does_not_open_a_link_out_of_it() {
+        use crate::proto::gait::log::v1::Scope as UnlockScope;
+        let Some(exe) = shell_hand_exe() else {
+            return;
+        };
+        let parent = exe.parent().unwrap();
+        let ws = tempfile::tempdir_in(parent).unwrap();
+        let project = tempfile::tempdir_in(parent).unwrap();
+        let outside_dir = tempfile::tempdir_in(parent).unwrap();
+        let outside = outside_dir.path().canonicalize().unwrap();
+        let session = "sess-file-tool-link";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+        let folder = outside.join("d");
+        let other = outside.join("other");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, folder.join("l")).unwrap();
+        seed_shell_unlock(ws.path(), session, &folder, "write", UnlockScope::Session);
+
+        let through_link = folder.join("l").join("x");
+        let feedback =
+            file_write_via_spine(ws.path(), session, &exe, project.path(), &through_link, "x")
+                .await;
+        assert!(
+            !other.join("x").exists(),
+            "a folder grant must not follow a link out of it: {feedback:?}"
+        );
     }
 
     #[cfg(target_os = "linux")]
