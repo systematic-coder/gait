@@ -346,11 +346,37 @@ fn failed_hand_feedback(
     )
 }
 
+/// A command the config allows the model process to run: a lifecycle hook, or a
+/// config-defined custom tool with the folder it runs in.
+#[derive(Debug, Clone)]
+pub(crate) enum ConfiguredCommand {
+    Hook { run: String },
+    Tool { cmd: String, cwd: &'static str },
+}
+
+/// Every command `gait.jsonc` allows: one `Hook` per hook, one `Tool` per custom tool.
+pub(crate) fn configured_commands(config: &crate::config::GaitConfig) -> Vec<ConfiguredCommand> {
+    let hooks = config
+        .hooks
+        .iter()
+        .map(|h| ConfiguredCommand::Hook { run: h.run.clone() });
+    let tools = config.tools.iter().map(|t| ConfiguredCommand::Tool {
+        cmd: t.cmd.clone(),
+        // Same rule as `build_config_tool` in `src/profile.rs`.
+        cwd: if t.cwd == "workspace" {
+            "workspace"
+        } else {
+            "codebase"
+        },
+    });
+    hooks.chain(tools).collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_tool_as_spine(
     impulse: Impulse,
     sandbox_cfg: &SandboxConfig,
-    hooks: &[crate::config::HookDef],
+    configured: &[ConfiguredCommand],
     gait_dir: &Path,
     codebase: &Path,
     session_id: &str,
@@ -408,6 +434,33 @@ pub async fn run_tool_as_spine(
     }
     let jail = jail_raw.canonicalize().unwrap_or_else(|_| jail_raw.clone());
 
+    if impulse.tool == COMMAND_TOOL {
+        // A custom tool runs only as the config lists it: same command, same folder.
+        let arg = |key: &str| {
+            impulse
+                .args
+                .as_ref()
+                .and_then(|s| s.fields.get(key))
+                .and_then(|v| match &v.kind {
+                    Some(pbjson_types::value::Kind::StringValue(s)) => Some(s.as_str()),
+                    _ => None,
+                })
+                .unwrap_or("")
+        };
+        let (cmd, cwd) = (arg("cmd"), arg("cwd"));
+        let listed = configured.iter().any(|c| {
+            matches!(c, ConfiguredCommand::Tool { cmd: listed_cmd, cwd: listed_cwd }
+                if listed_cmd == cmd && *listed_cwd == cwd)
+        });
+        if !listed {
+            remove_jail(&jail);
+            return error_feedback(
+                "[gait] custom tool refused: the command and folder are not listed under tools in gait.jsonc.",
+                caller,
+            );
+        }
+    }
+
     let mut whitelist_hit = None;
     let shell_like =
         impulse.tool == "shell" || impulse.tool == COMMAND_TOOL || impulse.tool == HOOK_TOOL;
@@ -425,8 +478,10 @@ pub async fn run_tool_as_spine(
                 _ => None,
             })
             .unwrap_or("");
-        let configured = hooks.iter().any(|h| h.run == cmd);
-        if !configured {
+        let listed = configured
+            .iter()
+            .any(|c| matches!(c, ConfiguredCommand::Hook { run } if run == cmd));
+        if !listed {
             remove_jail(&jail);
             return error_feedback(
                 "[gait] hook refused: the command is not listed under hooks in gait.jsonc.",
@@ -2897,6 +2952,16 @@ mod tests {
         std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
         let canonical = ws.path().canonicalize().unwrap();
 
+        let configured = [
+            ConfiguredCommand::Tool {
+                cmd: "echo a".into(),
+                cwd: "codebase",
+            },
+            ConfiguredCommand::Tool {
+                cmd: "true".into(),
+                cwd: "codebase",
+            },
+        ];
         for (cmd, seal) in [("echo a", false), ("true", true)] {
             let impulse = Impulse {
                 tool: crate::tools::command::COMMAND_TOOL.into(),
@@ -2916,7 +2981,7 @@ mod tests {
             let _ = run_tool_as_spine(
                 impulse,
                 &cfg,
-                &[],
+                &configured,
                 ws.path(),
                 ws.path(),
                 session,
@@ -2963,9 +3028,7 @@ mod tests {
         let session = "s";
         std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
         let canonical = ws.path().canonicalize().unwrap();
-        let hooks = [crate::config::HookDef {
-            event: "pre_tool".into(),
-            tool: None,
+        let hooks = [ConfiguredCommand::Hook {
             run: "echo a".into(),
         }];
 
@@ -3022,9 +3085,7 @@ mod tests {
     async fn an_unconfigured_hook_command_is_refused() {
         let cfg: crate::config::SandboxConfig =
             serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
-        let hooks = [crate::config::HookDef {
-            event: "pre_tool".into(),
-            tool: None,
+        let hooks = [ConfiguredCommand::Hook {
             run: "echo a".into(),
         }];
         let ws = tempfile::TempDir::new().unwrap();
@@ -3049,8 +3110,8 @@ mod tests {
                     as i32,
             };
             // The last case: no configured hook at all, so even `echo a` is refused.
-            let empty: [crate::config::HookDef; 0] = [];
-            let hooks: &[crate::config::HookDef] = if cmd == "echo a" { &empty } else { &hooks };
+            let empty: [ConfiguredCommand; 0] = [];
+            let hooks: &[ConfiguredCommand] = if cmd == "echo a" { &empty } else { &hooks };
             let feedback = run_tool_as_spine(
                 impulse,
                 &cfg,
@@ -3082,13 +3143,71 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[tokio::test]
+    async fn a_command_that_is_not_a_configured_tool_is_refused() {
+        let cfg: crate::config::SandboxConfig = serde_json::from_value(serde_json::json!({
+            "shell_whitelist": [{"pattern": "echo *", "grants": ["unsandbox"]}]
+        }))
+        .unwrap();
+        let configured = [ConfiguredCommand::Tool {
+            cmd: "echo a".into(),
+            cwd: "codebase",
+        }];
+        let ws = tempfile::TempDir::new().unwrap();
+        let bin = tempfile::TempDir::new().unwrap();
+        let exe = recording_exe(bin.path());
+        let session = "s";
+        std::fs::create_dir_all(crate::session::live::worktree_dir(ws.path(), session)).unwrap();
+
+        for (cmd, cwd, refused) in [
+            ("echo b", "codebase", true),
+            ("echo a", "workspace", true),
+            ("echo a", "codebase", false),
+        ] {
+            let impulse = Impulse {
+                tool: crate::tools::command::COMMAND_TOOL.into(),
+                args: Some(
+                    serde_json::from_value(serde_json::json!({
+                        "cmd": cmd, "cwd": cwd, "env": {}
+                    }))
+                    .unwrap(),
+                ),
+                requested: None,
+                prefetch: None,
+                output_capture_mode: ProtoOutputCaptureMode::Returned as i32,
+                output_presentation: gait_proto::gait::sandbox::v1::OutputPresentation::Unspecified
+                    as i32,
+            };
+            // The fake exe sends no reply: an allowed call's Feedback is an error, ignored here.
+            let feedback = run_tool_as_spine(
+                impulse,
+                &cfg,
+                &configured,
+                ws.path(),
+                ws.path(),
+                session,
+                true,
+                false,
+                &exe,
+                crate::process::establish(None),
+                None,
+            )
+            .await;
+            let rendered = serde_json::to_string(&feedback.result).unwrap();
+            assert_eq!(
+                rendered.contains("custom tool refused"),
+                refused,
+                "{cmd} in {cwd}: {rendered}"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
     async fn a_hook_gets_no_unlock_grants() {
         use crate::proto::gait::log::v1::Scope as UnlockScope;
         let cfg: crate::config::SandboxConfig =
             serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
-        let hooks = [crate::config::HookDef {
-            event: "pre_tool".into(),
-            tool: None,
+        let hooks = [ConfiguredCommand::Hook {
             run: "echo a".into(),
         }];
         let ws = tempfile::TempDir::new().unwrap();
@@ -3178,11 +3297,15 @@ mod tests {
     async fn unsandboxed_hooks_run_unsealed() {
         let cfg: crate::config::SandboxConfig =
             serde_json::from_value(serde_json::json!({"hooks": {"unsandboxed": true}})).unwrap();
-        let hooks = [crate::config::HookDef {
-            event: "pre_tool".into(),
-            tool: None,
-            run: "echo a".into(),
-        }];
+        let configured = [
+            ConfiguredCommand::Hook {
+                run: "echo a".into(),
+            },
+            ConfiguredCommand::Tool {
+                cmd: "echo a".into(),
+                cwd: "codebase",
+            },
+        ];
         let ws = tempfile::TempDir::new().unwrap();
         let bin = tempfile::TempDir::new().unwrap();
         let exe = recording_exe(bin.path());
@@ -3212,7 +3335,7 @@ mod tests {
             let _ = run_tool_as_spine(
                 impulse,
                 &cfg,
-                &hooks,
+                &configured,
                 ws.path(),
                 ws.path(),
                 session,

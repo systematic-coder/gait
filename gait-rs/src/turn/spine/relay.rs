@@ -966,7 +966,7 @@ async fn relay_brain_turn_inner(
                         }));
                 } else {
                     let cfg = sandbox_cfg.clone();
-                    let hooks_c = config.hooks.clone();
+                    let configured_c = handlers::tool::configured_commands(config);
                     let gd = gait_dir.to_path_buf();
                     let cb = codebase.to_path_buf();
                     let sid = session_id.to_string();
@@ -978,7 +978,7 @@ async fn relay_brain_turn_inner(
                         let feedback = run_tool_as_spine(
                             impulse,
                             &cfg,
-                            &hooks_c,
+                            &configured_c,
                             &gd,
                             &cb,
                             &sid,
