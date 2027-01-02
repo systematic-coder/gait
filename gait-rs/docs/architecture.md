@@ -245,7 +245,7 @@ A dropped receiver (headless/test) is silently ignored. Build one with
   demand by retrace from the log tail, returned by `gait status`. It references (not copies) the
   item types from `log.v1`.
 - **`gait.sandbox.v1`** (`sandbox.proto`) — the **IPC** between the sealed processes. The Nerve
-  `Signal` (brain↔spine: `Impulse`, `Feedback`, `Append`, `Spawn`, `Notify`, `StreamForward`,
+  `Signal` (brain↔spine: `Impulse`, `Feedback`, `Append`, `Spawn`, `StreamForward`,
   `Terminated`, `BrainInit`) and the hand reply (`Impulse` → `HandResponse`). See the sealed-execution
   section below and `sandbox-security.md`.
 - **`gait.workflow.v1`** (`workflow.proto`) — workflow DAG definitions.

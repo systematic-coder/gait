@@ -81,7 +81,6 @@
 1	crates/gait-workflow/src/output.rs: ratchet.error_to_string: error formatted as string
 1	crates/gait-workflow/src/script.rs: ratchet.raw_channel: raw tokio channel
 1	src/embed.rs: ratchet.dropped_result: result is discarded
-1	src/harness.rs: ratchet.dropped_result: result is discarded
 2	src/input/expand.rs: ratchet.error_to_string: error formatted as string
 3	src/input/pty.rs: ratchet.dropped_result: result is discarded
 1	src/lib.rs: ratchet.dropped_result: result is discarded

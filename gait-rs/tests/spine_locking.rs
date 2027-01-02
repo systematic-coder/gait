@@ -43,8 +43,7 @@ async fn lock_released_after_turn() {
 //     `"session ... is already running (PID ...)"` — but only if the holder's PID is still alive.
 //   * On macOS the `libc::kill(pid, 0)` check is reliable, but the timing of "spine attempts to
 //     acquire" vs "test releases lock" is a TOCTOU window the test cannot pin deterministically.
-//   * The spine's own retry loop lives only in the Notify arm (src/turn/spine.rs:583-598), not
-//     in the per-turn acquire path (src/turn/spine.rs:273) — so a contended per-turn acquire is a
+//   * The per-turn acquire path (src/turn/spine.rs:273) has no retry loop — so a contended acquire is a
 //     hard error today, not a queue. Pinning "blocks" would assert a queueing behavior the code
 //     doesn't implement.
 //

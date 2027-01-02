@@ -10,8 +10,7 @@ use tokio::sync::Mutex;
 use crate::config::SandboxConfig;
 use crate::port::output::TurnSink;
 use crate::proto::events::CancelCause;
-use crate::proto::gait::sandbox::v1::{signal, Notify};
-use crate::tools::spawn_agent::wall_clock_secs;
+use crate::proto::gait::sandbox::v1::signal;
 use crate::turn::nerve;
 use crate::turn::DiagnosticSink;
 
@@ -1140,69 +1139,6 @@ async fn relay_brain_turn_inner(
                 }
                 state.finalized_turn = t.turn;
                 break;
-            }
-            Some(signal::Body::Notify(Notify {
-                target_session,
-                from_session,
-                status,
-                summary,
-                idempotency_key,
-            })) => {
-                // Route subagent completion through notify_parent (one-shot lock acquire,
-                // dedup, write, commit, spawn_wake). Replaces the 20-retry open_retrying
-                // path. ParentBusy → the live turn's per-step poll surfaces it next step.
-                let c = crate::session::completion::Completion {
-                    payload: crate::proto::events::agent_update(
-                        from_session.clone(),
-                        &status,
-                        summary.clone(),
-                        None,
-                        idempotency_key.clone(),
-                    ),
-                    idempotency_key: idempotency_key.clone(),
-                };
-                let notify_result = crate::session::completion::notify_parent(
-                    gait_dir,
-                    repos,
-                    &target_session,
-                    &c,
-                    identity.as_deref(),
-                    &wall_clock_secs,
-                );
-                #[cfg(feature = "telemetry")]
-                emit_agent_reported(
-                    &idempotency_key,
-                    &target_session,
-                    &from_session,
-                    &status,
-                    &notify_result,
-                );
-                match notify_result {
-                    crate::session::completion::NotifyOutcome::Woke(req) => {
-                        crate::launch::spawn_wake(&req, allow_intree);
-                    }
-                    crate::session::completion::NotifyOutcome::ParentBusy => {}
-                    crate::session::completion::NotifyOutcome::AlreadySurfaced => {}
-                    crate::session::completion::NotifyOutcome::Failed(why) => {
-                        #[allow(clippy::print_stderr)]
-                        // tracked debt: as for the arm below
-                        {
-                            crate::err_line!(
-                                "[spine] warning: notify of parent session {target_session} failed: {why}"
-                            );
-                        }
-                    }
-                    crate::session::completion::NotifyOutcome::NoParent => {
-                        #[allow(clippy::print_stderr)]
-                        // tracked debt: sealed-brain stderr bypasses the Nerve/event channel — see docs/superpowers/plans/2026-07-05-repl-stderr-race-fix.md
-                        {
-                            crate::err_line!(
-                                "[spine] warning: parent session {target_session} not found for notify"
-                            );
-                        }
-                    }
-                }
-                // No Feedback needed — one-way signal like Append.
             }
             Some(signal::Body::Diagnostic(diag_msg)) => {
                 state.watchdog.observe(

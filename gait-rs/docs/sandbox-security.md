@@ -63,7 +63,7 @@ layer/data architecture is in [`architecture.md`](architecture.md).
 | Preview / diff rendering | **spine** | reads the file the brain may not |
 
 The IPC is one proto envelope per link: **brain↔spine** is the Nerve `Signal`
-(`oneof`: `Impulse`, `Feedback`, `Append`, `Spawn`, `Notify`, `StreamForward`,
+(`oneof`: `Impulse`, `Feedback`, `Append`, `Spawn`, `StreamForward`,
 `Terminated`, `BrainInit`); **spine↔hand** is `Impulse` (request) + `HandResponse`
 (reply). Definitions in `proto/sandbox.proto`.
 

@@ -295,19 +295,3 @@ pub async fn run_one_with_cascade(
     .expect("run_loop");
     (sink, calls)
 }
-
-/// Publishes one agent identity for this test process through `GAIT_IDENTITY_DIR`,
-/// where `gait` finds it at process entry (the spine reads it at turn start).
-/// The directory lives as long as the process, so every test sees a valid one.
-pub fn publish_agent_identity() {
-    static AGENT: std::sync::OnceLock<identity_keyfile::testkit::TempIdentityDir> =
-        std::sync::OnceLock::new();
-    let agent = AGENT.get_or_init(|| {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        identity_keyfile::testkit::TempIdentityDir::new(now, 86_400)
-    });
-    std::env::set_var("GAIT_IDENTITY_DIR", agent.path());
-}

@@ -141,11 +141,11 @@ message Signal {
     Append append = 5;
     Terminated terminated = 6;
     StreamForward stream_forward = 7;
-    Notify notify = 8;
     BrainInit brain_init = 9;          // spine→brain: first frame, replaces startup+log+git disk reads
     Diagnostic diagnostic = 10;        // brain→spine: a diagnostic.jsonl record (JSON string)
     ArchiveOutput archive_output = 11; // brain→spine: persist/bound an in-process tool result
   }
+  reserved 8;
 }
 
 // Brain → spine: persist one log event (spine is sole gait-dir writer).
@@ -193,19 +193,6 @@ message Terminated {
 // in real-time. BrainSink does NOT render locally when StreamForward is active.
 message StreamForward {
   gait.log.v1.StreamItem item = 1;
-}
-
-// Brain → spine: write an agent_update event to a parent session and resume it.
-// Spine acquires the parent's session lock, appends the event, commits, and
-// releases, then spawns the parent resume itself.
-message Notify {
-  string target_session = 1;
-  string from_session   = 2;
-  string status         = 3;
-  string summary        = 4;
-  // Stable idempotency key (see Completion, gait-state::session::completion) —
-  // sourced from the ending session's own log-tail event id.
-  string idempotency_key = 5;
 }
 
 // Spine → brain: the first signal, sent immediately after the brain starts and

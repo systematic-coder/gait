@@ -102,7 +102,7 @@ pub use types::{
 };
 
 pub use crate::factory::load_provider;
-pub use harness::{HarnessBackend, NativeHarnessBackend, NoopHarnessBackend, NotifyPayload};
+pub use harness::{HarnessBackend, NativeHarnessBackend, NoopHarnessBackend};
 pub use profile::{Profile, ResolvedProfile};
 pub use proto::Recorder;
 pub use scheduler::{Action, NativeScheduler, Scheduler, TurnEnded};
