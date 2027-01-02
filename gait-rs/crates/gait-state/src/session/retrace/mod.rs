@@ -1345,8 +1345,9 @@ pub fn coalesce(raw: Vec<Message>) -> Vec<Message> {
 }
 
 /// Effective allow-list state: config baseline + log-derived grants, split by
-/// lifetime. `session` persists for the whole session; `once` is cleared on every
-/// `RunComplete` (active for the whole run in which it was granted).
+/// lifetime. `session` persists for the whole session; `once` is cleared when the
+/// run ends (`RunComplete`, `RunCancelled` or `RunFailed`), so it is active for
+/// the whole run in which it was granted.
 ///
 /// `deny_session` is the Deny-side mirror of `session`: a session-scoped
 /// Reject inserts its pattern here, and `grants::effective_deny_session`
@@ -1418,7 +1419,8 @@ impl Projection for ActivePermissions {
 pub struct ActiveUnlockState {
     /// (path, dimension) grants for the entire session (survive `RunComplete`).
     session: std::collections::HashSet<(std::path::PathBuf, gait_types::types::Dimension)>,
-    /// (path, dimension) grants for a single run (cleared on `RunComplete`).
+    /// (path, dimension) grants for a single run (cleared when the run ends:
+    /// `RunComplete`, `RunCancelled` or `RunFailed`; a pause is not an end).
     once: std::collections::HashSet<(std::path::PathBuf, gait_types::types::Dimension)>,
 }
 
@@ -1446,9 +1448,9 @@ impl ActiveUnlockState {
     }
 
     /// Iterate every active (once or session) grant as `(path, dimension)`.
-    /// Once grants are cleared at `RunComplete`, which is only written when the
-    /// run is Done — so a once grant survives a pause and lasts for all retries
-    /// within the run; session grants persist for the session.
+    /// Once grants are cleared when the run ends (`RunComplete`, `RunCancelled`
+    /// or `RunFailed`) — so a once grant survives a pause and lasts for all
+    /// retries within the run; session grants persist for the session.
     pub fn granted(
         &self,
     ) -> impl Iterator<Item = (&std::path::Path, gait_types::types::Dimension)> {
@@ -1461,8 +1463,9 @@ impl ActiveUnlockState {
 
 /// Fold all `SandboxUnlockReply` events, cross-referencing `SandboxUnlock`
 /// events to resolve resource paths, into an `ActiveUnlockState`. `once`
-/// grants are cleared on each `RunComplete`; `session` grants persist for
-/// the session. `global`/`agent` grants are config-backed and not tracked here.
+/// grants are cleared when the run ends (`RunComplete`, `RunCancelled` or
+/// `RunFailed`); a pause is not an end. `session` grants persist for the
+/// session. `global`/`agent` grants are config-backed and not tracked here.
 pub fn active_unlock_state(events: &[Event]) -> ActiveUnlockState {
     // Build a map: unlock_item_id → resource from SandboxUnlock events
     let mut id_to_resource: std::collections::HashMap<
@@ -1486,7 +1489,9 @@ pub fn active_unlock_state(events: &[Event]) -> ActiveUnlockState {
     let mut state = ActiveUnlockState::default();
     for e in events {
         match crate::proto::event_kind(e) {
-            Some(payload::Kind::RunComplete(_)) => {
+            Some(payload::Kind::RunComplete(_))
+            | Some(payload::Kind::RunCancelled(_))
+            | Some(payload::Kind::RunFailed(_)) => {
                 state.once.clear();
             }
             Some(payload::Kind::SandboxUnlockReply(r)) => {

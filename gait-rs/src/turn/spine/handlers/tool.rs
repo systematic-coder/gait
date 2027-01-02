@@ -587,9 +587,9 @@ pub async fn run_tool_as_spine(
     // We do NOT filter by the wire's deny list here: the hand rebuilds
     // `read_deny`/`write_deny` from its own config and ignores the wire, so its
     // local deny floor already wins over any unlock grant.
-    // Existing semantics: once grants are cleared at `RunComplete`, which is
-    // written only when the run is Done, so a once grant survives a pause and
-    // lasts for all retries in the run; session grants persist.
+    // Existing semantics: once grants are cleared when the run ends
+    // (`RunComplete`, `RunCancelled` or `RunFailed`), so a once grant survives
+    // a pause and lasts for all retries in the run; session grants persist.
     if shell_like && sandbox_on && impulse.tool != HOOK_TOOL {
         let events =
             crate::session::log::read_events(&crate::session::live::log_path(gait_dir, session_id))

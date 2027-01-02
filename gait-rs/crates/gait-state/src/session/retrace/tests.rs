@@ -2040,6 +2040,75 @@ fn active_unlock_session_grant_survives_run_complete() {
     ));
 }
 
+/// Once grant `u1` (write, `/external/path/foo.txt`) and session grant `u2`
+/// (write, `/external/other/bar.txt`), followed by `run_end`.
+fn once_and_session_grants_then(run_end: event::Body) -> ActiveUnlockState {
+    let item = |id: &str, resource: &str| pb::SandboxUnlockItem {
+        id: id.to_string(),
+        tool_name: "write".to_string(),
+        resource: resource.to_string(),
+        dimension: "write".to_string(),
+        preview: None,
+        resources: vec![],
+    };
+    let reply = |id: &str, scope: pb::Scope| pb::SandboxUnlockReplyItem {
+        id: id.to_string(),
+        decision: pb::Decision::Allow as i32,
+        scope: scope as i32,
+        resource: None,
+    };
+    let evs = mint_events(vec![
+        events::sandbox_unlock(&[
+            item("u1", "/external/path/foo.txt"),
+            item("u2", "/external/other/bar.txt"),
+        ]),
+        events::sandbox_unlock_reply(&[
+            reply("u1", pb::Scope::Once),
+            reply("u2", pb::Scope::Session),
+        ]),
+        run_end,
+    ]);
+    active_unlock_state(&evs)
+}
+
+#[test]
+fn active_unlock_once_grant_ends_when_the_run_is_cancelled() {
+    let state = once_and_session_grants_then(events::run_cancelled(pb::RunCancelled::default()));
+    assert!(
+        !state.grants(
+            std::path::Path::new("/external/path/foo.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a once grant must end when the run is cancelled"
+    );
+    assert!(
+        state.grants(
+            std::path::Path::new("/external/other/bar.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a session grant survives a cancelled run"
+    );
+}
+
+#[test]
+fn active_unlock_once_grant_ends_when_the_run_fails() {
+    let state = once_and_session_grants_then(events::run_failed(pb::RunFailed::default()));
+    assert!(
+        !state.grants(
+            std::path::Path::new("/external/path/foo.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a once grant must end when the run fails"
+    );
+    assert!(
+        state.grants(
+            std::path::Path::new("/external/other/bar.txt"),
+            gait_types::types::Dimension::Write
+        ),
+        "a session grant survives a failed run"
+    );
+}
+
 #[test]
 fn active_unlock_read_grant_admits_read_but_not_write() {
     let unlock_item = pb::SandboxUnlockItem {
